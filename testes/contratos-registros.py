@@ -407,6 +407,14 @@ class Gerador:
         dados = estado / 'codex/antiga/sessions'
         dados.mkdir(parents=True)
         (dados / 'a.jsonl').write_text('{}\n')
+        aprovados = estado / 'codex/aprovada'
+        aprovados.mkdir()
+        (aprovados / 'a.jsonl').write_text('{}\n')
+        config = self.tmp / 'limpeza/config'
+        config.mkdir()
+        lista = config / 'limpeza-aprovada.txt'
+        lista.write_text('aprovada\n')
+        lista.chmod(0o600)
         bruto = json.dumps({'versao': 1, 'sessao': 'antiga', 'pendencias': []}).encode()
         (estado / 'revisoes/arquivo').mkdir(parents=True)
         (estado / f'revisoes/arquivo/{hashlib.sha256(bruto).hexdigest()}.json').write_bytes(bruto)
@@ -417,10 +425,10 @@ class Gerador:
         for caminho in [*estado.rglob('*')]:
             os.utime(caminho, (antigo, antigo), follow_symlinks=False)
         codigo = ('import sys; sys.path.insert(0, sys.argv[1]); import retencao as r\n'
-                  'e = r.Estado(sys.argv[2], ["claude"], 30, ["true"])\n'
+                  'e = r.Estado(sys.argv[2], ["claude"], 30, ["true"], sys.argv[3])\n'
                   'g = r.agrupar(r.medir_todas(e)); fd = r.abrir_registro(e)\n'
                   'print(r.aplicar(e, g, fd))\n')
-        feito = self.rodar(sys.executable, '-c', codigo, self.arvore / 'nucleo', estado)
+        feito = self.rodar(sys.executable, '-c', codigo, self.arvore / 'nucleo', estado, config)
         if feito.returncode:
             raise AssertionError(feito.stderr)
         arquivo = estado / 'limpezas.jsonl'
@@ -543,7 +551,11 @@ def main():
                  == [('agy', False), ('agy', True), ('local', False)])
         conferir('o limpezas.jsonl tem uma linha pela pasta apagada',
                  [(r.get('sessao'), r.get('tipo'), r.get('caminhos')) for _, r in registros['limpezas.jsonl']]
-                 == [('antiga', 'codex', ['codex/antiga'])], registros['limpezas.jsonl'])
+                 == [('antiga', 'codex', ['codex/antiga']), ('aprovada', 'codex', ['codex/aprovada'])],
+                 registros['limpezas.jsonl'])
+        conferir('a aprovação do dono tem base própria e encerrada nula',
+                 [(r.get('base'), r['encerrada'] is None) for _, r in registros['limpezas.jsonl']]
+                 == [(None, False), ('aprovacao_do_dono', True)])
         for nome in tabela:
             conferir(f'{nome}: campos e tipos conforme a tabela', not achados[nome], achados[nome])
             vistos = {c for _, registro in registros[nome] for c in presentes(registro, tabela[nome]['campos'])}

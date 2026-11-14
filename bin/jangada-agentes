@@ -23,7 +23,8 @@
 #   jangada-agentes --restaurar [S]  reabre as sessões interrompidas (ou só S)
 #   jangada-agentes --confianca S  repete só a conferência da confiança do agy na tarefa S
 #   jangada-agentes --limpar-concluidos  lista as sessões concluídas e, confirmado, encerra todas
-#   jangada-agentes --limpar-antigos [--dias N] [--aplicar]  dados de sessões encerradas há N dias (30)
+#   jangada-agentes --limpar-antigos [--dias N] [--aprovadas] [--aplicar]  dados de sessões encerradas há N dias (30)
+#   --aprovadas lê os nomes exatos de $JANGADA_CONFIG/limpeza-aprovada.txt, escritos pelo dono
 #
 # Sessões terminadas em "concluido" ou "aguardando" continuam na lista depois de
 # o processo sair: são o resultado do ciclo, não um processo vivo. Saem com
@@ -37,6 +38,12 @@
 set -euo pipefail
 # shellcheck source=bin/jangada-config
 source "$(dirname "${BASH_SOURCE[0]}")/jangada-config"
+
+for argumento in "$@"; do
+  if [[ "$argumento" == --aprovadas && "${1:-}" != --limpar-antigos ]]; then
+    echo "--aprovadas exige --limpar-antigos" >&2; exit 2
+  fi
+done
 
 estado_dir="$JANGADA_ESTADO/agentes"
 case "${1:-}" in

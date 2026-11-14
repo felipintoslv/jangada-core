@@ -7,7 +7,7 @@ revisoes/arquivo, a data `fim` da linha dela em consumo-tarefas.jsonl e a
 ausência da cópia revisoes/SESSAO.json. Nada é seguido por link, nada fora de
 JANGADA_ESTADO é aberto para escrita e nenhuma remoção atravessa montagem.
 
-Uso: retencao.py ESTADO PROVEDORES [--dias N] [--aplicar] -- COMANDO_TMUX...
+Uso: retencao.py ESTADO PROVEDORES [--dias N] [--aprovadas] [--aplicar] -- COMANDO_TMUX...
 """
 
 from datetime import datetime, timedelta
@@ -172,6 +172,36 @@ def ler(fd, nome):
     return bruto
 
 
+def ler_aprovadas(config):
+    """A lista é autoridade do dono: abre sem seguir link e recusa tudo na dúvida."""
+    nome = 'limpeza-aprovada.txt'
+    try:
+        pasta = os.open(config, PASTA)
+        try:
+            fd = os.open(nome, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=pasta)
+        finally:
+            os.close(pasta)
+        with os.fdopen(fd, 'rb') as arquivo:
+            info = os.fstat(arquivo.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_uid != os.getuid() or info.st_mode & 0o022 or info.st_size > 1024 * 1024):
+                raise ValueError('exige arquivo regular, sem ligações, do usuário, '
+                                 'sem escrita de grupo ou outros e de até 1 MiB')
+            bruto = arquivo.read(1024 * 1024 + 1)
+            if len(bruto) > 1024 * 1024:
+                raise ValueError('excedeu 1 MiB')
+        nomes = set()
+        for numero, linha in enumerate(bruto.split(b'\n'), 1):
+            if not linha or linha.startswith(b'#'):
+                continue
+            if not re.fullmatch(rb'[A-Za-z0-9_.-]+', linha) or linha in (b'.', b'..'):
+                raise ValueError(f'linha {numero} inválida')
+            nomes.add(linha.decode('ascii'))
+        return nomes
+    except (OSError, ValueError) as erro:
+        raise Recusa(f'{nome}: {erro}') from erro
+
+
 def ler_registro(fd, nome):
     """Conteúdo; None se o arquivo não existe; o erro se não se lê."""
     try:
@@ -219,7 +249,9 @@ def plural(n, um, varios):
 class Estado:
     """Provas e áreas de dados de uma pasta de estado do jangada."""
 
-    def __init__(self, raiz, provedores, dias, tmux):
+    def __init__(self, raiz, provedores, dias, tmux, config=None):
+        self.config = config
+        self.aprovadas = ler_aprovadas(config) if config is not None else set()
         self.raiz = os.path.realpath(raiz)
         self.fd = os.open(self.raiz, os.O_RDONLY | os.O_DIRECTORY)
         self.provedores = provedores
@@ -228,7 +260,11 @@ class Estado:
         self.agora = datetime.now().astimezone()
         self.limite = self.agora - timedelta(days=dias)
         self.avisos = []
-        self.atualizar()
+        try:
+            self.atualizar()
+        except BaseException:
+            os.close(self.fd)
+            raise
 
     def fechar(self):
         os.close(self.fd)
@@ -242,6 +278,14 @@ class Estado:
         brutos = self.ler_registros()
         self.fins = self.ler_consumo(brutos.get('consumo-tarefas.jsonl'))
         self.citados = self.citados_nos_registros(brutos)
+        if self.config is not None:
+            self.aprovadas = ler_aprovadas(self.config)
+            if self.arquivo_ilegivel:
+                self.impedimentos.add('arquivo de revisoes/arquivo ilegível ou adulterado')
+            for nome, bruto in brutos.items():
+                if isinstance(bruto, Exception):
+                    self.impedimentos.add(f'{nome} ilegível')
+            self.conferir_registro()
 
     def conferir_registro(self):
         """O limpezas.jsonl, se existe, tem de estar íntegro; senão é impedimento."""
@@ -612,6 +656,7 @@ class Estado:
         except (Recusa, OSError):
             unidade['motivo'] = 'recusada'
             return unidade
+        unidade.update(maior=maior, apaga=apaga)
         motivo, sessao, tipo_dono, fim, travas = self.decidir(donos)
         unidade.update(motivo=motivo, sessao=sessao, tipo=tipo or tipo_dono, fim=fim, travas=travas,
                        provedor=partes[1] if partes[0] == 'provedores' else None)
@@ -834,7 +879,46 @@ def medir_todas(estado, sessoes=None):
                 unidade['motivo'] = 'alterada'
             elif set(unidade['travas']) & incertas:
                 unidade['motivo'] = 'incerta'
+    if estado.config is not None:
+        aprovar_unidades(estado, unidades)
     return unidades
+
+
+def aprovar_unidades(estado, unidades):
+    recentes = {s for u in unidades if u.get('maior', 0) / 1e9 > estado.limite.timestamp()
+                for s in u['donos']}
+    incertas = {s for u in unidades if u.get('motivo') == 'recusada' for s in u['donos']}
+    textos = dict(MOTIVOS, recusada='dado não pôde ser medido',
+                  modificada='dado modificado há menos de {dias}', duvida=DUVIDA,
+                  impedimento='; '.join(sorted(estado.impedimentos)))
+    encontrados = set()
+    for u in unidades:
+        nomes = set(u['donos']) & estado.aprovadas
+        encontrados |= nomes
+        if not nomes:
+            continue
+        motivo = u['motivo']
+        if u.get('tipo') == DUVIDA:
+            motivo = 'duvida'
+        elif motivo == 'sem_prova':
+            if u['sessao'] in recentes:
+                motivo = 'modificada'
+            elif u['sessao'] in incertas:
+                motivo = 'incerta'
+            elif estado.impedimentos:
+                motivo = 'impedimento'
+            elif not u['apaga']:
+                motivo = 'fora_da_lista'
+            elif u['sessao'] in estado.aprovadas and len(u['donos']) == 1:
+                u.update(motivo='elegivel', base='aprovacao_do_dono', travas=(u['sessao'],))
+                continue
+        if motivo != 'elegivel':
+            caminho = '/'.join(u['partes'] + (u['nome'],))
+            for nome in sorted(nomes):
+                estado.avisar(f'aprovada {nome}: {caminho} mantido: '
+                              + textos.get(motivo, motivo).format(dias=plural(estado.dias, 'dia', 'dias')))
+    for nome in sorted(estado.aprovadas - encontrados):
+        estado.avisar(f'aprovada {nome}: nenhum dado corresponde ao nome exato')
 
 
 def agrupar(unidades):
@@ -842,18 +926,21 @@ def agrupar(unidades):
     for unidade in unidades:
         if unidade.get('motivo') != 'elegivel':
             continue
-        chave = (unidade['sessao'], unidade['tipo'], unidade['partes'])
+        chave = (unidade['sessao'], unidade['tipo'], unidade['partes'], unidade.get('base'))
         grupo = grupos.setdefault(chave, dict(sessao=unidade['sessao'], tipo=unidade['tipo'],
                                               partes=unidade['partes'], fim=unidade['fim'],
-                                              unidades=[], bytes=0))
+                                              base=unidade.get('base'), unidades=[], bytes=0))
         grupo['unidades'].append(unidade)
         grupo['bytes'] += unidade['bytes']
-        grupo['fim'] = max(grupo['fim'], unidade['fim'])
+        if unidade['fim'] is not None:
+            grupo['fim'] = max(grupo['fim'], unidade['fim'])
     return sorted(grupos.values(), key=lambda g: (g['sessao'], g['tipo'], g['partes']))
 
 
 def listar(estado, unidades, saida):
-    grupos = agrupar(unidades)
+    todos = agrupar(unidades)
+    grupos = [g for g in todos if not g['base']]
+    aprovados = [g for g in todos if g['base']]
     escrever = saida.write
     if grupos:
         escrever(f'Dados de sessões encerradas há mais de {plural(estado.dias, "dia", "dias")}, com prova de encerramento:\n')
@@ -868,6 +955,14 @@ def listar(estado, unidades, saida):
                  f'{tamanho(sum(g["bytes"] for g in grupos))}.\n')
     else:
         escrever(f'Nenhum dado de sessão encerrada há mais de {plural(estado.dias, "dia", "dias")} com prova de encerramento.\n')
+    if estado.config is not None:
+        escrever('\nAprovadas pelo dono, sem prova de encerramento:\n')
+        entradas = [u for g in aprovados for u in g['unidades']]
+        if entradas:
+            listar_entradas(entradas, escrever)
+        escrever(f'Total: {plural(len(aprovados), "item", "itens")} de '
+                 f'{plural(len({g["sessao"] for g in aprovados}), "sessão", "sessões")}, '
+                 f'{tamanho(sum(g["bytes"] for g in aprovados))}.\n')
     escrever('\nMantidos, só para informação:\n')
     for motivo, texto in MOTIVOS:
         lista = [u for u in unidades if u.get('motivo') == motivo]
@@ -879,7 +974,7 @@ def listar(estado, unidades, saida):
     recusadas = sum(1 for u in unidades if u.get('motivo') == 'recusada')
     if recusadas:
         escrever(f'  recusados (link, montagem, tipo ou nome fora do padrão): {plural(recusadas, "item", "itens")}\n')
-    return grupos
+    return todos
 
 
 
@@ -956,6 +1051,8 @@ def reconferir(estado, unidade, grupo, travadas):
         return None, 'sumiu'
     if atual['motivo'] != 'elegivel':
         return None, atual['motivo']
+    if atual.get('base') != grupo.get('base'):
+        return None, 'aprovação ou prova mudou'
     if atual['sessao'] != grupo['sessao'] or atual['tipo'] != grupo['tipo'] or not set(atual['travas']) <= travadas:
         return None, 'dono'
     return atual, None
@@ -1076,10 +1173,13 @@ def aplicar_grupo(estado, grupo, registro, erro, textos, prazo):
             interrupcao = falha
         if removidos:
             try:
-                registrar(registro, {'sessao': grupo['sessao'], 'tipo': grupo['tipo'], 'caminhos': removidos,
-                                     'bytes': total, 'encerrada': grupo['fim'].isoformat(timespec='seconds'),
-                                     'quando': datetime.now().astimezone().isoformat(timespec='seconds'),
-                                     'resultado': resultado})
+                linha = {'sessao': grupo['sessao'], 'tipo': grupo['tipo'], 'caminhos': removidos,
+                         'bytes': total, 'encerrada': grupo['fim'].isoformat(timespec='seconds') if grupo['fim'] else None,
+                         'quando': datetime.now().astimezone().isoformat(timespec='seconds'),
+                         'resultado': resultado}
+                if grupo.get('base'):
+                    linha['base'] = grupo['base']
+                registrar(registro, linha)
                 apagados += 1
             except Exception as falha:
                 erro.write(f'erro: {rotulo}: apagado sem registro completo em limpezas.jsonl ({falha}): '
@@ -1113,10 +1213,12 @@ def opcoes(argumentos):
         raise ValueError('a pasta de estado deve ser caminho absoluto')
     if any(not PROVEDOR.fullmatch(p) for p in provedores):
         raise ValueError('provedor fora da lista fixa')
-    dias, aplica = DIAS, False
+    dias, aplica, aprovadas = DIAS, False, False
     while resto:
         opcao = resto.pop(0)
-        if opcao == '--aplicar':
+        if opcao == '--aprovadas':
+            aprovadas = True
+        elif opcao == '--aplicar':
             aplica = True
         elif opcao == '--dias':
             valor = resto.pop(0) if resto else ''
@@ -1125,12 +1227,12 @@ def opcoes(argumentos):
             dias = int(valor)
         else:
             raise ValueError('opção desconhecida: ' + opcao)
-    return raiz, sorted(set(provedores)), dias, aplica, tmux
+    return raiz, sorted(set(provedores)), dias, aplica, aprovadas, tmux
 
 
 def main(argumentos):
     try:
-        raiz, provedores, dias, aplica, tmux = opcoes(argumentos)
+        raiz, provedores, dias, aplica, aprovadas, tmux = opcoes(argumentos)
     except ValueError as erro:
         sys.stderr.write(f'jangada-agentes --limpar-antigos: {erro}\n'
                          'uso: jangada-agentes --limpar-antigos [--dias N] [--aplicar]\n')
@@ -1145,7 +1247,8 @@ def main(argumentos):
             sys.stderr.write('--aplicar exige terminal para a confirmação; nada foi apagado\n')
             return 1
     try:
-        estado = Estado(raiz, provedores, dias, tmux)
+        config = os.environ.get('JANGADA_CONFIG', os.path.expanduser('~/.config/jangada')) if aprovadas else None
+        estado = Estado(raiz, provedores, dias, tmux, config)
     except FileNotFoundError:
         print(f'Nenhum estado em {raiz}; nada a limpar.')
         return 0
@@ -1167,6 +1270,8 @@ def main(argumentos):
                 print('JANGADA_SIMULAR=1: --aplicar só lista; nada foi apagado.')
             else:
                 opcao = '' if dias == DIAS else f' --dias {dias}'
+                if aprovadas:
+                    opcao += ' --aprovadas'
                 print(f'Nada foi apagado. Para apagar, rode jangada-agentes --limpar-antigos{opcao} --aplicar.')
             return 0
         if not grupos:

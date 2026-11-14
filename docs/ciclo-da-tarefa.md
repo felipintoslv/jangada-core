@@ -557,6 +557,14 @@ num terminal, apaga depois de o usuário digitar `apagar`, sem cópia de
 segurança, e grava cada remoção no `limpezas.jsonl`
 ([registros](registros.md), seção 13). `revisoes/arquivo/` e o consumo ficam.
 
+Para dados antigos sem prova, o dono pode escrever os nomes exatos em
+`$JANGADA_CONFIG/limpeza-aprovada.txt` e usar `--limpar-antigos --aprovadas`.
+A listagem separa as aprovadas e avisa os nomes sem dados ou retidos.
+`--aplicar` mantém a confirmação e todas as travas; a lista é relida antes
+de cada exclusão. Sessão viva, estado presente, dono em dúvida e qualquer
+dado modificado há menos de N dias impedem essa remoção. A lista fica
+somente leitura no isolamento e nunca é alterada pelo comando.
+
 ## Sessões órfãs
 
 As consultas `jangada-agentes --lista`, `--lista-atualizada` e `--waybar`

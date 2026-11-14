@@ -1445,6 +1445,282 @@ class Remocao(Base):
         self.assertTrue((self.estado / 'provedores/.travas/agy-conta/antiga').is_file())
 
 
+class Aprovadas(Base):
+    def setUp(self):
+        super().setUp()
+        self.config = self.tmp / 'config/jangada'
+        self.config.mkdir(parents=True)
+        self.lista = self.config / 'limpeza-aprovada.txt'
+
+    def aprovar(self, texto='antiga\n'):
+        self.lista.write_text(texto)
+        self.lista.chmod(0o600)
+
+    def main(self, resposta='apagar', antes=None, opcoes=('--aprovadas',)):
+        class Entrada(io.StringIO):
+            def readline(entrada, *args):
+                if antes:
+                    antes()
+                return super().readline(*args)
+        saida, erro = io.StringIO(), io.StringIO()
+        with (mock.patch.object(retencao, 'isolado', return_value=False),
+              mock.patch.object(retencao.os, 'isatty', return_value=True),
+              mock.patch.object(sys, 'stdin', Entrada(resposta + '\n')),
+              mock.patch.dict(os.environ, {'JANGADA_CONFIG': str(self.config), 'JANGADA_SIMULAR': '0'}),
+              contextlib.redirect_stdout(saida), contextlib.redirect_stderr(erro)):
+            codigo = retencao.main([str(self.estado), 'claude', '--aplicar', *opcoes, '--',
+                                    'sh', '-c', FALSO_TMUX, str(self.vivas)])
+        return codigo, saida.getvalue(), erro.getvalue()
+
+    def test_aprovada_lista_apaga_e_registra(self):
+        self.dados('antiga')
+        self.envelhecer()
+        self.aprovar('# nomes exatos\n\nantiga\nantiga\n')
+        antes = retrato(self.tmp)
+        p = self.comando('--limpar-antigos', '--aprovadas')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(retrato(self.tmp), antes)
+        grupo = p.stdout.split('Aprovadas pelo dono, sem prova de encerramento:')[1].split('Mantidos')[0]
+        self.assertIn('codex/antiga', grupo)
+        self.assertIn('Total: 6 itens de 1 sessão', grupo)
+        self.assertNotIn('codex/revisao-codex-antiga', grupo)
+        codigo, saida, erro = self.main()
+        self.assertEqual(codigo, 0, saida + erro)
+        self.assertFalse(self.existe('codex/antiga'))
+        self.assertTrue(self.existe('codex/revisao-codex-antiga'))
+        self.assertTrue(self.registros())
+        for r in self.registros():
+            self.assertEqual(r['base'], 'aprovacao_do_dono')
+            self.assertIsNone(r['encerrada'])
+        self.assertEqual(self.lista.read_text(), '# nomes exatos\n\nantiga\nantiga\n')
+
+    def test_sem_opcao_ou_fora_da_lista_fica(self):
+        self.dados('antiga')
+        self.envelhecer()
+        self.aprovar('outra\n')
+        antes = dados(self.estado)
+        codigo, _, erro = self.main()
+        self.assertEqual(codigo, 0, erro)
+        self.assertIn('outra: nenhum dado corresponde ao nome exato', erro)
+        self.aprovar()
+        codigo, _, erro = self.main(opcoes=())
+        self.assertEqual(codigo, 0, erro)
+        self.assertEqual(dados(self.estado), antes)
+        self.assertFalse(self.registros())
+
+    def test_nome_exato_sem_prefixo(self):
+        self.dados('antiga')
+        self.dados('antiga-2')
+        self.envelhecer()
+        self.aprovar()
+        codigo, _, erro = self.main()
+        self.assertEqual(codigo, 0, erro)
+        self.assertFalse(self.existe('codex/antiga'))
+        self.assertTrue(self.existe('codex/antiga-2'))
+        self.assertEqual({r['sessao'] for r in self.registros()}, {'antiga'})
+
+    def test_travas_retem_com_aviso(self):
+        casos = {
+            'tmux': (lambda: self.vivas.write_text('antiga\n'), 'sessão viva ou aberta'),
+            'aberto': (lambda: self.gravar('agentes/antiga.json', '{"estado":"ativo"}'), 'sessão viva ou aberta'),
+            'aguardando': (lambda: self.gravar('agentes/antiga.json', '{"estado":"aguardando"}'), 'sessão viva ou aberta'),
+            'restauravel': (lambda: self.gravar('agentes/antiga.json', '{"estado":"interrompido"}'), 'sessão viva ou aberta'),
+            'revisao': (lambda: self.gravar('revisoes/antiga.json', '{}'), 'sessão viva ou aberta'),
+            'recente': (lambda: self.gravar('provedores/claude/antiga/novo'), 'modificado há menos de 30 dias'),
+            'fora do catalogo recente': (lambda: self.gravar('provedores/agy-velha/antiga/novo'), 'modificado há menos de 30 dias'),
+            'consumo': (lambda: self.gravar('consumo-tarefas.jsonl', '{\n'), 'consumo-tarefas.jsonl'),
+            'registro': (lambda: self.gravar('limpezas.jsonl', '{\n'), 'limpezas.jsonl danificado'),
+            'arquivo': (lambda: self.gravar('revisoes/arquivo/' + '0' * 64 + '.json', '{}'), 'ilegível ou adulterado'),
+            'registro ilegivel': (lambda: (self.estado / 'eventos-agentes.jsonl').symlink_to(self.fora / 'alvo.txt'), 'ilegível'),
+        }
+        casos['incerta'] = (lambda: (self.estado / 'agentes/fim-antiga.log').unlink()
+                           or (self.estado / 'agentes/fim-antiga.log').symlink_to(self.fora / 'alvo.txt'),
+                           'não pôde ser medido')
+        for caso, (preparar, motivo) in casos.items():
+            with self.subTest(caso=caso):
+                shutil.rmtree(self.estado)
+                self.estado.mkdir()
+                self.vivas.write_text('')
+                self.dados('antiga')
+                self.envelhecer()
+                self.aprovar()
+                preparar()
+                antes = dados(self.estado)
+                codigo, _, erro = self.main()
+                self.assertIn(motivo, erro)
+                self.assertIn('aviso: aprovada antiga:', erro)
+                self.assertEqual(dados(self.estado), antes)
+                if caso != 'registro':
+                    self.assertFalse(self.registros())
+
+    def test_revisor_atribuido_ou_em_duvida(self):
+        self.dados('antiga')
+        self.arquivar('antiga')
+        self.envelhecer()
+        self.aprovar()
+        codigo, _, erro = self.main()
+        self.assertEqual(codigo, 0, erro)
+        self.assertFalse(self.existe('codex/revisao-codex-antiga'))
+        self.assertIn('codex do revisor', {r['tipo'] for r in self.registros()})
+        shutil.rmtree(self.estado)
+        self.estado.mkdir()
+        self.dados('antiga')
+        self.arquivar('antiga')
+        self.gravar('agentes/fim-revisao-codex-antiga.log')
+        self.envelhecer()
+        self.aprovar('antiga\nrevisao-codex-antiga\n')
+        codigo, _, erro = self.main()
+        self.assertEqual(codigo, 0, erro)
+        self.assertIn(retencao.DUVIDA, erro)
+        self.assertTrue(self.existe('codex/revisao-codex-antiga'))
+
+    def test_nome_inteiro_do_revisor_nao_aprova_o_dono(self):
+        self.dados('antiga')
+        self.envelhecer()
+        self.aprovar('revisao-codex-antiga\n')
+        codigo, _, erro = self.main()
+        self.assertEqual(codigo, 0, erro)
+        self.assertFalse(self.existe('codex/revisao-codex-antiga'))
+        self.assertTrue(self.existe('codex/antiga'))
+
+    def test_lista_insegura_recusa_tudo(self):
+        self.encerrada('com-prova')
+        self.dados('antiga')
+        self.envelhecer()
+        casos = ('ausente', 'link', 'pasta', 'fifo', 'ligacao', 'grupo', 'outros', 'grande', 'dono', 'ilegivel')
+        for caso in casos:
+            with self.subTest(caso=caso):
+                if self.lista.is_dir():
+                    self.lista.rmdir()
+                elif os.path.lexists(self.lista):
+                    self.lista.unlink()
+                self.aprovar()
+                if caso == 'ausente':
+                    self.lista.unlink()
+                elif caso in ('link', 'pasta', 'fifo'):
+                    self.lista.unlink()
+                    if caso == 'link':
+                        self.lista.symlink_to(self.fora / 'alvo.txt')
+                    elif caso == 'pasta':
+                        self.lista.mkdir()
+                    else:
+                        os.mkfifo(self.lista)
+                elif caso == 'ligacao':
+                    os.link(self.lista, self.config / 'ligacao')
+                elif caso == 'grupo':
+                    self.lista.chmod(0o620)
+                elif caso == 'outros':
+                    self.lista.chmod(0o602)
+                elif caso == 'grande':
+                    os.truncate(self.lista, 1024 * 1024 + 1)
+                antes = retrato(self.estado)
+                with contextlib.ExitStack() as pilha:
+                    if caso == 'dono':
+                        pilha.enter_context(mock.patch.object(retencao.os, 'getuid', return_value=os.getuid() + 1))
+                    if caso == 'ilegivel':
+                        original = os.open
+                        def abrir(nome, *args, **kwargs):
+                            if nome == 'limpeza-aprovada.txt':
+                                raise PermissionError('sem leitura')
+                            return original(nome, *args, **kwargs)
+                        pilha.enter_context(mock.patch.object(retencao.os, 'open', abrir))
+                    codigo, _, erro = self.main()
+                self.assertEqual(codigo, 1, erro)
+                self.assertIn('limpeza-aprovada.txt', erro)
+                self.assertEqual(retrato(self.estado), antes)
+
+    def test_linha_invalida_recusa_lista_inteira(self):
+        self.encerrada('com-prova')
+        self.dados('antiga')
+        self.envelhecer()
+        for linha in ('../antiga', '.', '..', 'antiga*', ' antiga', 'antiga ', 'a/b', 'a#b', 'á', 'a\r', '\x00'):
+            with self.subTest(linha=repr(linha)):
+                self.aprovar('antiga\n' + linha + '\n')
+                antes = retrato(self.estado)
+                codigo, _, erro = self.main()
+                self.assertEqual(codigo, 1, erro)
+                self.assertIn('linha 2 inválida', erro)
+                self.assertEqual(retrato(self.estado), antes)
+
+    def test_retira_nome_antes_da_exclusao(self):
+        self.dados('antiga')
+        self.envelhecer()
+        self.aprovar()
+        antes = dados(self.estado)
+        codigo, _, erro = self.main(antes=lambda: self.aprovar('# retirada\n'))
+        self.assertEqual(codigo, 0, erro)
+        self.assertIn('mantido na reconferência', erro)
+        self.assertEqual(dados(self.estado), antes)
+        self.assertFalse(self.registros())
+
+    def test_reconfere_lista_e_travas_antes_de_cada_unidade(self):
+        for mudar, motivo in ((lambda: self.aprovar(''), 'sem prova'),
+                              (lambda: self.lista.chmod(0o666), 'limpeza-aprovada.txt'),
+                              (lambda: self.gravar('provedores/claude/antiga/novo'), 'sem prova'),
+                              (lambda: self.vivas.write_text('antiga\n'), 'sessão viva ou aberta')):
+            with self.subTest(motivo=motivo):
+                shutil.rmtree(self.estado)
+                self.estado.mkdir()
+                self.vivas.write_text('')
+                self.gravar('agentes/validacao-antiga-r1.md')
+                self.gravar('agentes/validacao-antiga-r2.md')
+                self.envelhecer()
+                self.aprovar()
+                original = retencao.apagar
+                def apagar(*args):
+                    original(*args)
+                    mudar()
+                with mock.patch.object(retencao, 'apagar', apagar):
+                    _, _, erro = self.main()
+                self.assertFalse(self.existe('agentes/validacao-antiga-r1.md'))
+                self.assertTrue(self.existe('agentes/validacao-antiga-r2.md'))
+                self.assertIn(motivo, erro)
+                self.assertEqual(self.registros()[0]['caminhos'], ['agentes/validacao-antiga-r1.md'])
+
+    def test_confirmacao_e_recusas_continuam(self):
+        self.dados('antiga')
+        self.envelhecer()
+        self.aprovar()
+        antes = dados(self.estado)
+        codigo, saida, erro = self.main(resposta='nao')
+        self.assertEqual(codigo, 0, erro)
+        self.assertIn('digite apagar', saida)
+        for env, motivo in (({'JANGADA_ISOLADO': '1'}, 'AUTORIZACAO_RECUSADA'), ({}, 'exige terminal')):
+            p = self.comando('--limpar-antigos', '--aprovadas', '--aplicar', **env)
+            self.assertEqual(p.returncode, 1, p.stderr)
+            self.assertIn(motivo, p.stderr)
+        self.assertEqual(dados(self.estado), antes)
+
+    def test_aprovadas_so_com_limpar_antigos(self):
+        for args in (('--aprovadas',), ('--lista', '--aprovadas')):
+            p = self.comando(*args)
+            self.assertEqual(p.returncode, 2, p.stderr)
+            self.assertIn('--aprovadas exige --limpar-antigos', p.stderr)
+
+    def test_sem_opcao_igual_a_base_a760a49(self):
+        base = self.tmp / 'base'
+        base.mkdir()
+        for nome in ('bin/jangada-agentes', 'bin/jangada-config', 'nucleo/retencao.py'):
+            alvo = base / nome
+            alvo.parent.mkdir(exist_ok=True)
+            alvo.write_bytes(subprocess.check_output(['git', '-C', str(RAIZ), 'show', f'a760a49:{nome}']))
+        shutil.copyfile(RAIZ / 'nucleo/sessoes.py', base / 'nucleo/sessoes.py')
+        self.encerrada('com-prova')
+        self.dados('antiga')
+        self.envelhecer()
+        for presente in (False, True):
+            if presente:
+                self.aprovar()
+            for args in (('--limpar-antigos',), ('--limpar-antigos', '--aplicar')):
+                with self.subTest(lista=presente, argumentos=args):
+                    atual = self.comando(*args)
+                    anterior = subprocess.run(['bash', str(base / 'bin/jangada-agentes'), *args],
+                                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                              env=dict(self.env, JANGADA_CORE_PATH=str(base)), timeout=60)
+                    self.assertEqual((atual.returncode, atual.stdout, atual.stderr),
+                                     (anterior.returncode, anterior.stdout, anterior.stderr))
+
+
 class IgualABase(Base):
     """Sem a opção nova, --limpar-orfaos e --lista saem como na base 77038af."""
 

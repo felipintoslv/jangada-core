@@ -1021,14 +1021,16 @@ bordas para conferir assinaturas não entra nessas contagens.
   acrescentada sob trava. O arquivo é aberto sem seguir link e recusado se
   não for regular ou tiver outra ligação.
 - **Campos:**
-  - `sessao`: sessão dona dos dados, com prova de encerramento.
+  - `sessao`: sessão dona dos dados.
   - `tipo`: `codex`, `codex do revisor`, `provedor claude`,
     `provedor agy-CONTA`, `inicios`, `rodadas em agentes`,
     `rodadas em revisoes` ou `registro do fim`.
   - `caminhos`: entradas apagadas, relativas a `$JANGADA_ESTADO`.
   - `bytes`: espaço ocupado medido antes de apagar, sem seguir link.
   - `encerrada`: data `fim` da sessão no `consumo-tarefas.jsonl` (seção 11),
-    com fuso.
+    com fuso; nula na remoção por aprovação sem prova.
+  - `base`: `aprovacao_do_dono` na remoção aprovada sem prova; ausente na
+    remoção com prova, preservando o formato anterior.
   - `quando`: data da remoção, com fuso.
   - `resultado`: `removido`, ou `parcial` quando alguma entrada ficou pela
     metade; o erro sai no terminal.
@@ -1066,6 +1068,23 @@ bordas para conferir assinaturas não entra nessas contagens.
   não provam nada. Sessão sem as provas fica no grupo "sem prova de
   encerramento" da listagem, só para informar, com uma linha por entrada:
   sessão, tipo, caminho relativo a `$JANGADA_ESTADO` e tamanho.
+- **Aprovação do dono:** `--limpar-antigos --aprovadas` lê somente
+  `$JANGADA_CONFIG/limpeza-aprovada.txt`, escrito à mão pelo dono. Um nome
+  exato por linha, no padrão `^[A-Za-z0-9_.-]+$`, exceto `.` e `..`;
+  linhas vazias e começadas por `#` são ignoradas. Não aceita caminho na
+  linha de comando. Linha inválida recusa tudo, indicando o número.
+  A lista deve ser arquivo regular de até 1 MiB, do usuário, sem links
+  simbólicos ou outra ligação física e sem escrita de grupo ou outros.
+  O isolamento monta `JANGADA_CONFIG` somente leitura.
+  Só alcança unidades sem prova de encerramento, com dono exato e sem
+  dúvida. Sessão viva, estado presente (inclusive aguardando ou restaurável),
+  dado modificado há menos de N dias, dado que não se mede e impedimento
+  geral mantêm os dados. A modificação é trava adicional, nunca prova.
+  A listagem separa as aprovadas, com sessão, tipo, caminho, tamanho e total;
+  nomes sem dados e entradas retidas recebem aviso com o motivo.
+  A aplicação mantém terminal, confirmação digitada, travas e sinais;
+  relê a lista antes de cada entrada. Nome retirado não é apagado.
+  A lista nunca é alterada; sem `--aplicar`, nada é escrito.
 - **Pasta do revisor Codex:** `codex/revisao-codex-X` só conta como dado
   da sessão X quando o arquivo de X em `revisoes/arquivo/` traz um
   `revisoes/validacao-X-rN.contexto.json` com confiança `controlador`,
@@ -1089,8 +1108,9 @@ bordas para conferir assinaturas não entra nessas contagens.
   64 MiB conta como rastro. Sem a prova, a pasta segue as provas da
   sessão de nome inteiro e, sem rastro dela, fica em "sem prova de
   encerramento". Com a prova e algum rastro, o dono fica em dúvida e a
-  pasta também fica nesse grupo. A elegibilidade de cada sessão continua
-  exigindo as provas acima.
+  pasta também fica nesse grupo. Sem `--aprovadas`, a elegibilidade de cada
+  sessão continua exigindo as provas acima. A aprovação não altera essa
+  atribuição: `revisao-codex-X` na lista nomeia a sessão inteira, nunca X.
 - **Falhas de leitura:** nenhuma falha autoriza apagar.
   - Linha não vazia do `consumo-tarefas.jsonl` que não seja registro válido,
     ou o arquivo ilegível: nenhuma sessão tem prova e o `--aplicar` recusa.

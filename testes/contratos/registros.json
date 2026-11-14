@@ -337,7 +337,8 @@
       "tipo": {"tipo": ["texto"], "obrigatorio": true},
       "caminhos": {"tipo": ["lista"], "obrigatorio": true},
       "bytes": {"tipo": ["inteiro"], "obrigatorio": true},
-      "encerrada": {"tipo": ["data"], "obrigatorio": true},
+      "encerrada": {"tipo": ["data", "nulo"], "obrigatorio": true},
+      "base": {"tipo": ["texto"], "obrigatorio": false},
       "quando": {"tipo": ["data"], "obrigatorio": true},
       "resultado": {"tipo": ["texto"], "obrigatorio": true}
     }
