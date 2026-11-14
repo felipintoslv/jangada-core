@@ -278,6 +278,7 @@ class Estado:
         brutos = self.ler_registros()
         self.fins = self.ler_consumo(brutos.get('consumo-tarefas.jsonl'))
         self.citados = self.citados_nos_registros(brutos)
+        # A aprovação exige fontes íntegras; o caminho legado preserva suas decisões.
         if self.config is not None:
             self.aprovadas = ler_aprovadas(self.config)
             if self.arquivo_ilegivel:
@@ -1235,7 +1236,7 @@ def main(argumentos):
         raiz, provedores, dias, aplica, aprovadas, tmux = opcoes(argumentos)
     except ValueError as erro:
         sys.stderr.write(f'jangada-agentes --limpar-antigos: {erro}\n'
-                         'uso: jangada-agentes --limpar-antigos [--dias N] [--aplicar]\n')
+                         'uso: jangada-agentes --limpar-antigos [--dias N] [--aprovadas] [--aplicar]\n')
         return 2
     simular = aplica and os.environ.get('JANGADA_SIMULAR') == '1'
     if aplica and not simular:

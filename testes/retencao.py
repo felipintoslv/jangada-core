@@ -1494,6 +1494,54 @@ class Aprovadas(Base):
             self.assertIsNone(r['encerrada'])
         self.assertEqual(self.lista.read_text(), '# nomes exatos\n\nantiga\nantiga\n')
 
+    def test_ajuda_e_uso_apresentam_aprovadas(self):
+        p = self.comando('--ajuda')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn('[--dias N] [--aprovadas] [--aplicar]', p.stdout)
+        self.assertIn('$JANGADA_CONFIG/limpeza-aprovada.txt', p.stdout)
+        self.assertIn('Sessões terminadas em "concluido" ou "aguardando"', p.stdout)
+        p = self.comando('--limpar-antigos', '--invalida')
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn('[--dias N] [--aprovadas] [--aplicar]', p.stderr)
+
+    def test_mistura_prova_e_aprovacao_sem_mudar_registro_legado(self):
+        self.encerrada('com-prova')
+        self.dados('antiga')
+        self.envelhecer()
+        self.aprovar()
+        codigo, saida, erro = self.main()
+        self.assertEqual(codigo, 0, saida + erro)
+        self.assertIn('com prova de encerramento:', saida)
+        self.assertIn('Aprovadas pelo dono, sem prova de encerramento:', saida)
+        self.assertFalse(self.existe('codex/com-prova'))
+        self.assertFalse(self.existe('codex/revisao-codex-com-prova'))
+        self.assertFalse(self.existe('codex/antiga'))
+        linhas = self.registros()
+        self.assertEqual({r['sessao'] for r in linhas}, {'com-prova', 'antiga'})
+        for linha in linhas:
+            if linha['sessao'] == 'com-prova':
+                self.assertNotIn('base', linha)
+                self.assertIsNotNone(retencao.data(linha['encerrada']))
+            else:
+                self.assertEqual(linha['base'], 'aprovacao_do_dono')
+                self.assertIsNone(linha['encerrada'])
+
+    def test_prova_aparece_apos_listagem_e_muda_a_base(self):
+        self.dados('antiga')
+        self.envelhecer()
+        self.aprovar()
+        antes = dados(self.estado)
+        def provar():
+            self.arquivar('antiga', codex=False)
+            self.consumir('antiga', 40)
+        codigo, _, erro = self.main(antes=provar)
+        self.assertEqual(codigo, 0, erro)
+        self.assertIn('aprovação ou prova mudou', erro)
+        self.assertFalse(self.registros())
+        depois = [item for item in dados(self.estado)
+                  if not item[0].startswith('revisoes/arquivo') and item[0] != 'consumo-tarefas.jsonl']
+        self.assertEqual(depois, antes)
+
     def test_sem_opcao_ou_fora_da_lista_fica(self):
         self.dados('antiga')
         self.envelhecer()
