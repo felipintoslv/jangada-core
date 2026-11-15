@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -23,6 +24,35 @@ REPO = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("implementacao", REPO / "delegacao/implementacao.py")
 modulo = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(modulo)
+
+
+# O laço dos sockets de /run em bin/jangada-isolar, na mesma ordem. Cada
+# caminho só entra na chamada onde existe na máquina.
+SOQUETES_DE_RUN = ("/run/docker.sock", "/run/containerd", "/run/podman", "/run/tailscale",
+                   "/run/ssh-unix-local", "/run/dbus")
+# A máquina em que o contrato isolar-sem-contas-0f82006.txt foi gravado.
+RUN_DO_CONTRATO = {"/run/docker.sock": "outro", "/run/containerd": "pasta", "/run/podman": "ausente",
+                   "/run/tailscale": "pasta", "/run/ssh-unix-local": "pasta", "/run/dbus": "pasta"}
+
+
+def situacao_de_run(caminho):
+    if os.path.isdir(caminho):
+        return "pasta"
+    return "outro" if os.path.exists(caminho) else "ausente"
+
+
+def trecho_de_run(situacoes):
+    """O trecho do laço de /run do jangada-isolar para a situação de cada caminho."""
+    trecho = ""
+    for caminho in SOQUETES_DE_RUN:
+        situacao = situacoes[caminho]
+        if situacao == "pasta":
+            trecho += f"--tmpfs\n{caminho}\n"
+        elif situacao == "outro":
+            trecho += f"--ro-bind\n/dev/null\n{caminho}\n"
+        elif situacao != "ausente":
+            raise ValueError(situacao)
+    return trecho
 
 
 KEYRING_FALSO = """import dbus, dbus.service, dbus.mainloop.glib
@@ -580,7 +610,7 @@ pasta=Path(next(c["pasta"] for c in contas if c["nome"]=="conta2"))
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout.replace(str(self.tmp), "${TMP}")
 
-    def test_sem_catalogo_bwrap_igual_a_base_0f82006(self):
+    def esperado_0f82006(self, run, run_user):
         # Os padrões novos (casa mínima, ambiente mínimo, keyring por item e
         # só o login do provedor do comando) mudam a chamada. As variáveis de
         # transição documentadas voltam à de 0f82006; a única diferença é a
@@ -608,17 +638,43 @@ pasta=Path(next(c["pasta"] for c in contas if c["nome"]=="conta2"))
              f"--ro-bind\n/dev/null\n/tmp/.jangada-sem-autoridade\n--bind\n{ref}/agy-principal/sintetica\n{cli}\n"
              f"--ro-bind\n{cli}/bin\n{cli}/bin\n"),
         ]
-        # O jangada-isolar só cobre /run/user onde ele existe: o esperado
-        # depende da máquina que roda o teste.
-        if Path("/run/user").is_dir():
+        # O jangada-isolar só cobre /run/user e os sockets do laço de /run onde
+        # eles existem: o esperado depende da máquina que roda o teste.
+        trocas.append((trecho_de_run(RUN_DO_CONTRATO), trecho_de_run(run)))
+        if run_user:
             trocas.append(("--unsetenv\nDBUS_SESSION_BUS_ADDRESS\n",
                            "--tmpfs\n/run/user\n--unsetenv\nDBUS_SESSION_BUS_ADDRESS\n"))
         for antes, depois in trocas:
             self.assertEqual(esperado.count(antes), 1, antes)
             esperado = esperado.replace(antes, depois)
+        return esperado
+
+    def test_sem_catalogo_bwrap_igual_a_base_0f82006(self):
+        esperado = self.esperado_0f82006({c: situacao_de_run(c) for c in SOQUETES_DE_RUN},
+                                         Path("/run/user").is_dir())
         transicao = dict(JANGADA_ISOLAR_CASA="inteira", JANGADA_ISOLAR_AMBIENTE="herdado",
                          JANGADA_ISOLAR_KEYRING="servico", JANGADA_ISOLAR_PROVEDORES="claude:codex")
         self.assertEqual(self.argumentos_sem_catalogo(extra=transicao), esperado)
+
+    def test_trecho_de_run_segue_o_laco_do_isolar(self):
+        laco = re.findall(r"^for p in (/run/.*); do$", (REPO / "bin/jangada-isolar").read_text(), re.M)
+        self.assertEqual([tuple(l.split()) for l in laco], [SOQUETES_DE_RUN])
+        self.assertEqual(trecho_de_run(dict.fromkeys(SOQUETES_DE_RUN, "ausente")), "")
+        self.assertEqual(trecho_de_run(dict.fromkeys(SOQUETES_DE_RUN, "pasta")),
+                         "".join(f"--tmpfs\n{c}\n" for c in SOQUETES_DE_RUN))
+        self.assertEqual(trecho_de_run(dict.fromkeys(SOQUETES_DE_RUN, "outro")),
+                         "".join(f"--ro-bind\n/dev/null\n{c}\n" for c in SOQUETES_DE_RUN))
+        contrato = (REPO / "testes/contratos/isolar-sem-contas-0f82006.txt").read_text().splitlines(keepends=True)
+        gravado = "".join(contrato[18:29])
+        self.assertEqual(trecho_de_run(RUN_DO_CONTRATO), gravado)
+        # Sem nenhum caminho, o esperado perde só as linhas 19 a 29 do contrato.
+        for run_user in (False, True):
+            com_todos = self.esperado_0f82006(RUN_DO_CONTRATO, run_user)
+            sem_nenhum = self.esperado_0f82006(dict.fromkeys(SOQUETES_DE_RUN, "ausente"), run_user)
+            self.assertEqual(com_todos.count(gravado), 1)
+            self.assertEqual(com_todos.replace(gravado, ""), sem_nenhum)
+            for caminho in SOQUETES_DE_RUN:
+                self.assertNotIn(caminho, sem_nenhum)
 
     def test_sem_catalogo_padrao_esconde_casa_e_login_de_outros_provedores(self):
         args = self.argumentos_sem_catalogo().splitlines()
