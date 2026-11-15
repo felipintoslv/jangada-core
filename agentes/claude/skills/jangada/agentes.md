@@ -572,6 +572,11 @@ porque o hook engole o erro.
   fazem o `jangada-agente` buscar outro terminal, mesmo com tmux falso.
   Controle `TMUX` no ambiente do teste, como `TMUX=''` em
   `testes/agente-seletor.py`, para usar o `attach` falso.
+- No Python, pasta vazia no caminho de importação importa como pacote:
+  `python3 -c 'import dbus, gi'` passa sem `python-dbus` e sem
+  `python-gobject` quando outros pacotes deixam `dbus/` e `gi/` vazias. A
+  guarda de um teste importa o submódulo que o caso usa (`dbus.service`,
+  `gi.repository.GLib`).
 
 - O servidor tmux conserva o `PATH` de quem o iniciou. Ao executar o cliente
   diretamente, passe `new-session -e "PATH=$PATH"` como argumento: a busca do

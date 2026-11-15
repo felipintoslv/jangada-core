@@ -126,6 +126,11 @@ conferindo atomicidade, concorrência e recuperação com SQLite real.
   o `testes/isolar.sh` pula ali o caso do D-Bus e a leitura da casa mínima,
   que só rodam num terminal comum.
 - Para testar a cópia de trabalho sem instalar: `JANGADA_CORE_PATH=$PWD bin/...`.
+- O resultado também não depende da máquina. Esperado que muda com o que
+  existe em `/run` é montado pela mesma regra do código, e a regra ganha um
+  caso com situações inventadas (`trecho_de_run` em
+  `testes/implementacao-agy.py`). Guarda de módulo Python importa o submódulo
+  que o caso usa: pasta vazia com o nome de cima importa como pacote.
 - Regra que dá para conferir vira teste: o `testes/fronteiras.sh` confere
   que o Core não chama o Shell nem o Monitor por `$JANGADA_CORE_PATH`. Regra só
   escrita é esquecida.

@@ -33,6 +33,9 @@ SOQUETES_DE_RUN = ("/run/docker.sock", "/run/containerd", "/run/podman", "/run/t
 # A máquina em que o contrato isolar-sem-contas-0f82006.txt foi gravado.
 RUN_DO_CONTRATO = {"/run/docker.sock": "outro", "/run/containerd": "pasta", "/run/podman": "ausente",
                    "/run/tailscale": "pasta", "/run/ssh-unix-local": "pasta", "/run/dbus": "pasta"}
+# O que o keyring falso importa. Pasta vazia com o nome de cima (dbus/, gi/,
+# deixadas por outros pacotes) importa como pacote e não basta.
+PECAS_DO_KEYRING = "import dbus.service, dbus.mainloop.glib, gi.repository.GLib"
 
 
 def situacao_de_run(caminho):
@@ -675,6 +678,17 @@ pasta=Path(next(c["pasta"] for c in contas if c["nome"]=="conta2"))
             self.assertEqual(com_todos.replace(gravado, ""), sem_nenhum)
             for caminho in SOQUETES_DE_RUN:
                 self.assertNotIn(caminho, sem_nenhum)
+
+    def test_pecas_do_keyring_recusam_dbus_e_gi_como_pastas_vazias(self):
+        vazias = self.tmp / "vazias"
+        for nome in ("dbus", "gi"):
+            (vazias / nome).mkdir(parents=True)
+        # -S tira o site-packages: só as pastas vazias respondem por dbus e gi.
+        def importa(codigo):
+            return subprocess.run(["python3", "-S", "-c", codigo], cwd=self.tmp, capture_output=True,
+                                  env=dict(os.environ, PYTHONPATH=str(vazias))).returncode == 0
+        self.assertTrue(importa("import dbus, gi"))
+        self.assertFalse(importa(PECAS_DO_KEYRING))
 
     def test_sem_catalogo_padrao_esconde_casa_e_login_de_outros_provedores(self):
         args = self.argumentos_sem_catalogo().splitlines()
@@ -1421,6 +1435,8 @@ print(json.dumps({"status":"SUCCESS","response":"fronteira conferida sem modelo"
         # Com o isolamento real exigido, dependência ausente reprova em vez de pular.
         if os.environ.get("JANGADA_TESTES_EXIGIR_ISOLAMENTO") == "1":
             self.fail("isolamento real exigido, mas: " + motivo)
+        # O unittest só mostra o motivo com -v; a suíte o mostra como o pular do isolar.sh.
+        print(f"pulado {self._testMethodName}: {motivo}", flush=True)
         self.skipTest(motivo)
 
     def exigir_bwrap(self):
@@ -1610,8 +1626,8 @@ print(json.dumps({"status":"SUCCESS","response":"fronteira conferida sem modelo"
         self.exigir_bwrap()
         if not all(shutil.which(nome) for nome in ("xdg-dbus-proxy", "dbus-daemon", "gdbus")):
             self.sem_dependencia("sem xdg-dbus-proxy, dbus-daemon ou gdbus")
-        if subprocess.run(["python3", "-c", "import dbus, gi"], capture_output=True).returncode:
-            self.sem_dependencia("sem dbus-python")
+        if subprocess.run(["python3", "-c", PECAS_DO_KEYRING], capture_output=True).returncode:
+            self.sem_dependencia("sem dbus.service, dbus.mainloop.glib ou gi.repository.GLib")
         (self.bin / "bwrap").unlink()
         kr = self.tmp / "kr"
         kr.mkdir()

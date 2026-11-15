@@ -639,9 +639,21 @@ EOF
       bash -c '! grep -qF "=*@" "$1" && ! grep -qF -- --talk=org.freedesktop.secrets "$1" && [ ! -e "$1.gdbus" ]' _ "$tmp/proxy.args"
     rm -f "$tmp/proxy-falso/gdbus"
   fi
+  # A guarda importa o que o keyring falso usa: pasta vazia com o nome de cima
+  # (dbus/, gi/, deixadas por outros pacotes) importa como pacote.
+  pecas_do_keyring() { python3 -c 'import dbus.service, dbus.mainloop.glib, gi.repository.GLib' 2>/dev/null; }
+  mkdir -p "$tmp/py-vazio/dbus" "$tmp/py-vazio/gi" "$tmp/py-sem-site"
+  # Sem o site-packages, só as pastas vazias respondem por dbus e gi.
+  printf '#!/bin/sh\nexec %s -S "$@"\n' "$(command -v python3)" >"$tmp/py-sem-site/python3"
+  chmod +x "$tmp/py-sem-site/python3"
+  so_pastas_vazias() {
+    PATH="$tmp/py-sem-site:$PATH" PYTHONPATH="$tmp/py-vazio" python3 -c 'import dbus, gi' 2>/dev/null \
+      && ! PATH="$tmp/py-sem-site:$PATH" PYTHONPATH="$tmp/py-vazio" pecas_do_keyring
+  }
+  conferir "keyring falso: a guarda recusa dbus e gi como pastas vazias" so_pastas_vazias
   # O filtro de verdade, num barramento próprio com um keyring falso de dois itens.
   if command -v xdg-dbus-proxy >/dev/null 2>&1 && command -v dbus-daemon >/dev/null 2>&1 \
-     && command -v gdbus >/dev/null 2>&1 && python3 -c 'import dbus, gi' 2>/dev/null; then
+     && command -v gdbus >/dev/null 2>&1 && pecas_do_keyring; then
     mkdir -p "$tmp/kr"
     cat >"$tmp/kr/keyring.py" <<'PY'
 import dbus, dbus.service, dbus.mainloop.glib
@@ -708,7 +720,7 @@ PY
     kill "$pid_keyring" "$pid_bus" 2>/dev/null || true
     wait "$pid_keyring" "$pid_bus" 2>/dev/null || true
   else
-    pular "keyring por item (filtro real): sem xdg-dbus-proxy, dbus-daemon, gdbus ou dbus-python"
+    pular "keyring por item (filtro real): sem xdg-dbus-proxy, dbus-daemon, gdbus, dbus.service, dbus.mainloop.glib ou gi.repository.GLib"
   fi
   conferir "caso 3: não vê os processos de fora" roda '[ "$(ls /proc | grep -c "^[0-9]")" -lt 10 ]'
 
