@@ -46,6 +46,7 @@ Não houve consulta a históricos privados dos provedores nem operação real pa
 | UX atual aprimorada e opção de conversa integrada | [03 Central e UX](03-central-ux.md) |
 | Gas Town, limites e riscos | [04 Gas Town e riscos](04-gas-town-riscos.md) |
 | Marcos, dependências, aceite e complexidade | [05 Plano incremental](05-plano-incremental.md) |
+| Linha de base e extrato funcional Crepúsculo | [12 Frente funcional](12-crepusculo-frente-funcional.md) |
 
 O diagnóstico confirma componentes reutilizáveis, mas não independência funcional completa ou identidade persistente de coordenador já implementada.
 A primeira entrega futura melhora o fluxo atual. As ampliações opcionais ficam separadas no plano.
