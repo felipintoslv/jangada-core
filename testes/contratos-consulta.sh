@@ -186,7 +186,7 @@ for opcao in ('--lista', '--lista-atualizada'):
 # Todo erro recusa a resposta integral; nunca publica uma lista parcial.
 ruim = pasta / 'ruim.json'
 for conteudo in ('{', '[]', json.dumps(dict(mensagem=[])),
-                 json.dumps(dict(tarefa='x' * 16001)), json.dumps(dict(pid=True)),
+                 json.dumps(dict(ramo='x' * 16001)), json.dumps(dict(pid=True)),
                  'x' * (1024 * 1024 + 1)):
     ruim.write_text(conteudo)
     antes = retrato()
@@ -250,6 +250,50 @@ r = consultar()
 assert r.returncode == 1 and not r.stdout and b'1 MiB' in r.stderr
 for p in pasta.glob('grande-*.json'):
     p.unlink()
+# Tarefa longa: a consulta JSON corta só a tarefa textual; o resto continua recusando.
+MARCA = '\n[tarefa cortada na consulta]'
+longa = ('pedido ação 雪 ' * 3000)[:27000]
+exata = ('é' * 16000)
+assert len(longa) == 27000 and len(exata) == 16000
+normal = dict(estado='concluido', atualizado=agora, tarefa='curta')
+(pasta / 'longa.json').write_text(json.dumps(dict(normal, tarefa=longa)), encoding='utf-8')
+(pasta / 'normal.json').write_text(json.dumps(normal))
+antes = retrato()
+r = consultar()
+assert r.returncode == 0, r.stderr
+por_nome = {s['nome']: s for s in json.loads(r.stdout)['sessoes']}
+assert {'longa', 'normal'} <= set(por_nome)
+cortada = por_nome['longa']['tarefa']
+assert len(cortada) == 16000 and cortada.endswith(MARCA)
+assert cortada[:-len(MARCA)] == longa[:16000 - len(MARCA)]
+assert por_nome['normal']['tarefa'] == 'curta'
+assert retrato() == antes and json.loads((pasta / 'longa.json').read_text(encoding='utf-8'))['tarefa'] == longa
+(pasta / 'longa.json').write_text(json.dumps(dict(normal, tarefa=exata)), encoding='utf-8')
+r = consultar()
+assert r.returncode == 0, r.stderr
+assert {s['nome']: s for s in json.loads(r.stdout)['sessoes']}['longa']['tarefa'] == exata
+(pasta / 'longa.json').write_text(json.dumps(dict(normal, tarefa=exata + 'é')), encoding='utf-8')
+r = consultar()
+assert r.returncode == 0, r.stderr
+assert {s['nome']: s for s in json.loads(r.stdout)['sessoes']}['longa']['tarefa'].endswith(MARCA)
+for invalido in (dict(normal, mensagem='m' * 16001), dict(normal, tarefa=12345),
+                 dict(normal, tarefa=['a']), dict(normal, ramo='r' * 16001),
+                 dict(normal, tarefa=longa, mensagem='m' * 16001)):
+    (pasta / 'longa.json').write_text(json.dumps(invalido), encoding='utf-8')
+    r = consultar()
+    assert r.returncode == 1 and not r.stdout and b'Campo de apresenta' in r.stderr, invalido
+# O corte vale só no modo estrito: o TSV traz o resumo de sempre (primeira linha,
+# até 50 caracteres) e nunca a marca.
+(pasta / 'longa.json').write_text(json.dumps(dict(normal, tarefa=longa)), encoding='utf-8')
+for opcao in ('--lista', '--lista-atualizada'):
+    r = consultar(opcao)
+    assert r.returncode == 0, r.stderr
+    linha = [l for l in r.stdout.decode().splitlines() if l.split('\t')[1] == 'longa']
+    assert len(linha) == 1 and 'cortada' not in linha[0]
+    assert linha[0].split('\t')[5] == longa.split('\n')[0][:47] + '...'
+    assert len(linha[0].split('\t')[5]) == 50
+(pasta / 'longa.json').unlink()
+(pasta / 'normal.json').unlink()
 # Core e fachada funcionam sem pastas Shell e Monitor.
 minimo = tmp / 'core-sem-interface'
 (minimo / 'bin').mkdir(parents=True)

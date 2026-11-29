@@ -14,6 +14,7 @@ import time
 
 LIMITE = 1024 * 1024
 TEXTO_MAX = 16000
+MARCA_CORTE = '\n[tarefa cortada na consulta]'
 NOME = re.compile(r'[A-Za-z0-9_.-]+')
 CAMPOS = ('estado', 'dir', 'atualizado', 'ramo', 'tarefa', 'agente',
           'raiz', 'mensagem', 'desde', 'coordenador', 'revisor')
@@ -46,6 +47,10 @@ def registro(pasta_fd, nome, estrito):
         if not isinstance(dados, dict):
             raise ValueError('Registro deve ser objeto JSON.')
         if estrito:
+            tarefa = dados.get('tarefa')
+            if isinstance(tarefa, str) and len(tarefa) > TEXTO_MAX:
+                # O pedido inteiro fica no registro; só a cópia em memória da consulta é cortada.
+                dados['tarefa'] = tarefa[:TEXTO_MAX - len(MARCA_CORTE)] + MARCA_CORTE
             for campo in CAMPOS:
                 valor = dados.get(campo)
                 if valor is not None and (not isinstance(valor, str) or len(valor) > TEXTO_MAX):

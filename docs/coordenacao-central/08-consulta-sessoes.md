@@ -18,7 +18,7 @@ Campos adicionais são ignorados pelo consumidor da versão 1.
 | `dir` | Diretório de trabalho; padrão vazio |
 | `atualizado` | Data informada pelo registro; padrão vazio |
 | `ramo` | Ramo informado; padrão vazio |
-| `tarefa` | Tarefa completa, incluindo quebras de linha; padrão vazio |
+| `tarefa` | Tarefa, incluindo quebras de linha; padrão vazio. Acima de 16.000 caracteres sai cortada (ver "Limites e erros") |
 | `agente` | Autor informado; padrão `Não informado` |
 | `raiz` | Raiz informada ou `dir`, quando ausente, nula ou vazia |
 | `projeto` | Último componente de `raiz`; padrão `Sem projeto` |
@@ -60,7 +60,7 @@ caracteres do resumo, e substituição de tabulações/quebras por espaços.
 continuam com suas regras existentes.
 
 O JSON preserva tabulações, quebras de linha, Unicode e entidades literais,
-sem escape HTML adicional. A Central interpreta esses campos como texto.
+sem escape HTML adicional, e só corta a `tarefa` longa. A Central interpreta esses campos como texto.
 O contador aplica escape HTML uma vez ao montar a dica da barra.
 
 ## Limites e erros
@@ -68,13 +68,20 @@ O contador aplica escape HTML uma vez ao montar a dica da barra.
 - Nome: `[A-Za-z0-9_.-]+`, até 255 caracteres, exceto `.` e `..`.
 - Registro: arquivo regular, até 1 MiB; abertura relativa ao descritor da
   pasta, sem seguir links e sem bloquear em FIFO. A pasta final não pode ser link.
-- Cada campo de apresentação: até 16.000 caracteres, sem truncamento.
+- Cada campo de apresentação: até 16.000 caracteres, sem truncamento. A
+  exceção é `tarefa` textual acima disso, que não recusa a consulta: sai com
+  os primeiros caracteres do original seguidos de `\n[tarefa cortada na consulta]`,
+  num total de exatamente 16.000 caracteres (corte por caractere, nunca no meio
+  de um). O corte vale só no JSON e só na cópia lida; o registro não é alterado
+  e o pedido completo continua com quem o lê no arquivo, como o `jangada-validar`.
+  O pedido de uma tarefa legítima não pode esconder a lista inteira da Central.
 - Consulta JSON: até 4.096 registros candidatos e sessões; resposta UTF-8 até 1 MiB.
 - Central e contador: prazo de 10 segundos e limite agregado de 1 MiB
   para saída normal e diagnóstico, conferidos durante o transporte.
 
 Na origem, campo ausente ou nulo usa o padrão documentado; outro tipo
-recusa a consulta. PID, quando presente, exige inteiro positivo até 2.147.483.647.
+recusa a consulta, inclusive `tarefa` que não seja texto.
+PID, quando presente, exige inteiro positivo até 2.147.483.647.
 Registro que não seja objeto JSON, arquivo inseguro, nome inválido ou limite
 excedido recusa a resposta JSON inteira.
 O comando sai com código 1, diagnóstico em stderr e nenhuma lista parcial.
@@ -117,6 +124,10 @@ Usa sessões sintéticas vivas, com PID, retidas, restauráveis e expiradas;
 confere TSV tolerante, barra e foco com registro inválido, dados completos
 e Core funcionando sem Shell ou Monitor. Verifica retenção sem `date`, com
 data recusada pelo comando e com prazo de interrupção recebido do chamador.
+Confere `tarefa` de 27.000 caracteres cortada em 16.000 com a marca, a de
+exatamente 16.000 inteira, a de 16.001 cortada, a recusa de `mensagem` e `ramo`
+longos e de `tarefa` numérica, o registro intacto no disco e o TSV com o resumo
+de sempre, sem a marca.
 Também verifica JSON inválido, nomes inválidos, tipos, limites, links,
 FIFO, diretórios e exclusão de contextos/pareceres.
 Confere nomes tmux com espaços, acentos e travessia ignorados com aviso,
