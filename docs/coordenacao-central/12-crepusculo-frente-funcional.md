@@ -4,47 +4,47 @@
 
 | Campo | Registro |
 |---|---|
-| Base solicitada | `978de27f5cdadea158e6a3e145ac07c3874f653e` (`git rev-parse HEAD`) |
-| Python | 3.14.10 |
-| tmux | 3.8 |
-| bubblewrap | 0.13.1 |
-| Invocação registrada | `JANGADA_CORE_PATH=$PWD JANGADA_PATH=$PWD bash testes/verificar.sh </dev/null` |
-| Isolamento | Sim. Execução dentro da proteção do autor; `JANGADA_ISOLADO=1` estava no ambiente chamador. `testes/verificar.sh` limpa `JANGADA_ISOLADO`, `JANGADA_DELEGAR` e `JANGADA_VALIDAR_REVISOR`; os ajudantes identificam a falta do controlador pelo marcador de isolamento. |
-| Variáveis relevantes do chamador | `HOME=~`; `JANGADA_ISOLADO=1`; `JANGADA_DELEGAR=agy`; `JANGADA_TESTES_EXIGIR_ISOLAMENTO` ausente; `XDG_CONFIG_HOME` e `XDG_STATE_HOME` ausentes. As demais variáveis de configuração não são necessárias para identificar os pulos. |
-| Primeira passada completa | código 1; 1.978 linhas `ok`, 649 mensagens `FALHA` em asserções, 18 arquivos de teste com falha e 455 casos pulados no isolamento. |
-| Repetição final, depois das alterações documentais | código 1; 1.976 linhas `ok`, 651 mensagens `FALHA` em asserções, 19 arquivos de teste com falha e 455 casos pulados no isolamento. O registro termina em `455 caso(s) pulado(s) no isolamento` e `19 falha(s)`, sem `tudo certo`; o anexo lista esta execução. |
-| Tentativa anterior | Uma captura inicial pela filtragem foi interrompida porque a sessão de comando não devolveu status. Não compõe os totais. Os dados acima vêm da passada completa posterior, em primeiro plano. |
-| Apoio agy | Pedido enviado uma vez ao papel `verificador`, com o recorte das linhas não `ok` da primeira passada completa. Bloqueado: a sessão recusou `conta1`, indisponível, porque a conta montada era `conta2`. A síntese foi conferida manualmente; nenhuma contribuição agy foi aproveitada. |
-| Conferência fora do isolamento | Pendente do coordenador, conforme orientação recebida. Esta linha de base não foi executada fora da proteção do autor. |
+| Base do código | `978de27f5cdadea158e6a3e145ac07c3874f653e` |
+| Revisão documental conferida | `e7f3ee3d21a621220f600bd9a602e867e78d4d1f`; as linhas inicial e final do registro do coordenador conferem esse SHA. |
+| Quem executou a linha de base principal | Coordenador, fora do isolamento, em cópia limpa de `e7f3ee3`. |
+| Invocação | `JANGADA_CORE_PATH=$PWD JANGADA_PATH=$PWD bash testes/verificar.sh </dev/null` |
+| Resultado | Código 0; 3.510 linhas `ok`; nenhuma falha, nenhum caso pulado e nenhum `XX`; saída final `tudo certo`. |
+| Python, tmux e bubblewrap | Python 3.14.10, tmux 3.8 e bubblewrap 0.13.1, versões observadas nesta sessão. |
+| Variáveis explicitamente definidas | `JANGADA_CORE_PATH=$PWD` e `JANGADA_PATH=$PWD`; demais variáveis do ambiente do coordenador não foram transcritas no registro. |
 
-Os 455 pulos são registrados pelo mecanismo de isolamento da suíte. Entre eles estão as conferências de isolamento real, abertura de sessões, revisão externa e acesso ao controlador. O total não mede falha funcional desses casos.
+As contagens abaixo vêm do registro da passada externa entregue pelo coordenador. A suíte não separa as contagens `ok` por arquivo em etapas com vários arquivos; o anexo registra os arquivos sem atribuir a eles contagens não observáveis.
 
-Na primeira passada, 18 arquivos retornaram falha. Na repetição final, `testes/codex.sh` também retornou falha; `testes/comandos-instalados.sh` falhou nas duas. A falha de `testes/baseline.py` veio de chamadas de revisão que tentaram usar `conta2` e receberam `conta do agy inexistente`. `test_trava_liberada_apos_interrupcao` passou nas duas passadas. O anexo lista os resultados por arquivo e os casos pulados.
+| Etapa da suíte | `ok` | Falhas | Pulados |
+|---|---:|---:|---:|
+| capacidades da máquina | 0 | 0 | 0 |
+| sintaxe bash | 0 | 0 | 0 |
+| shellcheck | 0 | 0 | 0 |
+| JSON | 0 | 0 | 0 |
+| py_compile dos pacotes | 0 | 0 | 0 |
+| skills do Claude Code | 73 | 0 | 0 |
+| escritas fora das pastas do jangada estão nas exceções da regra 1 | 5 | 0 | 0 |
+| contratos entre módulos | 232 | 0 | 0 |
+| ajudantes dos testes dentro do isolamento | 29 | 0 | 0 |
+| testes iguais em qualquer idioma e entrada de quem chama | 0 | 0 | 0 |
+| comandos citados nos protocolos dos agentes existem em bin/ | 0 | 0 | 0 |
+| diagnóstico do ambiente | 0 | 0 | 0 |
+| registro de provedores | 33 | 0 | 0 |
+| jangada-validar com claude e agy falsos | 409 | 0 | 0 |
+| baseline: preservação, aprovação e recuperação sintética | 0 | 0 | 0 |
+| isolamento dos agentes | 919 | 0 | 0 |
+| histórico de estados dos agentes | 658 | 0 | 0 |
+| subagentes | 814 | 0 | 0 |
+| atualização do código e migrações | 71 | 0 | 0 |
+| consumo do Claude | 9 | 0 | 0 |
+| trava do install.sh contra pastas gravadas pelos agentes | 9 | 0 | 0 |
+| comandos instalados em ~/.local/bin | 23 | 0 | 0 |
+| versões | 51 | 0 | 0 |
+| hooks com a configuração vazia ou inválida | 175 | 0 | 0 |
+| **Total** | **3.510** | **0** | **0** |
 
-| Etapa da suíte | `ok` | Mensagens `FALHA` | Arquivos com falha | Casos pulados no isolamento |
-|---|---:|---:|---:|---:|
-| Capacidades, sintaxe, shellcheck, JSON e compilação | 0 | 0 | 0 | 0 |
-| Skills do Claude Code | 73 | 0 | 0 | 0 |
-| Regra 1 | 5 | 0 | 0 | 0 |
-| Contratos entre módulos | 217 | 1 | 1 | 14 |
-| Ajudantes do isolamento | 29 | 0 | 0 | 0 |
-| Idioma e entrada dos testes | 0 | 0 | 0 | 0 |
-| Diagnóstico | 0 | 0 | 0 | 0 |
-| Registro de provedores | 33 | 0 | 0 | 0 |
-| `jangada-validar` e seleção de agente | 184 | 192 | 3 | 19 |
-| Baseline e contexto de revisão | 0 | 0 | 2 | 0 |
-| Isolamento dos agentes | 509 | 206 | 2 | 38 |
-| Histórico dos agentes | 91 | 12 | 3 | 27 |
-| Subagentes e fila | 551 | 224 | 6 | 319 |
-| Atualização e migrações | 33 | 0 | 1 | 38 |
-| Consumo do Claude | 9 | 0 | 0 | 0 |
-| Trava da instalação | 9 | 0 | 0 | 0 |
-| Comandos instalados | 7 | 16 | 1 | 0 |
-| Versões | 51 | 0 | 0 | 0 |
-| Hooks e ganchos de gravação | 175 | 0 | 0 | 0 |
-| **Total da repetição final** | **1.976** | **651** | **19** | **455** |
+### Rodada dentro do isolamento do autor
 
-O verificador escreve `ok` e `FALHA` no fluxo de cada etapa, mas não insere delimitadores entre arquivos executados dentro da mesma etapa. Por isso, o anexo lista o resultado de cada arquivo e mantém contagens de asserções no nível em que o registro permite conferência, sem distribuir contagens por estimativa.
+A rodada protegida do autor terminou com 19 arquivos com falha e 455 casos pulados. Esses totais refletem as restrições da proteção do ambiente do autor; a linha de base principal é a passada externa do coordenador.
 
 ## Contratos de consulta
 
@@ -354,7 +354,7 @@ Formato de cada linha: data, tarefa, situação (proposta, autorizada, em execu�
 
 | Data | Tarefa | Situação | Registro integrado | Observação |
 |---|---|---|---|---|
-| 28/11/2026 | C0 | em execução | pendente | Linha de base documental em preparação; revisão e conferência externa aguardam os portões definidos pelo coordenador. |
+| 28/11/2026 | C0 | em revisão | pendente | Linha de base externa registrada; aguarda validação do coordenador. |
 
 ## Decisões do dono
 
