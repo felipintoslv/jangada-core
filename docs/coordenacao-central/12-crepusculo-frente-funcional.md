@@ -12,9 +12,7 @@
 | Python, tmux e bubblewrap | Conferidos pelo coordenador em 29/11/2026 na máquina da passada de referência: Python 3.14.10 (`3.14.10-1`), tmux 3.8 (`3.8-1`) e bubblewrap 0.13.1 (`0.13.1-1`). |
 | Variáveis da passada | **Pendência:** o registro não capturou o ambiente completo. A invocação mostra `JANGADA_CORE_PATH=$PWD` e `JANGADA_PATH=$PWD`; não se infere o estado das demais variáveis. |
 
-As capacidades registradas no início do registro foram: bubblewrap, sem-rede, shellcheck, jq, gitleaks, zsh, pdftotext, pyarrow, R e lintr, todos disponíveis. Em 29/11/2026, o coordenador conferiu na mesma máquina da passada de referência: Python 3.14.10 (pacote Arch `3.14.10-1`), tmux 3.8 (`3.8-1`) e bubblewrap 0.13.1 (`0.13.1-1`).
-
-**Pendência:** o registro não capturou o ambiente completo de variáveis da passada externa. A invocação registra apenas `JANGADA_CORE_PATH=$PWD` e `JANGADA_PATH=$PWD`; não há base para declarar as demais variáveis presentes ou ausentes.
+Capacidades registradas no início do log: bubblewrap, sem-rede, shellcheck, jq, gitleaks, zsh, pdftotext, pyarrow, R e lintr, todos disponíveis.
 
 A coluna `ok (linhas)` conta linhas de saída que começam literalmente com `ok`. Os testes `unittest` imprimem pontos ou linhas `Ran N tests` e `OK`, não linhas iniciadas por `ok`; por isso são contados em coluna separada. Os 32 blocos `Ran` somam 751 casos, todos com resumo `OK`; o registro não contém `skipped=`. A passada externa terminou com código 0, 3.510 linhas `ok`, nenhum `XX` e nenhum caso pulado no isolamento.
 
