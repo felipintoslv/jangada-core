@@ -9,42 +9,46 @@
 | Quem executou a linha de base principal | Coordenador, fora do isolamento, em cópia limpa de `e7f3ee3`. |
 | Invocação | `JANGADA_CORE_PATH=$PWD JANGADA_PATH=$PWD bash testes/verificar.sh </dev/null` |
 | Resultado | Código 0; 3.510 linhas `ok`; nenhuma falha, nenhum caso pulado e nenhum `XX`; saída final `tudo certo`. |
-| Python, tmux e bubblewrap | Python 3.14.10, tmux 3.8 e bubblewrap 0.13.1, versões observadas nesta sessão. |
-| Variáveis explicitamente definidas | `JANGADA_CORE_PATH=$PWD` e `JANGADA_PATH=$PWD`; demais variáveis do ambiente do coordenador não foram transcritas no registro. |
+| Python, tmux e bubblewrap | Conferidos pelo coordenador em 29/11/2026 na máquina da passada de referência: Python 3.14.10 (`3.14.10-1`), tmux 3.8 (`3.8-1`) e bubblewrap 0.13.1 (`0.13.1-1`). |
+| Variáveis da passada | **Pendência:** o registro não capturou o ambiente completo. A invocação mostra `JANGADA_CORE_PATH=$PWD` e `JANGADA_PATH=$PWD`; não se infere o estado das demais variáveis. |
 
-As contagens abaixo vêm do registro da passada externa entregue pelo coordenador. A suíte não separa as contagens `ok` por arquivo em etapas com vários arquivos; o anexo registra os arquivos sem atribuir a eles contagens não observáveis.
+As capacidades registradas no início do registro foram: bubblewrap, sem-rede, shellcheck, jq, gitleaks, zsh, pdftotext, pyarrow, R e lintr, todos disponíveis. Em 29/11/2026, o coordenador conferiu na mesma máquina da passada de referência: Python 3.14.10 (pacote Arch `3.14.10-1`), tmux 3.8 (`3.8-1`) e bubblewrap 0.13.1 (`0.13.1-1`).
 
-| Etapa da suíte | `ok` | Falhas | Pulados |
-|---|---:|---:|---:|
-| capacidades da máquina | 0 | 0 | 0 |
-| sintaxe bash | 0 | 0 | 0 |
-| shellcheck | 0 | 0 | 0 |
-| JSON | 0 | 0 | 0 |
-| py_compile dos pacotes | 0 | 0 | 0 |
-| skills do Claude Code | 73 | 0 | 0 |
-| escritas fora das pastas do jangada estão nas exceções da regra 1 | 5 | 0 | 0 |
-| contratos entre módulos | 232 | 0 | 0 |
-| ajudantes dos testes dentro do isolamento | 29 | 0 | 0 |
-| testes iguais em qualquer idioma e entrada de quem chama | 0 | 0 | 0 |
-| comandos citados nos protocolos dos agentes existem em bin/ | 0 | 0 | 0 |
-| diagnóstico do ambiente | 0 | 0 | 0 |
-| registro de provedores | 33 | 0 | 0 |
-| jangada-validar com claude e agy falsos | 409 | 0 | 0 |
-| baseline: preservação, aprovação e recuperação sintética | 0 | 0 | 0 |
-| isolamento dos agentes | 919 | 0 | 0 |
-| histórico de estados dos agentes | 658 | 0 | 0 |
-| subagentes | 814 | 0 | 0 |
-| atualização do código e migrações | 71 | 0 | 0 |
-| consumo do Claude | 9 | 0 | 0 |
-| trava do install.sh contra pastas gravadas pelos agentes | 9 | 0 | 0 |
-| comandos instalados em ~/.local/bin | 23 | 0 | 0 |
-| versões | 51 | 0 | 0 |
-| hooks com a configuração vazia ou inválida | 175 | 0 | 0 |
-| **Total** | **3.510** | **0** | **0** |
+**Pendência:** o registro não capturou o ambiente completo de variáveis da passada externa. A invocação registra apenas `JANGADA_CORE_PATH=$PWD` e `JANGADA_PATH=$PWD`; não há base para declarar as demais variáveis presentes ou ausentes.
+
+A coluna `ok (linhas)` conta linhas de saída que começam literalmente com `ok`. Os testes `unittest` imprimem pontos ou linhas `Ran N tests` e `OK`, não linhas iniciadas por `ok`; por isso são contados em coluna separada. Os 32 blocos `Ran` somam 751 casos, todos com resumo `OK`; o registro não contém `skipped=`. A passada externa terminou com código 0, 3.510 linhas `ok`, nenhum `XX` e nenhum caso pulado no isolamento.
+
+| Etapa da suíte | `ok` (linhas) | `unittest Ran` | Falhas unittest | `skipped` unittest | Pulados no isolamento | `XX` |
+|---|---:|---:|---:|---:|---:|---:|
+| capacidades da máquina | 0 | 0 | 0 | 0 | 0 | 0 |
+| sintaxe bash | 0 | 0 | 0 | 0 | 0 | 0 |
+| shellcheck | 0 | 0 | 0 | 0 | 0 | 0 |
+| JSON | 0 | 0 | 0 | 0 | 0 | 0 |
+| py_compile dos pacotes | 0 | 0 | 0 | 0 | 0 | 0 |
+| skills do Claude Code | 73 | 0 | 0 | 0 | 0 | 0 |
+| escritas fora das pastas do jangada estão nas exceções da regra 1 | 5 | 0 | 0 | 0 | 0 | 0 |
+| contratos entre módulos | 232 | 0 | 0 | 0 | 0 | 0 |
+| ajudantes dos testes dentro do isolamento | 29 | 0 | 0 | 0 | 0 | 0 |
+| testes iguais em qualquer idioma e entrada de quem chama | 0 | 6 | 0 | 0 | 0 | 0 |
+| comandos citados nos protocolos dos agentes existem em bin/ | 0 | 0 | 0 | 0 | 0 | 0 |
+| diagnóstico do ambiente | 0 | 20 | 0 | 0 | 0 | 0 |
+| registro de provedores | 33 | 0 | 0 | 0 | 0 | 0 |
+| jangada-validar com claude e agy falsos | 409 | 12 | 0 | 0 | 0 | 0 |
+| baseline: preservação, aprovação e recuperação sintética | 0 | 13 | 0 | 0 | 0 | 0 |
+| isolamento dos agentes | 919 | 1 | 0 | 0 | 0 | 0 |
+| histórico de estados dos agentes | 658 | 0 | 0 | 0 | 0 | 0 |
+| subagentes | 814 | 693 | 0 | 0 | 0 | 0 |
+| atualização do código e migrações | 71 | 0 | 0 | 0 | 0 | 0 |
+| consumo do Claude | 9 | 0 | 0 | 0 | 0 | 0 |
+| trava do install.sh contra pastas gravadas pelos agentes | 9 | 0 | 0 | 0 | 0 | 0 |
+| comandos instalados em ~/.local/bin | 23 | 0 | 0 | 0 | 0 | 0 |
+| versões | 51 | 0 | 0 | 0 | 0 | 0 |
+| hooks com a configuração vazia ou inválida | 175 | 0 | 0 | 0 | 0 | 0 |
+| **Total** | **3.510** | **751** | **0** | **0** | **0** | **0** |
 
 ### Rodada dentro do isolamento do autor
 
-A rodada protegida do autor terminou com 19 arquivos com falha e 455 casos pulados. Esses totais refletem as restrições da proteção do ambiente do autor; a linha de base principal é a passada externa do coordenador.
+A rodada protegida do autor terminou com 19 arquivos com falha e 455 casos pulados. Os nomes dos arquivos e dos casos se perderam quando os temporários foram removidos; não repetimos essa rodada. Esses totais refletem a proteção do ambiente do autor. A passada externa de referência terminou sem casos pulados.
 
 ## Contratos de consulta
 
@@ -89,9 +93,9 @@ Para `jangada-fila`, a fachada recusou a execução por falta de controlador for
 | `bin/jangada-agentes --integracao-json c0-sintetica` | código 0; sem campo `versao`; topo `sessao`, `base_sha`, `candidate_sha`, `arquivos`, `validacao_local`, `marca`, `marca_atual`, `parecer`; sem lista de itens. A prévia sintética mostrou `+1 -1 arquivo.txt`, marca vazia e `marca_atual=false`. | `bin/jangada-agentes:618-651,766-768` | Os docs consultados não nomeiam o consumidor de interface; só documentam a prévia de integração em `docs/comandos.md:30`. |
 | `bin/jangada-agentes --rodadas-json c0-sintetica` | código 0; `versao=1`; topo `versao`, `sessao`, `execucao`, `rodadas`; lista vazia. Campos por rodada conforme contrato: `rodada`, `origem`, `protegida`, `resultado`, `etapa`, `revisor`, `modelo`, `data`, `segundos`, `apontamentos`, `tokens_revisor`, `parecer_origem`. | `nucleo/rodadas.py:170-190` | Consumidor não identificado nos docs do Core consultados; a documentação descreve o contrato, mas não nomeia quem o chama. |
 | `bin/jangada-agente --capacidades-json` | código 0; sem campo `versao`; topo `principais`, `perfis`. Itens de `principais`: `nome`, `instalado`. Itens de `perfis`: `nome`, `descricao`, `executor`, `funcao`, `modelo`, `modelos_tarefa`, `permissoes`; `permissoes`: `delegacao`, `isolado`, `revisor`. | `bin/jangada-agente:127-132` | Central de agentes, conforme `docs/evolucao-2.0/04-interface.md:95`; contrato sem `versao`. |
-| `bin/jangada-fila --json` | código 2; sem stdout JSON; `AUTORIZACAO_RECUSADA: executor isolado não possui autoridade`. Campos indisponíveis nesta execução protegida. O emissor prevê topo `projeto`, `estado`, `tarefas`, com itens da fila. | `bin/jangada-fila:1-6`; montagem JSON em `orquestracao/cli.py:267-268`. | Central consulta projetos e fila, segundo `docs/subagentes-e-delegacao.md:780-789`. |
+| `bin/jangada-fila --json` | código 2; sem stdout JSON; `AUTORIZACAO_RECUSADA: executor isolado não possui autoridade`. Campos indisponíveis nesta execução protegida. O emissor monta topo `projeto`, `estado`, `tarefas`; os itens de `tarefas` contêm os campos da linha `tarefas` no SQLite: `id`, `especificacao`, `status`, `tentativas`, `dono`, `prazo`, `artefato`, `hash_artefato`, `resultado`, `motivo`, `criado`, `atualizado`. A especificação e o resultado são decodificados como JSON. Campos segundo `orquestracao/estado.py:65-68` e `nucleo/consultas.py:81-87`, não observados na resposta protegida. | `bin/jangada-fila:1-6`; montagem JSON em `orquestracao/cli.py:267-268`. | Central consulta projetos e fila, segundo `docs/subagentes-e-delegacao.md:780-789`. |
 | `bin/jangada doctor --json` | código 1; `versao=1`; topo `versao`, `gerado_em`, `resumo`, `codigo_saida`, `verificacoes`; itens `id`, `categoria`, `estado`, `detalhe`. A única falha sintética foi o teste mínimo de namespace do bubblewrap, indisponível nesta proteção. | `orquestracao/doctor.py:548-576` | Terminal, conforme `docs/instalacao-e-uso.md:27-31` e `docs/comandos.md:10,35-44`. |
-| `bin/jangada-router cotas` | código 0; `versao=1`; topo `versao`, `gerado`, `provedores`; itens `provedor`, `conta`, `grupos`, `motivo`; itens de `grupos`: `grupo`, `percentual`, `janelas`, `origem`, `medido_em`, `valido_ate`, `motivo`. Cache vazio: sem cotas observadas. | Montagem em `orquestracao/cotas.py:557-566`; emissão em `orquestracao/cotas.py:641-648`, despacho em `bin/jangada-router:1-10`. | Consulta de terminal, conforme `docs/comandos.md:23,35-44` e `docs/versao-1.1.0.md:28`. |
+| `bin/jangada-router cotas` | código 0; `versao=1`; topo `versao`, `gerado`, `provedores`; itens `provedor`, `conta`, `grupos`, `motivo`; itens de `grupos`: `grupo`, `percentual`, `janelas`, `origem`, `medido_em`, `valido_ate`, `motivo`. Cache vazio: sem cotas observadas. | Montagem em `orquestracao/cotas.py:557-566`; emissão em `orquestracao/cotas.py:641-648`, despacho em `bin/jangada-router:1-10`. | Consumidor não identificado nos docs do Core consultados; `docs/versao-1.1.0.md:28` cita a consulta, mas não nomeia quem a consome. |
 
 Os consumidores indicados são apenas os que a documentação do Core nomeia. Não foi consultado nem inferido código do Shell.
 
@@ -99,9 +103,9 @@ Os consumidores indicados são apenas os que a documentação do Core nomeia. N�
 
 | Item de 11.3 | Situação em `978de27` | Fato conferido e hipótese separada |
 |---|---|---|
-| agy 1.4.11 sem evento de permissão; Esc e `/exit` não chegam ao gancho | Confirmação parcial no Core. | **Fato:** `bin/jangada-hook-agy:27-43,52-65` trata início, trabalho e conclusão, sem evento de permissão ou saída. **Fato documental:** `docs/ciclo-da-tarefa.md:108-110,137-140` relata que esses eventos não chegaram no ensaio agy de 30/10. A versão atual do cliente e seu comportamento fora desse registro não foram re-homologados nesta C0. |
+| agy 1.4.11 sem evento de permissão; Esc e `/exit` não chegam ao gancho | Confirmação parcial no Core. | **Fato:** `bin/jangada-hook-agy:27-43,52-65` trata início, trabalho e conclusão, sem evento de permissão ou saída. **Fato documental:** `docs/ciclo-da-tarefa.md:95-98,137-140` relata que esses eventos não chegaram no ensaio agy de 30/10. A versão atual do cliente e seu comportamento fora desse registro não foram re-homologados nesta C0. |
 | Claude com Esc e Codex com erro do provedor ficam `trabalhando`; Central exibe “sem sinal” após 15 minutos | O comportamento dos clientes permanece documentado; a indicação da Central não é verificável neste repositório. | **Fato documental do Core:** homologação em `docs/ciclo-da-tarefa.md:115-125` registra ambos sem hook nesses eventos e estado `trabalhando`. **Limite:** `f945c54` e a regra da Central são do Shell, fora desta cópia; não se confirma aqui a janela de 15 minutos. |
-| Delegação agy encerrada ao fechar janela ou por SIGKILL não entra em `delegacoes.jsonl`; trava ocupada até prazo | Confirmação atual, com diferença entre as duas formas de encerramento. | **Fato:** `docs/subagentes-e-delegacao.md:343-357` documenta fechamento da janela com encerramento do processo e SIGKILL com agy órfão mantendo a trava; em ambos, a delegação interrompida não entra no registro. `bin/jangada-delegar:255,1164-1173` registra ao fim e transfere a trava ao controlador da chamada. |
+| Delegação agy encerrada ao fechar janela ou por SIGKILL não entra em `delegacoes.jsonl`; trava ocupada até prazo | Confirma em parte: a trava fica ocupada até o prazo somente no SIGKILL. | **Fato documental:** `docs/subagentes-e-delegacao.md:343-357` registra que fechar a janela encerra o agy e libera a trava; no SIGKILL, o agy órfão mantém a trava até o prazo e a delegação interrompida não entra no registro. **Fato de código:** `bin/jangada-delegar:255,1164-1173` registra ao fim e mantém a trava com o controlador. |
 | Revisão independente da fila cobre somente risco 1 e contexto `diff` | Confirma. | **Fato:** `orquestracao/projetos.py:172-186` recusa políticas fora de risco 1/contexto `diff`; `docs/subagentes-e-delegacao.md:715-727` registra o escopo do fluxo. |
 | `test_trava_liberada_apos_interrupcao` falhou em 3 de 24 rodadas paralelas; espera de 5 s suspeita | A ocorrência histórica não foi medida nesta tarefa; o caso passou na passada da suíte. | **Fato:** `testes/baseline.py:258-276` encerra o grupo e testa a trava novamente; `bin/jangada-config:915-923` espera até 5 s por `flock`. **Resultado desta passada:** `test_trava_liberada_apos_interrupcao ... ok`, no registro da etapa `testes/baseline.py`. **Hipótese, não comprovada nesta C0:** descendente pode conservar o descritor; investigação pertence à C3. Não foi medida taxa de falha. |
 | `docs/comandos.md` omite `agy` em `--provedor` | Confirma. | **Fato:** `docs/comandos.md:29` lista apenas `claude|codex`; `docs/ciclo-da-tarefa.md:62-64` e `bin/jangada-coordenador:161-169` aceitam `agy`. Correção é C2 e não foi feita. |
@@ -354,13 +358,15 @@ Formato de cada linha: data, tarefa, situação (proposta, autorizada, em execu�
 
 | Data | Tarefa | Situação | Registro integrado | Observação |
 |---|---|---|---|---|
-| 28/11/2026 | C0 | em revisão | pendente | Linha de base externa registrada; aguarda validação do coordenador. |
+| 28/11/2026 | C0 | em execução | pendente | Linha de base registrada; tarefa em execução. |
+| 29/11/2026 | C0 | em revisão | pendente | Parecer r1 recebido; ajustes documentais autorizados pelo coordenador. |
 
 ## Decisões do dono
 
 | Data | Decisão registrada |
 |---|---|
 | 28/11/2026 | Iniciar a frente funcional com reconciliação de travas e contratos antes de `jangada estado`; não implementar o resumo de terminal antes da homologação. |
+| 28/11/2026 | Iniciar em paralelo a frente visual V1 e as fases funcionais F1 e F2, pois não alteram os mesmos arquivos. |
 | 28/11/2026 | Retirar do plano a interface de ação em Textual; reabrir somente com evidência de uso. |
 | 28/11/2026 | Autorizar o estudo do envio integrado ao coordenador, sem implementação, tomando o Vigia como referência. |
 | 28/11/2026 | “Autorizo.”, em resposta à proposta da tarefa C0. |

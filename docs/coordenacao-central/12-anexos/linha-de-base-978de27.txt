@@ -1,75 +1,133 @@
-Anexo: resultado por arquivo da linha de base 978de27
+Anexo: resultado por teste da linha de base 978de27
 
-Execução principal: coordenador, fora do isolamento, em cópia limpa do commit documental `e7f3ee3d21a621220f600bd9a602e867e78d4d1f`, cujo código corresponde a `978de27`. Invocação: `JANGADA_CORE_PATH=$PWD JANGADA_PATH=$PWD bash testes/verificar.sh </dev/null`.
+Execução principal: coordenador, fora do isolamento, em cópia limpa do commit documental `e7f3ee3d21a621220f600bd9a602e867e78d4d1f`, cujo código corresponde a `978de27`. SHA-256 do registro conferido: `13e4bc7d1e01f3ce0e9ee3d50c89c6a087bc25c7d7b5557773dbdd45d15be92a`. Invocação: `JANGADA_CORE_PATH=$PWD JANGADA_PATH=$PWD bash testes/verificar.sh </dev/null`.
 
-Resultado: código 0, 3.510 linhas `ok`, nenhuma falha, nenhum caso pulado e nenhum `XX`; a suíte terminou com `tudo certo`. A saída não separa contagens `ok` por arquivo dentro das etapas com vários arquivos. Por isso, cada arquivo abaixo registra somente a ausência de `XX`; as contagens conferíveis estão por etapa no documento principal.
+Resultado global: código 0; 3.510 linhas iniciadas por `ok`; nenhum `XX`; nenhum pulo no isolamento. Os 32 resumos `unittest` somam 751 casos, todos com resultado `OK`, sem `skipped=`. A coluna de contagem literal por arquivo só é atribuível quando o registro delimita a saída daquele arquivo; nos demais, o total consta por etapa no documento principal.
 
-| Arquivo de teste | Etapa | Resultado observado |
+| Arquivo de teste | Etapa | `ok` literal por arquivo | Falhas | Pulados | Resultado unittest |
+|---|---|---:|---:|---:|---|
+| `testes/acompanhamento.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 35; resumo `OK` |
+| `testes/agente-seletor.py` | jangada-validar com claude e agy falsos | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 12; resumo `OK` |
+| `testes/ambiente-fixo.py` | testes iguais em qualquer idioma e entrada de quem chama | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 6; resumo `OK` |
+| `testes/atendente.sh` | jangada-validar com claude e agy falsos | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/avaliar-ollama.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 10; resumo `OK` |
+| `testes/barra-tmux.sh` | histórico de estados dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/baseline.py` | baseline: preservação, aprovação e recuperação sintética | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 12; resumo `OK` |
+| `testes/capacidades.sh` | capacidades da máquina | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/codex-economico.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 13; resumo `OK` |
+| `testes/codex.sh` | histórico de estados dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/comandos-instalados.sh` | comandos instalados em ~/.local/bin | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/confianca-agy-fluxo.sh` | subagentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/confianca-p0.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 6; resumo `OK` |
+| `testes/consultas-modulos.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 22; resumo `OK` |
+| `testes/consumo.sh` | consumo do Claude | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/conta-agy-saldo.sh` | subagentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/contexto-revisao.py` | baseline: preservação, aprovação e recuperação sintética | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 1; resumo `OK` |
+| `testes/contratos-aviso.sh` | contratos entre módulos | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/contratos-caminhos.sh` | contratos entre módulos | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/contratos-consulta.sh` | contratos entre módulos | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/contratos-fachada.sh` | contratos entre módulos | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/contratos-fronteiras.sh` | contratos entre módulos | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/contratos-interface.sh` | contratos entre módulos | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/contratos-registros.py` | contratos entre módulos | não separável no registro conjunto | 0 | 0 | não usa unittest |
+| `testes/coordenador.sh` | histórico de estados dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/core-independente.sh` | jangada-validar com claude e agy falsos | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/cota-codex.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 69; resumo `OK` |
+| `testes/cotas.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 35; resumo `OK` |
+| `testes/dados-provedores.sh` | isolamento dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/delegacao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 3; resumo `OK` |
+| `testes/delegar.sh` | subagentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/deterministico.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 29; resumo `OK` |
+| `testes/doctor.py` | diagnóstico do ambiente | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 20; resumo `OK` |
+| `testes/eventos.sh` | histórico de estados dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/executor.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 12; resumo `OK` |
+| `testes/extracao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 73; resumo `OK` |
+| `testes/fim.sh` | isolamento dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/git-separado.sh` | isolamento dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/hooks.sh` | hooks com a configuração vazia ou inválida | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/implementacao-agy.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 23; resumo `OK` |
+| `testes/indicadores.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 26; resumo `OK` |
+| `testes/install-trava.sh` | trava do install.sh contra pastas gravadas pelos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/isolamento-ajudantes.py` | ajudantes dos testes dentro do isolamento | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 6; resumo `OK` |
+| `testes/isolamento-ajudantes.sh` | ajudantes dos testes dentro do isolamento | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/isolar-provedores.py` | isolamento dos agentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 1; resumo `OK` |
+| `testes/isolar.sh` | isolamento dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/metricas-projeto.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 13; resumo `OK` |
+| `testes/modelos-tarefa.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 25; resumo `OK` |
+| `testes/operacional.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 15; resumo `OK` |
+| `testes/orquestracao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 15; resumo `OK` |
+| `testes/provedores.sh` | registro de provedores | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/recuperacao-conjunta.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 46; resumo `OK` |
+| `testes/recuperacao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 33; resumo `OK` |
+| `testes/regra1.sh` | escritas fora das pastas do jangada estão nas exceções da regra 1 | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/regras-tarefas.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 15; resumo `OK` |
+| `testes/restaurar.sh` | isolamento dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/retencao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 83; resumo `OK` |
+| `testes/rodadas.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 20; resumo `OK` |
+| `testes/saude.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 6; resumo `OK` |
+| `testes/skills.sh` | skills do Claude Code | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/subagentes.sh` | subagentes | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/supervisao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 41; resumo `OK` |
+| `testes/tokens-revisor.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 25; resumo `OK` |
+| `testes/update-codigo.py` | atualização do código e migrações | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/update.sh` | atualização do código e migrações | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/validar.sh` | jangada-validar com claude e agy falsos | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/versao.sh` | versões | não separável no registro conjunto | 0 | 0 | não se aplica |
+
+Os arquivos de teste que não usam `unittest` não têm separadores próprios no registro entre invocações da mesma etapa. Por isso, as contagens `ok` por arquivo não são inferidas; falhas, pulos e `XX` foram conferidos como zero na execução, e as contagens `ok` ficam no nível da etapa.
+
+### Casos unittest nomeados no registro
+
+O registro imprime nomes individuais nos arquivos `testes/baseline.py` e `testes/confianca-p0.py` (ambos com verbosidade 2). Cada linha abaixo terminou em `ok`:
+
+| Arquivo | Caso | Resultado |
 |---|---|---|
-| `testes/acompanhamento.py` | subagentes | sem `XX` |
-| `testes/agente-seletor.py` | jangada-validar com claude e agy falsos | sem `XX` |
-| `testes/ambiente-fixo.py` | testes iguais em qualquer idioma e entrada de quem chama | sem `XX` |
-| `testes/atendente.sh` | jangada-validar com claude e agy falsos | sem `XX` |
-| `testes/avaliar-ollama.py` | subagentes | sem `XX` |
-| `testes/barra-tmux.sh` | histórico de estados dos agentes | sem `XX` |
-| `testes/baseline.py` | baseline: preservação, aprovação e recuperação sintética | sem `XX` |
-| `testes/capacidades.sh` | capacidades da máquina | sem `XX` |
-| `testes/codex-economico.py` | subagentes | sem `XX` |
-| `testes/codex.sh` | histórico de estados dos agentes | sem `XX` |
-| `testes/comandos-instalados.sh` | comandos instalados em ~/.local/bin | sem `XX` |
-| `testes/confianca-agy-fluxo.sh` | subagentes | sem `XX` |
-| `testes/confianca-p0.py` | subagentes | sem `XX` |
-| `testes/consultas-modulos.py` | subagentes | sem `XX` |
-| `testes/consumo.sh` | consumo do Claude | sem `XX` |
-| `testes/conta-agy-saldo.sh` | subagentes | sem `XX` |
-| `testes/contexto-revisao.py` | baseline: preservação, aprovação e recuperação sintética | sem `XX` |
-| `testes/contratos-aviso.sh` | contratos entre módulos | sem `XX` |
-| `testes/contratos-caminhos.sh` | contratos entre módulos | sem `XX` |
-| `testes/contratos-consulta.sh` | contratos entre módulos | sem `XX` |
-| `testes/contratos-fachada.sh` | contratos entre módulos | sem `XX` |
-| `testes/contratos-fronteiras.sh` | contratos entre módulos | sem `XX` |
-| `testes/contratos-interface.sh` | contratos entre módulos | sem `XX` |
-| `testes/contratos-registros.py` | contratos entre módulos | sem `XX` |
-| `testes/coordenador.sh` | histórico de estados dos agentes | sem `XX` |
-| `testes/core-independente.sh` | jangada-validar com claude e agy falsos | sem `XX` |
-| `testes/cota-codex.py` | subagentes | sem `XX` |
-| `testes/cotas.py` | subagentes | sem `XX` |
-| `testes/dados-provedores.sh` | isolamento dos agentes | sem `XX` |
-| `testes/delegacao.py` | subagentes | sem `XX` |
-| `testes/delegar.sh` | subagentes | sem `XX` |
-| `testes/deterministico.py` | subagentes | sem `XX` |
-| `testes/doctor.py` | diagnóstico do ambiente | sem `XX` |
-| `testes/eventos.sh` | histórico de estados dos agentes | sem `XX` |
-| `testes/executor.py` | subagentes | sem `XX` |
-| `testes/extracao.py` | subagentes | sem `XX` |
-| `testes/fim.sh` | isolamento dos agentes | sem `XX` |
-| `testes/git-separado.sh` | isolamento dos agentes | sem `XX` |
-| `testes/hooks.sh` | hooks com a configuração vazia ou inválida | sem `XX` |
-| `testes/implementacao-agy.py` | subagentes | sem `XX` |
-| `testes/indicadores.py` | subagentes | sem `XX` |
-| `testes/install-trava.sh` | trava do install.sh contra pastas gravadas pelos agentes | sem `XX` |
-| `testes/isolamento-ajudantes.py` | ajudantes dos testes dentro do isolamento | sem `XX` |
-| `testes/isolamento-ajudantes.sh` | ajudantes dos testes dentro do isolamento | sem `XX` |
-| `testes/isolar-provedores.py` | isolamento dos agentes | sem `XX` |
-| `testes/isolar.sh` | isolamento dos agentes | sem `XX` |
-| `testes/metricas-projeto.py` | subagentes | sem `XX` |
-| `testes/modelos-tarefa.py` | subagentes | sem `XX` |
-| `testes/operacional.py` | subagentes | sem `XX` |
-| `testes/orquestracao.py` | subagentes | sem `XX` |
-| `testes/provedores.sh` | registro de provedores | sem `XX` |
-| `testes/recuperacao-conjunta.py` | subagentes | sem `XX` |
-| `testes/recuperacao.py` | subagentes | sem `XX` |
-| `testes/regra1.sh` | escritas fora das pastas do jangada estão nas exceções da regra 1 | sem `XX` |
-| `testes/regras-tarefas.py` | subagentes | sem `XX` |
-| `testes/restaurar.sh` | isolamento dos agentes | sem `XX` |
-| `testes/retencao.py` | subagentes | sem `XX` |
-| `testes/rodadas.py` | subagentes | sem `XX` |
-| `testes/saude.py` | subagentes | sem `XX` |
-| `testes/skills.sh` | skills do Claude Code | sem `XX` |
-| `testes/subagentes.sh` | subagentes | sem `XX` |
-| `testes/supervisao.py` | subagentes | sem `XX` |
-| `testes/tokens-revisor.py` | subagentes | sem `XX` |
-| `testes/update-codigo.py` | atualização do código e migrações | sem `XX` |
-| `testes/update.sh` | atualização do código e migrações | sem `XX` |
-| `testes/validar.sh` | jangada-validar com claude e agy falsos | sem `XX` |
-| `testes/versao.sh` | versões | sem `XX` |
+| `testes/baseline.py` | `test_autoria_sem_metadados_protegidos_nao_aprova` | `ok` |
+| `testes/baseline.py` | `test_autorrevisao_nao_aprova` | `ok` |
+| `testes/baseline.py` | `test_backup_e_recuperacao_sinteticos` | `ok` |
+| `testes/baseline.py` | `test_bloqueio_preserva_conflito_e_publicacao_anterior` | `ok` |
+| `testes/baseline.py` | `test_copia_completa_preserva_arquivos_e_metadados` | `ok` |
+| `testes/baseline.py` | `test_entrega_identificada_e_verificacoes_executadas` | `ok` |
+| `testes/baseline.py` | `test_ferramentas_ausentes_nao_aprovam` | `ok` |
+| `testes/baseline.py` | `test_marca_com_arvore_invalida_nao_encurta_revisao` | `ok` |
+| `testes/baseline.py` | `test_previa_nao_declara_aprovacao_incompleta` | `ok` |
+| `testes/baseline.py` | `test_rollback_antigo_perde_edicao_concorrente` | `ok` |
+| `testes/baseline.py` | `test_trava_liberada_apos_interrupcao` | `ok` |
+| `testes/baseline.py` | `test_verificacao_pulada_nao_aprova` | `ok` |
+| `testes/confianca-p0.py` | `test_A_alias_simbolico_nao_reabre_banco` | `ok` |
+| `testes/confianca-p0.py` | `test_A_configuracao_nao_desliga_fronteira` | `ok` |
+| `testes/confianca-p0.py` | `test_A_descritor_adicional_nao_e_herdado` | `ok` |
+| `testes/confianca-p0.py` | `test_A_descritor_padrao_para_banco_recusado` | `ok` |
+| `testes/confianca-p0.py` | `test_A_ligacao_fisica_recusada_antes_de_iniciar` | `ok` |
+| `testes/confianca-p0.py` | `test_A_sqlite_real_somente_leitura_mesmo_com_extra` | `ok` |
+| `testes/confianca-p0.py` | `test_B_dependencia_nao_libera_por_sqlite_forjado` | `ok` |
+| `testes/confianca-p0.py` | `test_B_estado_sqlite_forjado_nao_e_decisao` | `ok` |
+| `testes/confianca-p0.py` | `test_B_executor_delegado_realmente_isolado_do_sqlite` | `ok` |
+| `testes/confianca-p0.py` | `test_B_interface_recusa_executor_mesmo_sem_variavel` | `ok` |
+| `testes/confianca-p0.py` | `test_B_json_de_supervisao_inventada_nao_aprova` | `ok` |
+| `testes/confianca-p0.py` | `test_B_revisor_agy_realmente_isolado_do_sqlite` | `ok` |
+| `testes/confianca-p0.py` | `test_B_revisor_claude_realmente_isolado_do_sqlite` | `ok` |
+| `testes/confianca-p0.py` | `test_C_aprovacao_outra_tarefa_nao_pode_ser_reutilizada` | `ok` |
+| `testes/confianca-p0.py` | `test_C_artefato_alterado_invalida_decisao` | `ok` |
+| `testes/confianca-p0.py` | `test_D_reprovacao_manual_nao_finge_independencia` | `ok` |
+| `testes/confianca-p0.py` | `test_D_sem_revisao_independente_nao_aprova` | `ok` |
+| `testes/confianca-p0.py` | `test_E_rotulo_modelo_nao_registra_revisao_inexistente` | `ok` |
+| `testes/confianca-p0.py` | `test_FG_encerramento_preserva_integrais_e_contexto` | `ok` |
+| `testes/confianca-p0.py` | `test_F_reprovacoes_e_rodadas_intermediarias_preservadas` | `ok` |
+| `testes/confianca-p0.py` | `test_G_prompt_inicial_protegido_mesmo_apos_adulteracao_local` | `ok` |
+| `testes/confianca-p0.py` | `test_H_alias_de_arquivo_recusado_antes_de_criar_pastas` | `ok` |
+| `testes/confianca-p0.py` | `test_H_contexto_ausente_nao_encerra_com_aprovacao` | `ok` |
+| `testes/confianca-p0.py` | `test_H_falha_fsync_nao_apaga_documentos` | `ok` |
+| `testes/confianca-p0.py` | `test_H_falha_publicacao_preserva_originais` | `ok` |
+| `testes/confianca-p0.py` | `test_H_ligacoes_em_evidencias_bloqueiam_limpeza` | `ok` |
+| `testes/confianca-p0.py` | `test_I_arquivamento_repetido_sem_duplicacao` | `ok` |
+| `testes/confianca-p0.py` | `test_I_sessao_acima_do_limite_recusa_antes_de_gravar` | `ok` |
+| `testes/confianca-p0.py` | `test_J_codigo_do_controlador_nao_pode_ser_alterado` | `ok` |
+| `testes/confianca-p0.py` | `test_J_descritor_padrao_para_foto_recusado` | `ok` |
+| `testes/confianca-p0.py` | `test_J_evidencia_protegida_nao_persiste_escrita_real` | `ok` |
+| `testes/confianca-p0.py` | `test_J_foto_com_ligacao_inicia_sem_reexpor_revisoes` | `ok` |
+| `testes/confianca-p0.py` | `test_J_foto_nao_pode_reexpor_autoridade` | `ok` |
+| `testes/confianca-p0.py` | `test_J_isolamento_nao_altera_outro_projeto` | `ok` |
+| `testes/confianca-p0.py` | `test_L_integracao_permanece_bloqueada` | `ok` |
+
+Os demais módulos `unittest` imprimem pontos e resumo `Ran N tests` seguido de `OK`; os nomes individuais não aparecem no registro e não são reconstruídos.
