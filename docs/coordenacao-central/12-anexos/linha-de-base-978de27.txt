@@ -3389,7 +3389,7 @@ Sem linhas iniciadas por `ok`.
 3280 | ok    órfão: etapa sai com 0 (0)
 3281 | ok    órfão: invólucro com marca removido
 3282 | ok    órfão: arquivo sem marca preservado
-3283 | ok    fronteira: com JANGADA_PATH inexistente, JANGADA_CORE_PATH é a raiz real (/tmp/claude-1000/-home-felipinto-Projetos-migracao-jangada-core/cef907bc-cadb-49da-a8f0-49182fe3514d/scratchpad/c0-94db865)
+3283 | ok    fronteira: com JANGADA_PATH inexistente, JANGADA_CORE_PATH é a raiz real (<cópia limpa do coordenador>)
 3284 | ok    fronteira: o mesmo vale pelo invólucro
 ```
 
@@ -3631,20 +3631,20 @@ Sem linhas iniciadas por `ok`.
 
 | Arquivo de teste | Etapa | `ok` literal por arquivo | Falhas | Pulados | Resultado unittest |
 |---|---|---:|---:|---:|---|
-| `testes/acompanhamento.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 35; resumo `OK` |
+| `testes/acompanhamento.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 13; resumo `OK` |
 | `testes/agente-seletor.py` | jangada-validar com claude e agy falsos | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 12; resumo `OK` |
 | `testes/ambiente-fixo.py` | testes iguais em qualquer idioma e entrada de quem chama | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 6; resumo `OK` |
 | `testes/atendente.sh` | jangada-validar com claude e agy falsos | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/avaliar-ollama.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 10; resumo `OK` |
+| `testes/avaliar-ollama.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 15; resumo `OK` |
 | `testes/barra-tmux.sh` | histórico de estados dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/baseline.py` | baseline: preservação, aprovação e recuperação sintética | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 12; resumo `OK` |
 | `testes/capacidades.sh` | capacidades da máquina | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/codex-economico.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 13; resumo `OK` |
+| `testes/codex-economico.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 35; resumo `OK` |
 | `testes/codex.sh` | histórico de estados dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/comandos-instalados.sh` | comandos instalados em ~/.local/bin | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/confianca-agy-fluxo.sh` | subagentes | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/confianca-p0.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 6; resumo `OK` |
-| `testes/consultas-modulos.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 22; resumo `OK` |
+| `testes/confianca-p0.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 35; resumo `OK` |
+| `testes/consultas-modulos.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 6; resumo `OK` |
 | `testes/consumo.sh` | consumo do Claude | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/conta-agy-saldo.sh` | subagentes | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/contexto-revisao.py` | baseline: preservação, aprovação e recuperação sintética | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 1; resumo `OK` |
@@ -3654,47 +3654,47 @@ Sem linhas iniciadas por `ok`.
 | `testes/contratos-fachada.sh` | contratos entre módulos | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/contratos-fronteiras.sh` | contratos entre módulos | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/contratos-interface.sh` | contratos entre módulos | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/contratos-registros.py` | contratos entre módulos | não separável no registro conjunto | 0 | 0 | não usa unittest |
+| `testes/contratos-registros.py` | contratos entre módulos | não atribuível por arquivo; linhas `ok` estão na lista por etapa | 0 | 0 | não usa unittest |
 | `testes/coordenador.sh` | histórico de estados dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/core-independente.sh` | jangada-validar com claude e agy falsos | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/cota-codex.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 69; resumo `OK` |
-| `testes/cotas.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 35; resumo `OK` |
+| `testes/cota-codex.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 22; resumo `OK` |
+| `testes/cotas.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 69; resumo `OK` |
 | `testes/dados-provedores.sh` | isolamento dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/delegacao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 3; resumo `OK` |
+| `testes/delegacao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 23; resumo `OK` |
 | `testes/delegar.sh` | subagentes | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/deterministico.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 29; resumo `OK` |
+| `testes/deterministico.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 26; resumo `OK` |
 | `testes/doctor.py` | diagnóstico do ambiente | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 20; resumo `OK` |
 | `testes/eventos.sh` | histórico de estados dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/executor.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 12; resumo `OK` |
-| `testes/extracao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 73; resumo `OK` |
+| `testes/executor.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 46; resumo `OK` |
+| `testes/extracao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 15; resumo `OK` |
 | `testes/fim.sh` | isolamento dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/git-separado.sh` | isolamento dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/hooks.sh` | hooks com a configuração vazia ou inválida | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/implementacao-agy.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 23; resumo `OK` |
-| `testes/indicadores.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 26; resumo `OK` |
+| `testes/implementacao-agy.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 73; resumo `OK` |
+| `testes/indicadores.py` | subagentes | não atribuível por arquivo; linhas `ok` estão na lista por etapa | 0 | 0 | não usa unittest |
 | `testes/install-trava.sh` | trava do install.sh contra pastas gravadas pelos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/isolamento-ajudantes.py` | ajudantes dos testes dentro do isolamento | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 6; resumo `OK` |
 | `testes/isolamento-ajudantes.sh` | ajudantes dos testes dentro do isolamento | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/isolar-provedores.py` | isolamento dos agentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 1; resumo `OK` |
-| `testes/isolar.sh` | isolamento dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/metricas-projeto.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 13; resumo `OK` |
-| `testes/modelos-tarefa.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 25; resumo `OK` |
-| `testes/operacional.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 15; resumo `OK` |
-| `testes/orquestracao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 15; resumo `OK` |
+| `testes/isolar-provedores.py` | isolamento dos agentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 25; resumo `OK` |
+| `testes/isolar.sh` | isolamento dos agentes | não separável no registro conjunto | 0 | 0 | Ran 1 e Ran 3; ambos com resumo `OK` |
+| `testes/metricas-projeto.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 20; resumo `OK` |
+| `testes/modelos-tarefa.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 10; resumo `OK` |
+| `testes/operacional.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 41; resumo `OK` |
+| `testes/orquestracao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 33; resumo `OK` |
 | `testes/provedores.sh` | registro de provedores | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/recuperacao-conjunta.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 46; resumo `OK` |
-| `testes/recuperacao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 33; resumo `OK` |
+| `testes/recuperacao-conjunta.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 6; resumo `OK` |
+| `testes/recuperacao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 15; resumo `OK` |
 | `testes/regra1.sh` | escritas fora das pastas do jangada estão nas exceções da regra 1 | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/regras-tarefas.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 15; resumo `OK` |
+| `testes/regras-tarefas.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 12; resumo `OK` |
 | `testes/restaurar.sh` | isolamento dos agentes | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/retencao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 83; resumo `OK` |
-| `testes/rodadas.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 20; resumo `OK` |
-| `testes/saude.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 6; resumo `OK` |
+| `testes/rodadas.py` | subagentes | não atribuível por arquivo; linhas `ok` estão na lista por etapa | 0 | 0 | não usa unittest |
+| `testes/saude.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 25; resumo `OK` |
 | `testes/skills.sh` | skills do Claude Code | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/subagentes.sh` | subagentes | não separável no registro conjunto | 0 | 0 | não se aplica |
-| `testes/supervisao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 41; resumo `OK` |
-| `testes/tokens-revisor.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 25; resumo `OK` |
-| `testes/update-codigo.py` | atualização do código e migrações | não separável no registro conjunto | 0 | 0 | não se aplica |
+| `testes/supervisao.py` | subagentes | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 29; resumo `OK` |
+| `testes/tokens-revisor.py` | subagentes | não atribuível por arquivo; linhas `ok` estão na lista por etapa | 0 | 0 | não usa unittest |
+| `testes/update-codigo.py` | atualização do código e migrações | 0 (unittest não inicia linhas com `ok`) | 0 | 0 | Ran 13; resumo `OK` |
 | `testes/update.sh` | atualização do código e migrações | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/validar.sh` | jangada-validar com claude e agy falsos | não separável no registro conjunto | 0 | 0 | não se aplica |
 | `testes/versao.sh` | versões | não separável no registro conjunto | 0 | 0 | não se aplica |

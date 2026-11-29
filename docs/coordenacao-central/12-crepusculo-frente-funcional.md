@@ -12,7 +12,7 @@
 | Python, tmux e bubblewrap | Conferidos pelo coordenador em 29/11/2026 na máquina da passada de referência: Python 3.14.10 (`3.14.10-1`), tmux 3.8 (`3.8-1`) e bubblewrap 0.13.1 (`0.13.1-1`). |
 | Variáveis da passada | **Pendência:** o registro não capturou o ambiente completo. A invocação mostra `JANGADA_CORE_PATH=$PWD` e `JANGADA_PATH=$PWD`; não se infere o estado das demais variáveis. |
 
-Capacidades registradas no início do log: bubblewrap, sem-rede, shellcheck, jq, gitleaks, zsh, pdftotext, pyarrow, R e lintr, todos disponíveis.
+Capacidades registradas no início do registro: bubblewrap, sem-rede, shellcheck, jq, gitleaks, zsh, pdftotext, pyarrow, R e lintr, todos disponíveis.
 
 A coluna `ok (linhas)` conta linhas de saída que começam literalmente com `ok`. Os testes `unittest` imprimem pontos ou linhas `Ran N tests` e `OK`, não linhas iniciadas por `ok`; por isso são contados em coluna separada. Os 32 blocos `Ran` somam 751 casos, todos com resumo `OK`; o registro não contém `skipped=`. A passada externa terminou com código 0, 3.510 linhas `ok`, nenhum `XX` e nenhum caso pulado no isolamento.
 
@@ -26,17 +26,17 @@ A coluna `ok (linhas)` conta linhas de saída que começam literalmente com `ok`
 | skills do Claude Code | 73 | 0 | 0 | 0 | 0 | 0 |
 | escritas fora das pastas do jangada estão nas exceções da regra 1 | 5 | 0 | 0 | 0 | 0 | 0 |
 | contratos entre módulos | 232 | 0 | 0 | 0 | 0 | 0 |
-| ajudantes dos testes dentro do isolamento | 29 | 0 | 0 | 0 | 0 | 0 |
+| ajudantes dos testes dentro do isolamento | 29 | 6 | 0 | 0 | 0 | 0 |
 | testes iguais em qualquer idioma e entrada de quem chama | 0 | 6 | 0 | 0 | 0 | 0 |
 | comandos citados nos protocolos dos agentes existem em bin/ | 0 | 0 | 0 | 0 | 0 | 0 |
 | diagnóstico do ambiente | 0 | 20 | 0 | 0 | 0 | 0 |
 | registro de provedores | 33 | 0 | 0 | 0 | 0 | 0 |
 | jangada-validar com claude e agy falsos | 409 | 12 | 0 | 0 | 0 | 0 |
 | baseline: preservação, aprovação e recuperação sintética | 0 | 13 | 0 | 0 | 0 | 0 |
-| isolamento dos agentes | 919 | 1 | 0 | 0 | 0 | 0 |
+| isolamento dos agentes | 919 | 29 | 0 | 0 | 0 | 0 |
 | histórico de estados dos agentes | 658 | 0 | 0 | 0 | 0 | 0 |
-| subagentes | 814 | 693 | 0 | 0 | 0 | 0 |
-| atualização do código e migrações | 71 | 0 | 0 | 0 | 0 | 0 |
+| subagentes | 814 | 652 | 0 | 0 | 0 | 0 |
+| atualização do código e migrações | 71 | 13 | 0 | 0 | 0 | 0 |
 | consumo do Claude | 9 | 0 | 0 | 0 | 0 | 0 |
 | trava do install.sh contra pastas gravadas pelos agentes | 9 | 0 | 0 | 0 | 0 | 0 |
 | comandos instalados em ~/.local/bin | 23 | 0 | 0 | 0 | 0 | 0 |
