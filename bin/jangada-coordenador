@@ -59,6 +59,18 @@ ambiente_do_coordenador() {
   done
 }
 
+# Marca de papel na barra do tmux (agentes/tmux/agentes.conf), igual nos
+# três comandos que criam sessão. Só valores da lista fechada viram opção da
+# sessão; com qualquer outro, marca_tmux fica vazia e a barra mostra só o
+# nome. Uso: marca_papel SESSAO PAPEL PROVEDOR; marca_tmux recebe os
+# comandos a encadear depois do new-session.
+marca_papel() {
+  marca_tmux=()
+  case "$2" in coordenador | autor) ;; *) return 0 ;; esac
+  case "$3" in claude | codex | agy) ;; *) return 0 ;; esac
+  marca_tmux=(\; set-option -t "=$1:" @jangada_papel "$2" \; set-option -t "=$1:" @jangada_provedor "$3")
+}
+
 slug() {
   { iconv -f UTF-8 -t ASCII//TRANSLIT 2>/dev/null <<<"$1" || printf '%s\n' "$1"; } \
     | LC_ALL=C tr '[:upper:]' '[:lower:]' \
@@ -228,10 +240,12 @@ abrir() {
       "${JANGADA_TMUX[@]}" set-environment -g -u JANGADA_SESSAO || true
     fi
 
+    local -a marca_tmux
+    marca_papel "$sessao" coordenador "$provedor"
     # A opção entra na mesma fila da criação, antes de tratar a saída do filho.
     # É local à janela nova: falhas ficam visíveis e saída normal fecha o painel.
     if ! "${JANGADA_TMUX[@]}" new-session -d -s "$sessao" -c "$raiz" -e "JANGADA_COORDENADOR=$sessao" -e "JANGADA_ATUACAO_ID=$atuacao" -e "JANGADA_COORDENADOR_PROVEDOR=$provedor" -e "JANGADA_HOOK_DESLIGADO=" -e "JANGADA_AGY_PAPEL=" -e "PATH=$PATH" "${cmd[@]}" \
-      \; set-option -w -t "=$sessao:" remain-on-exit failed 9<&-; then
+      \; set-option -w -t "=$sessao:" remain-on-exit failed "${marca_tmux[@]}" 9<&-; then
       return 1
     fi
   }

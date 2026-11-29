@@ -277,6 +277,15 @@ flowchart TD
   [subagentes e delegação](subagentes-e-delegacao.md).
 - Com isolamento, o comando começa por `jangada-isolar --`; veja
   [isolamento](isolamento.md).
+- A barra do tmux (`agentes/tmux/agentes.conf`) mostra o papel e o provedor
+  antes do nome da sessão: `coordenador` em preto sobre âmbar, `autor` em
+  branco sobre azul. Os valores vêm das opções `@jangada_papel` e
+  `@jangada_provedor`, que o `jangada-coordenador`, o `jangada-agente` e a
+  restauração do `jangada-agentes` gravam ao criar a sessão. Só entram
+  `coordenador` ou `autor` com `claude`, `codex` ou `agy`; sessão sem as
+  opções, como as abertas antes desta versão, mostra só o nome. O título da
+  janela continua sendo o nome da sessão.
+
 ### Confiança do agy
 
 A confiança do agy vale para o caminho exato da pasta. Quem autoriza a raiz

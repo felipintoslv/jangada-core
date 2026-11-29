@@ -72,6 +72,18 @@ ambiente_do_coordenador() {
 }
 while IFS= read -r _v; do unset "$_v"; done < <(compgen -e | ambiente_do_coordenador)
 
+# Marca de papel na barra do tmux (agentes/tmux/agentes.conf), igual nos
+# três comandos que criam sessão. Só valores da lista fechada viram opção da
+# sessão; com qualquer outro, marca_tmux fica vazia e a barra mostra só o
+# nome. Uso: marca_papel SESSAO PAPEL PROVEDOR; marca_tmux recebe os
+# comandos a encadear depois do new-session.
+marca_papel() {
+  marca_tmux=()
+  case "$2" in coordenador | autor) ;; *) return 0 ;; esac
+  case "$3" in claude | codex | agy) ;; *) return 0 ;; esac
+  marca_tmux=(\; set-option -t "=$1:" @jangada_papel "$2" \; set-option -t "=$1:" @jangada_provedor "$3")
+}
+
 # Quem abre sessão principal. A Central e o --perfis leem daqui: o agy só
 # atende delegação e revisão.
 mapfile -t principais < <(jangada_provedores principal)
@@ -689,7 +701,8 @@ if ((sessao_nova)); then
   while IFS= read -r _v; do
     "${JANGADA_TMUX[@]}" set-environment -g -u "$_v" || true
   done < <("${JANGADA_TMUX[@]}" show-environment -g 2>/dev/null | ambiente_do_coordenador)
-  if ! "${JANGADA_TMUX[@]}" new-session -d -s "$sessao" -c "$dir" "${amb[@]}"; then
+  marca_papel "$sessao" autor "$base_agente"
+  if ! "${JANGADA_TMUX[@]}" new-session -d -s "$sessao" -c "$dir" "${amb[@]}" "${marca_tmux[@]}"; then
     "$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-abortar "$sessao" \
       --execucao "$execucao" >/dev/null
     echo "jangada-agente: não foi possível criar a sessão $sessao" >&2

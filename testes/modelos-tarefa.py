@@ -146,6 +146,8 @@ jangada_modelos_tarefa codex claude gpt-6-luna '' opus ''
         codigo = (RAIZ / "bin/jangada-agentes").read_text()
         inicio = codigo.index("restaurar() {")
         fim = codigo.index("\n# Histórico de foco", inicio)
+        marca = codigo.index("marca_papel() {")
+        marca_papel = codigo[marca:codigo.index("\n}\n", marca) + 3]
         with tempfile.TemporaryDirectory() as tmp:
             pasta = Path(tmp)
             estado = pasta / "estado/jangada/agentes"
@@ -168,7 +170,7 @@ marcar() { return 0; }
 python3() { [[ "$1" == */confianca.py ]] || command python3 "$@"; }
 tmux_falso() { printf '%s\\n' "$@" >>"$TESTE_LOG"; [[ "$1" != has-session ]]; }
 JANGADA_TMUX=(tmux_falso)
-''' + codigo[inicio:fim] + "\nrestaurar s\n"
+''' + marca_papel + codigo[inicio:fim] + "\nrestaurar s\n"
             env = {**os.environ, "JANGADA_CORE_PATH": str(RAIZ), "XDG_STATE_HOME": str(pasta / "estado"),
                    "XDG_CONFIG_HOME": str(pasta / "config"), "TESTE_LOG": str(pasta / "log")}
             env.pop("JANGADA_ISOLADO", None)

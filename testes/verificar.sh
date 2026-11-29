@@ -126,6 +126,7 @@ passo "histórico de estados dos agentes"
 testes/eventos.sh || falha "testes/eventos.sh"
 testes/codex.sh || falha "testes/codex.sh"
 testes/coordenador.sh || falha "testes/coordenador.sh"
+testes/barra-tmux.sh || falha "testes/barra-tmux.sh"
 
 passo "subagentes"
 testes/subagentes.sh || falha "testes/subagentes.sh"

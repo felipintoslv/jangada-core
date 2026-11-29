@@ -262,6 +262,18 @@ confianca() {
   jangada_agy_conferir_tarefa "$JANGADA_AGY_REG_RAIZ" "$JANGADA_AGY_REG_WORKTREE" "$perguntar" "$s"
 }
 
+# Marca de papel na barra do tmux (agentes/tmux/agentes.conf), igual nos
+# três comandos que criam sessão. Só valores da lista fechada viram opção da
+# sessão; com qualquer outro, marca_tmux fica vazia e a barra mostra só o
+# nome. Uso: marca_papel SESSAO PAPEL PROVEDOR; marca_tmux recebe os
+# comandos a encadear depois do new-session.
+marca_papel() {
+  marca_tmux=()
+  case "$2" in coordenador | autor) ;; *) return 0 ;; esac
+  case "$3" in claude | codex | agy) ;; *) return 0 ;; esac
+  marca_tmux=(\; set-option -t "=$1:" @jangada_papel "$2" \; set-option -t "=$1:" @jangada_provedor "$3")
+}
+
 # Reabre a sessão S no tmux: na mesma pasta, com o mesmo agente e na mesma
 # conversa. Sem o id (instalação sem o hook novo) usa --continue, que retoma a
 # conversa mais recente daquela pasta.
@@ -420,7 +432,9 @@ restaurar() {
     amb+=(-e "JANGADA_VALIDAR_MODELO=$(jq -r '.revisor.modelo' <<<"$modelos_tarefa")"
           -e "JANGADA_VALIDAR_ESFORCO=$(jq -r '.revisor.esforco' <<<"$modelos_tarefa")")
   fi
-  "${JANGADA_TMUX[@]}" new-session -d -s "$s" -c "$dir" "${amb[@]}"
+  local -a marca_tmux
+  marca_papel "$s" autor "$base"
+  "${JANGADA_TMUX[@]}" new-session -d -s "$s" -c "$dir" "${amb[@]}" "${marca_tmux[@]}"
   marcar "$arq" iniciado "restaurada"
   python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" registrar-inicio "$JANGADA_ESTADO" "$s" \
     || { echo "retomada bloqueada: falha ao preservar contexto; trabalho mantido" >&2; return 1; }

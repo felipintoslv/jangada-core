@@ -587,6 +587,11 @@ porque o hook engole o erro.
   Nos testes, aguarde também a mensagem em `capture-pane`, além de
   `pane_dead` e `pane_dead_status`. Configure a opção na fila da criação,
   somente na janela nova; a opção global afetaria outras sessões.
+- Opção de sessão pelo nome exige os dois pontos: `set-option -t "=NOME:"`.
+  Com `-t =NOME` o tmux procura uma janela e falha.
+- O `new-session -s` e o `rename-session` expandem formatos: `##(` no nome
+  grava `#(`. Na barra, `#S` desenha o `#[` do nome como estilo; use
+  `#{q/h:session_name}`, que dobra os `#`. O `#(` do nome não roda.
 
 ## Avaliação local (`jangada-avaliar-ollama`)
 
