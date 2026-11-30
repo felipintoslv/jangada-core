@@ -292,9 +292,10 @@ PY
 # aprovação (ou o início da sessão, ou o commit de partida). Sem python3 a
 # linha sai sem o campo. Se a leitura falhar, o motivo vai para
 # subagentes_erro e para o stderr: sem ele, a entrega some dos indicadores
-# sem ninguém saber por quê.
+# sem ninguém saber por quê. O comando é opcional (K6): ausente, o motivo fica
+# só no registro.
 resumo_subagentes() {
-  local desde="" rc=0
+  local desde="" rc=0 ausente=0
   resumo=""; resumo_erro=""
   [[ -n "${origem_dir:-}" ]] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
@@ -306,11 +307,11 @@ resumo_subagentes() {
     desde="$(git -C "$origem_dir" log -1 --format=%cI "$ponto" 2>/dev/null || true)"
   fi
   if ! command -v jangada-subagentes >/dev/null 2>&1; then
-    rc=127
+    ausente=1
   else
     resumo="$(timeout 30 jangada-subagentes --entrega "$origem_dir" ${desde:+--desde "$desde"} 2>/dev/null)" || rc=$?
   fi
-  if ((rc == 127)); then
+  if ((ausente)); then
     resumo_erro="jangada-subagentes não encontrado no PATH"
   elif ((rc == 124)); then
     resumo_erro="tempo esgotado (30 s)"
@@ -321,7 +322,7 @@ resumo_subagentes() {
   fi
   if [[ -n "$resumo_erro" ]]; then
     resumo=""
-    echo "jangada-validar: resumo de subagentes não gravado: $resumo_erro" >&2
+    ((ausente)) || echo "jangada-validar: resumo de subagentes não gravado: $resumo_erro" >&2
   fi
   return 0
 }

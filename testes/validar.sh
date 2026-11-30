@@ -1044,6 +1044,8 @@ cat >"$tmp/sub-bin/jangada-subagentes" <<'EOF2'
 printf '%s\n' "$@" >"$FALSO_DIR/subagentes.args"
 case "${FALSO_SUBAGENTES:-ok}" in
   falha) exit 1 ;;
+  tempo) exit 124 ;;
+  cod127) exit 127 ;;
   lixo) echo "não é JSON"; exit 0 ;;
 esac
 echo '{"n":5,"claude":{"n":3},"agy":{"n":2},"recusas":1}'
@@ -1068,7 +1070,7 @@ conferir "caso 17b: o corte vem da criação da sessão, não do commit de parti
   bash -c 'grep -qx -- "--desde" "$1" && ! grep -q 0123456789abcdef "$1"' _ "$tmp/falso/subagentes.args"
 # Leitura dos subagentes que falha ou devolve lixo: a linha sai sem o resumo,
 # com o motivo em subagentes_erro, e o validar avisa.
-for modo in falha lixo; do
+for modo in falha lixo tempo cod127; do
   sessao_de claude agy
   echo "m-$modo" >>"$tmp/projeto/metricas.txt"
   PATH="$tmp/sub-bin:$PATH" FALSO_SUBAGENTES="$modo" validar 'STATUS: APROVADO'
@@ -1076,34 +1078,44 @@ for modo in falha lixo; do
     bash -c 'tail -n1 "$1" | jq -e "(has(\"subagentes\") | not) and (.subagentes_erro | length > 0) and .resultado == \"aprovado\"" >/dev/null' _ "$metricas"
   conferir "caso 17b ($modo): o validar avisa que o resumo não foi gravado" \
     grep -q "resumo de subagentes não gravado" "$tmp/saida.log"
+  case "$modo" in
+    falha) motivo="jangada-subagentes saiu com código 1" ;;
+    tempo) motivo="tempo esgotado (30 s)" ;;
+    cod127) motivo="jangada-subagentes saiu com código 127" ;;
+    lixo) motivo="a saída do jangada-subagentes não é um objeto JSON" ;;
+  esac
+  conferir "caso 17b ($modo): o aviso e a linha dizem o motivo" \
+    bash -c 'grep -qF "não gravado: $1" "$2" && [ "$(tail -n1 "$3" | jq -r .subagentes_erro)" = "$1" ]' \
+    _ "$motivo" "$tmp/saida.log" "$metricas"
 done
-# Caso 17d (contrato K6): sem os comandos do Monitor no PATH. O parecer, a
-# saída e a linha da entrega são os de quando o resumo falha, e a barra sai
-# como quando o consumo falha.
+# Caso 17d (contrato K6): sem os comandos do Monitor no PATH. O parecer e a
+# saída são os de quando o comando existe, a linha da entrega leva o motivo, e
+# a barra sai como quando o consumo falha.
 mkdir -p "$tmp/consumo-falho" "$tmp/casa/.claude/projects"
 printf '#!/bin/sh\nexit 1\n' >"$tmp/consumo-falho/jangada-consumo"
 chmod +x "$tmp/consumo-falho/jangada-consumo"
 # Sem os campos que mudam a cada rodada nem os do resumo.
 linha_k6() { tail -n1 "$metricas" | jq -cS 'del(.data, .segundos, .subagentes, .subagentes_erro)'; }
-saida_k6() { grep -v "resumo de subagentes não gravado" "$tmp/saida.log"; }
 echo "m-k6" >>"$tmp/projeto/metricas.txt"
 sessao_de claude agy
 PATH="$tmp/sub-bin:$PATH" validar 'STATUS: APROVADO'; rc_com=$?
 cp "$rev/validacao-s-r1.md" "$tmp/parecer-com.md"
-linha_com="$(linha_k6)"; saida_com="$(saida_k6)"
+linha_com="$(linha_k6)"; saida_com="$(cat "$tmp/saida.log")"
 conferir "caso 17d: com o comando, a linha tem o resumo" \
   bash -c 'tail -n1 "$1" | jq -e "has(\"subagentes\") and (has(\"subagentes_erro\") | not)" >/dev/null' _ "$metricas"
 sessao_de claude agy
 validar 'STATUS: APROVADO'; rc_sem=$?
 conferir "caso 17d: sem jangada-subagentes, mesma saída do validar" [ "$rc_com $rc_sem" = "0 0" ]
 conferir "caso 17d: sem jangada-subagentes, mesmo parecer" cmp -s "$tmp/parecer-com.md" "$rev/validacao-s-r1.md"
-conferir "caso 17d: sem jangada-subagentes, mesma saída fora o aviso do resumo" [ "$saida_com" = "$(saida_k6)" ]
+conferir "caso 17d: sem jangada-subagentes, mesma saída, sem aviso" [ "$saida_com" = "$(cat "$tmp/saida.log")" ]
 conferir "caso 17d: sem jangada-subagentes, mesma linha fora o resumo" [ "$linha_com" = "$(linha_k6)" ]
 conferir "caso 17d: sem jangada-subagentes, a marca de aprovação é gravada" test -e "$rev/validacao-s.aprovado"
 conferir "caso 17d: a linha sai sem resumo e com o motivo, como na falha" \
   bash -c 'tail -n1 "$1" | jq -e "(has(\"subagentes\") | not) and (.subagentes_erro | length > 0)" >/dev/null' _ "$metricas"
-conferir "caso 17d: o validar avisa que o resumo não foi gravado" \
-  grep -q "resumo de subagentes não gravado" "$tmp/saida.log"
+conferir "caso 17d: o motivo na linha é a ausência do comando" \
+  [ "$(tail -n1 "$metricas" | jq -r .subagentes_erro)" = "jangada-subagentes não encontrado no PATH" ]
+conferir "caso 17d: sem jangada-subagentes, o validar não avisa" \
+  bash -c '! grep -q "resumo de subagentes não gravado" "$1"' _ "$tmp/saida.log"
 # O tmux falso não tem sessão: as sessões de agente da máquina não entram na barra.
 mkdir -p "$tmp/tmux-falso"
 printf '#!/bin/sh\nexit 0\n' >"$tmp/tmux-falso/tmux"

@@ -139,7 +139,7 @@ monitoramento, incluindo reservas interativas, seguem o prazo anterior.
   - `subagentes_erro` (opcional, a partir de 27/09/2026): motivo de o
     resumo não ter sido gravado (código de saída do `jangada-subagentes`, comando opcional fora do Core por ora,
     tempo esgotado ou saída que não é um objeto JSON). O `jangada-validar`
-    também o mostra no stderr.
+    também o mostra no stderr, salvo com o comando ausente do `PATH`.
 - **Desde:** 26/09/2026 21:29 (primeira linha). Em 26/09/2026 havia 11
   linhas, todas do projeto jangada, revisor agy, autor claude, modelo vazio:
   7 aprovado e 4 revisar.
