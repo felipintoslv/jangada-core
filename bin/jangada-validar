@@ -1341,21 +1341,59 @@ fi
 
 echo "jangada-validar: rodada $rodada de $rodadas_max, $nome_revisor${modelo:+ ($modelo)} revisando $(wc -l <<<"$arquivos") arquivo(s)..." >&2
 
+# Uso: conferir_visibilidade CODIGO PASTA COMANDO AMBIENTE..., depois da
+# chamada que falhou, com a pasta e o ambiente dela. Guarda em causa_comando e
+# causa_real o executável que o isolamento não mostra. Só vale a resposta exata
+# da sonda; na dúvida não há causa. Fora da casa mínima, ou em caminho que outra
+# montagem cobre, JANGADA_ISOLAR_CASA_LER não resolveria, e também não há.
+# A sonda sai sempre com 0 para o jangada-isolar não registrar outra falha.
+causa_comando=""; causa_real=""
+conferir_visibilidade() {
+  local codigo="$1" pasta="$2" comando="$3" real oculto resposta_sonda
+  local -a ambiente=("${@:4}") cobertos cobertos_extra
+  causa_comando=""; causa_real=""
+  case "$codigo" in 0 | 124 | 137) return 0 ;; esac
+  real="$(command -v -- "$comando")" && real="$(realpath -e -- "$real" 2>/dev/null)" || return 0
+  [[ "$real" == "$HOME"/?* && "${JANGADA_ISOLAR_CASA:-minima}" == minima ]] || return 0
+  IFS=: read -ra cobertos <<<"${JANGADA_ISOLAR_OCULTAR:-}"
+  IFS=: read -ra cobertos_extra <<<"${JANGADA_ISOLAR_OCULTAR_EXTRA:-}"
+  cobertos+=("${cobertos_extra[@]}" "${CLAUDE_CONFIG_DIR:-.claude}" "${CODEX_HOME:-.codex}" .gemini "$JANGADA_ESTADO")
+  for oculto in "${cobertos[@]}"; do
+    [[ -n "$oculto" ]] || continue
+    [[ "$oculto" == /* ]] || oculto="$HOME/$oculto"
+    oculto="$(realpath -m -- "$oculto")" || return 0
+    [[ "$real" != "$oculto" && "$real" != "${oculto%/}"/* ]] || return 0
+  done
+  # shellcheck disable=SC2016  # avaliado pelo sh de dentro do isolamento
+  resposta_sonda="$(cd "$pasta" && "${ambiente[@]}" timeout --kill-after=5 30 \
+    "$JANGADA_CORE_PATH/bin/jangada-isolar" --provedor "$revisor" -- /bin/sh -c \
+    'if [ ! -x "$2" ] && ! command -v -- "$1" >/dev/null 2>&1; then echo jangada-executavel-oculto; else echo jangada-executavel-visivel; fi; exit 0' \
+    sh "$comando" "$real" </dev/null 2>/dev/null)" || return 0
+  [[ "$resposta_sonda" == jangada-executavel-oculto ]] || return 0
+  causa_comando="$revisor"; causa_real="$real"
+}
+informar_causa() {
+  [[ -n "$causa_real" ]] || return 0
+  printf 'jangada-validar: o isolamento não mostra o executável do %s: %q; acrescente a pasta da instalação que o contém em JANGADA_ISOLAR_CASA_LER no jangada.conf (docs/isolamento.md, "Casa mínima")\n' \
+    "$causa_comando" "$causa_real" >&2
+  causa_comando=""; causa_real=""
+}
+
 # O hook do revisor fica desligado: ele não é o agente da sessão, e o Stop
 # dele marcaria a sessão como concluída.
 revisar_claude() {
   local rc=0 resposta
-  local -a args_esforco=()
+  local -a args_esforco=() ambiente=(env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 JANGADA_ISOLAR_FOTO="$foto")
   [[ -z "$esforco" ]] || args_esforco+=(--effort "$esforco")
   # A saída protegida é escrita pelo controlador, não herdada pelo revisor.
-  resposta="$(cd "$dir" && env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 \
-    JANGADA_ISOLAR_FOTO="$foto" "${com_prazo[@]}" "$JANGADA_CORE_PATH/bin/jangada-isolar" -- claude -p \
+  resposta="$(cd "$dir" && "${ambiente[@]}" "${com_prazo[@]}" "$JANGADA_CORE_PATH/bin/jangada-isolar" -- claude -p \
     --model "$modelo" "${args_esforco[@]}" --setting-sources user \
     --allowedTools "Read,Grep,Glob" \
     --disallowedTools "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch" \
     <<<"$pedido")" || rc=$?
   printf '%s\n' "$resposta" >"$saida.tmp"
   anotar_prazo "$rc"
+  conferir_visibilidade "$rc" "$dir" claude "${ambiente[@]}"
   return "$rc"
 }
 
@@ -1366,13 +1404,15 @@ revisar_codex() {
   codex_cmd="$(command -v codex)" || return 1
   pasta_revisor="$(mktemp -d)" || return 1
   local -a args=(--output-last-message "$pasta_revisor/resposta")
+  local -a ambiente=(env JANGADA_SESSAO="revisao-codex-$rotulo" JANGADA_HOOK_DESLIGADO=1)
   [[ -n "$modelo" ]] && args+=(--model "$modelo")
   [[ -z "$esforco" ]] || args+=(-c "model_reasoning_effort=\"$esforco\"")
-  registro="$(cd "$pasta_revisor" && env JANGADA_SESSAO="revisao-codex-$rotulo" JANGADA_HOOK_DESLIGADO=1 \
+  registro="$(cd "$pasta_revisor" && "${ambiente[@]}" \
     "${com_prazo[@]}" "$JANGADA_CORE_PATH/bin/jangada-isolar" -- "$JANGADA_CORE_PATH/bin/jangada-codex" --revisar -- \
     "$codex_cmd" "${args[@]}" <<<"$pedido" 2>&1)" || rc=$?
   printf '%s\n' "$registro" >"$saida.log"
   anotar_prazo "$rc"
+  conferir_visibilidade "$rc" "$pasta_revisor" "$codex_cmd" "${ambiente[@]}"
   if ((rc == 0)) && [[ -s "$pasta_revisor/resposta" ]]; then
     cat "$pasta_revisor/resposta" >"$saida.tmp" || rc=1
   else
@@ -1387,7 +1427,8 @@ revisar_codex() {
 # 131.072 bytes (MAX_ARG_STRLEN). Acima do teto, o diff sai do pedido e vai
 # para um arquivo que o agy lê.
 revisar_agy() {
-  local LC_ALL=C args saida_agy status_agy tentativa log="$saida.log" log_temporario
+  local LC_ALL=C args saida_agy status_agy tentativa rc log="$saida.log" log_temporario
+  local -a ambiente=(env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 JANGADA_ISOLAR_FOTO="$foto")
   log_temporario="$(mktemp)" || return 1
   if (( ${#pedido} > 126000 )); then
     printf '%s\n' "$diff_conteudo" >"$dir/.jangada-revisao.diff"
@@ -1411,7 +1452,8 @@ revisar_agy() {
   # sem nome. A segunda tentativa cobre as respostas vazias com código 0, não
   # o prazo vencido, que dobraria a espera.
   for tentativa in 1 2; do
-    if saida_agy="$(cd "$dir" && env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 JANGADA_ISOLAR_FOTO="$foto" "${com_prazo[@]}" "$JANGADA_CORE_PATH/bin/jangada-isolar" -- agy "${args[@]}" </dev/null 2>"$log_temporario")"; then
+    if saida_agy="$(cd "$dir" && "${ambiente[@]}" "${com_prazo[@]}" "$JANGADA_CORE_PATH/bin/jangada-isolar" -- agy "${args[@]}" </dev/null 2>"$log_temporario")"; then
+      rc=0
       cp "$log_temporario" "$log"
       saida_revisor="$saida_agy"
       status_agy="$(jq -r '.status // ""' <<<"$saida_agy" 2>/dev/null || true)"
@@ -1421,7 +1463,7 @@ revisar_agy() {
         return 0
       fi
     else
-      local rc=$?
+      rc=$?
       cp "$log_temporario" "$log"
       rm -f "$log_temporario"
       anotar_prazo "$rc"
@@ -1430,6 +1472,7 @@ revisar_agy() {
     ((tentativa < 2)) && { echo "jangada-validar: o agy não respondeu; tentando de novo em 5s" >&2; sleep 5; }
   done
   rm -f "$log_temporario"
+  conferir_visibilidade "$rc" "$dir" agy "${ambiente[@]}"
   echo "jangada-validar: saída do agy: ${saida_agy:0:300}" >&2
   echo "jangada-validar: erro em $log e em ~/.gemini/antigravity-cli/log/" >&2
   return 1
@@ -1463,6 +1506,7 @@ revisar() {
     rm -f "$saida.tmp"
     registrar erro revisor
     echo "jangada-validar: a chamada ao $nome_revisor falhou; passando a revisão ao $reserva" >&2
+    informar_causa
     revisor="$reserva"; modelo=""; auto_revisao=0
     [[ "$revisor" == "$autor" ]] && auto_revisao=1
     nomear_revisor
@@ -1499,6 +1543,7 @@ if ! revisar; then
     echo "jangada-validar: o $nome_revisor não respondeu em ${prazo_revisor}s (JANGADA_VALIDAR_PRAZO) e foi encerrado" >&2
   else
     echo "jangada-validar: a chamada ao $nome_revisor falhou" >&2
+    informar_causa
   fi
   registrar erro revisor
   if [[ -n "$atendido" ]]; then

@@ -417,6 +417,22 @@ pessoal (`/etc`, `/mnt`, outros discos) segue legível. A casa mínima vale
 também nos perfis de verificação; o perfil `implementacao` tem montagem
 própria.
 
+Revisor instalado fora da lista (o `codex` em `~/.local/share/npm`, com um
+link em `~/.local/bin`) é achado fora do isolamento e falha dentro dele em
+poucos segundos, porque o link fica sem destino. Depois da falha, o
+`jangada-validar` confere dentro do isolamento se o executável aparece e, se
+não aparece, acrescenta:
+
+```text
+jangada-validar: o isolamento não mostra o executável do codex: /home/u/.local/share/npm/lib/node_modules/@openai/codex/bin/codex.js; acrescente a pasta da instalação que o contém em JANGADA_ISOLAR_CASA_LER no jangada.conf (docs/isolamento.md, "Casa mínima")
+```
+
+A pasta a acrescentar é a da instalação inteira (no exemplo,
+`~/.local/share/npm`), não só a do executável. O `jangada-validar` não muda
+essa lista. A linha não sai na casa inteira, fora da pasta pessoal, em caminho
+de `JANGADA_ISOLAR_OCULTAR` ou `JANGADA_ISOLAR_OCULTAR_EXTRA`, nas pastas de
+dados dos provedores e quando a conferência não dá resposta certa.
+
 `JANGADA_ISOLAR_CASA=inteira` volta à casa inteira legível, menos os
 ocultos, e avisa a cada abertura. Os logins de provedor não concedido
 continuam ocultos nesse modo.

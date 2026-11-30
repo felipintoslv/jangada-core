@@ -155,7 +155,7 @@ path_limpo() {
   printf '%s' "$out"
 }
 validar() {
-  env -u JANGADA_VALIDAR_REVISOR -u JANGADA_ISOLADO PATH="$tmp/bin:$(path_limpo)" FALSO_DIR="$tmp/falso" JANGADA_ISOLAR_ESCRITA="$tmp/falso" FALSO_RESPOSTA="$1" JANGADA_SESSAO=s \
+  env -u JANGADA_VALIDAR_REVISOR -u JANGADA_ISOLADO PATH="${VALIDAR_BUSCA:-$tmp/bin:$(path_limpo)}" FALSO_DIR="$tmp/falso" JANGADA_ISOLAR_ESCRITA="$tmp/falso" FALSO_RESPOSTA="$1" JANGADA_SESSAO=s \
     XDG_STATE_HOME="$tmp/estado" XDG_CONFIG_HOME="$tmp/config" JANGADA_CORE_PATH="${VALIDAR_PATH:-$repo_jangada}" \
     "$repo_jangada/bin/jangada-validar" "${@:2}" "$tmp/projeto" >"$tmp/saida.log" 2>&1
   local rc=$?
@@ -322,6 +322,125 @@ FALSO_AGENTES=explorador FALSO_CODEX_ERRO=1 validar 'STATUS: APROVADO'; rc=$?
 conferir "caso reserva: sem agy nem Codex, o Claude revisa o próprio trabalho" \
   bash -c '[ "$1" = 3 ] && [ "$(jq -r .validacao "$2")" = "r1: REVISAR (claude)" ] && grep -q "revisão pelo mesmo modelo" "$3"' \
   _ "$rc" "$estado/s.json" "$tmp/falso/claude.pedido"
+
+# Caso 23: revisor instalado numa pasta que o isolamento não mostra. O
+# jangada-isolar falso esconde, com o bwrap real, a pasta de FALSO_OCULTAR.
+if command -v bwrap >/dev/null 2>&1 && bwrap --dev-bind / / --tmpfs "$tmp/falso" true 2>/dev/null; then
+  mkdir -p "$tmp/oculto-jangada/bin" "$tmp/oculto-bin"
+  for f in "$tmp/falso-jangada"/*; do
+    [[ "${f##*/}" == bin ]] || ln -s "$f" "$tmp/oculto-jangada/${f##*/}"
+  done
+  for f in "$repo_jangada"/bin/*; do
+    [[ "${f##*/}" == jangada-isolar ]] || ln -s "$f" "$tmp/oculto-jangada/bin/${f##*/}"
+  done
+  cat >"$tmp/oculto-jangada/bin/jangada-isolar" <<'EOF'
+#!/usr/bin/env bash
+sonda=0
+if [[ "$1" == --provedor ]]; then
+  sonda=1
+  printf '%s|%s|%s\n' "$2" "${JANGADA_ISOLAR_FOTO:-}" "${JANGADA_SESSAO:-}" >>"$FALSO_DIR/sondas"
+  shift 2
+else
+  printf '%s|%s\n' "${JANGADA_ISOLAR_FOTO:-}" "${JANGADA_SESSAO:-}" >>"$FALSO_DIR/chamadas"
+fi
+[[ "$1" == -- ]] && shift
+if ((sonda)); then
+  case "${FALSO_SONDA:-}" in
+    lixo) printf 'jangada-executavel-oculto\nlixo\n'; exit 0 ;;
+    erro) echo jangada-executavel-oculto; exit 1 ;;
+    prazo) echo jangada-executavel-oculto; exec sleep 20 ;;
+  esac
+fi
+extra=()
+[[ -z "${FALSO_OCULTAR:-}" ]] || extra=(--tmpfs "$HOME/npm/$FALSO_OCULTAR")
+exec bwrap --dev-bind / / "${extra[@]}" --setenv JANGADA_ISOLADO 1 --setenv JANGADA_MARCA_ISOLADO / -- "$@"
+EOF
+  chmod +x "$tmp/oculto-jangada/bin/jangada-isolar"
+  # PATH sem outro claude, codex ou agy que atendesse no lugar do falso, e com
+  # o prazo da sonda encurtado.
+  IFS=: read -ra dirs_path <<<"$(path_limpo)"
+  for d in "${dirs_path[@]}"; do
+    [[ -d "$d" ]] && find -L "$d" -maxdepth 1 -type f -executable -exec ln -s -t "$tmp/oculto-bin" {} + 2>/dev/null
+  done
+  for n in claude codex agy timeout; do rm -f "$tmp/oculto-bin/$n"; done
+  printf '#!/usr/bin/env bash\n[[ "$1 $2" == "--kill-after=5 30" ]] && set -- "$1" "${FALSO_PRAZO:-30}" "${@:3}"\nexec %q "$@"\n' \
+    "$(command -v timeout)" >"$tmp/oculto-bin/timeout"
+  chmod +x "$tmp/oculto-bin/timeout"
+  for n in claude codex agy; do
+    mkdir -p "$HOME/npm/$n"
+    cp "$tmp/bin/$n" "$HOME/npm/$n/$n"
+    ln -s "$HOME/npm/$n/$n" "$tmp/oculto-bin/$n"
+  done
+  # Uso: validar_oculto RESPOSTA [OPÇÕES]
+  validar_oculto() {
+    rm -f "$tmp/falso/sondas" "$tmp/falso/chamadas"
+    VALIDAR_PATH="$tmp/oculto-jangada" VALIDAR_BUSCA="$tmp/oculto-bin" validar "$@"
+  }
+  sondas() { grep -c . "$tmp/falso/sondas" 2>/dev/null || true; }
+  sem_causa() {
+    conferir "$1: a mensagem sai como antes, sem a causa" \
+      bash -c 'grep -qxF "jangada-validar: a chamada ao $1 falhou" "$2" && ! grep -q "JANGADA_ISOLAR_CASA_LER" "$2"' \
+      _ "$2" "$tmp/saida.log"
+  }
+  causa_de() {
+    printf 'jangada-validar: o isolamento não mostra o executável do %s: %s; acrescente a pasta da instalação que o contém em JANGADA_ISOLAR_CASA_LER no jangada.conf (docs/isolamento.md, "Casa mínima")' \
+      "$1" "$HOME/npm/$1/$1"
+  }
+  for n in claude codex agy; do
+    nome="$(JANGADA_CORE_PATH="$repo_jangada" bash -c 'source "$1/bin/jangada-config"; jangada_provedor "$2"; echo "$PROVEDOR_NOME"' _ "$repo_jangada" "$n")"
+    sessao_de claude "$n"
+    FALSO_OCULTAR="$n" validar_oculto 'STATUS: APROVADO' --revisor "$n"; rc=$?
+    conferir "caso 23 ($n): revisor fora do isolamento não dá parecer" [ "$rc" = 1 ]
+    conferir "caso 23 ($n): depois da mensagem de antes vem a causa, com o comando e o caminho real" \
+      bash -c 'grep -xF -A1 "jangada-validar: a chamada ao $1 falhou" "$3" | tail -n1 | grep -qxF "$2"' \
+      _ "$nome" "$(causa_de "$n")" "$tmp/saida.log"
+    conferir "caso 23 ($n): uma sonda só, com a foto e a sessão da chamada" \
+      bash -c '[ "$(grep -c . "$1")" = 1 ] && [ "$(tail -n1 "$1")" = "$3|$(tail -n1 "$2")" ]' \
+      _ "$tmp/falso/sondas" "$tmp/falso/chamadas" "$n"
+    sessao_de claude "$n"
+    validar_oculto 'STATUS: APROVADO' --revisor "$n"
+    conferir "caso 23 ($n): rodada que dá certo chama o revisor" test -s "$tmp/falso/$n.pedido"
+    conferir "caso 23 ($n): rodada que dá certo não chama a sonda" [ "$(sondas)" = "" ]
+  done
+  sessao_de claude codex
+  FALSO_CODEX_ERRO=1 validar_oculto 'STATUS: APROVADO' --revisor codex; rc=$?
+  conferir "caso 23b: revisor visível que falha por outro motivo sai com 1, com uma sonda" [ "$rc $(sondas)" = "1 1" ]
+  sem_causa "caso 23b" Codex
+  for modo in lixo erro prazo; do
+    sessao_de claude codex
+    FALSO_SONDA="$modo" FALSO_PRAZO=1 FALSO_OCULTAR=codex validar_oculto 'STATUS: APROVADO' --revisor codex; rc=$?
+    conferir "caso 23c ($modo): a sonda rodou e a rodada sai com 1" [ "$rc $(sondas)" = "1 1" ]
+    sem_causa "caso 23c ($modo)" Codex
+  done
+  # Onde JANGADA_ISOLAR_CASA_LER não resolveria, a sonda nem roda.
+  sessao_de claude codex
+  FALSO_OCULTAR=codex JANGADA_ISOLAR_OCULTAR=npm validar_oculto 'STATUS: APROVADO' --revisor codex
+  sem_causa "caso 23d (JANGADA_ISOLAR_OCULTAR)" Codex
+  conferir "caso 23d (JANGADA_ISOLAR_OCULTAR): nenhuma sonda" [ "$(sondas)" = "" ]
+  sessao_de claude codex
+  FALSO_OCULTAR=codex JANGADA_ISOLAR_OCULTAR_EXTRA="$HOME/npm/codex" validar_oculto 'STATUS: APROVADO' --revisor codex
+  sem_causa "caso 23d (JANGADA_ISOLAR_OCULTAR_EXTRA)" Codex
+  sessao_de claude codex
+  FALSO_OCULTAR=codex JANGADA_ISOLAR_CASA=inteira validar_oculto 'STATUS: APROVADO' --revisor codex
+  sem_causa "caso 23d (casa inteira)" Codex
+  sessao_de claude claude
+  FALSO_DEMORA=20 JANGADA_VALIDAR_PRAZO=1 validar_oculto 'STATUS: APROVADO' --revisor claude; rc=$?
+  conferir "caso 23e: prazo vencido sai com 1, sem sonda" [ "$rc $(sondas)" = "1 " ]
+  # A troca pelo reserva continua, com a causa logo depois do aviso de antes.
+  sessao_de codex codex
+  FALSO_OCULTAR=codex validar_oculto 'STATUS: APROVADO'; rc=$?
+  conferir "caso 23f: a revisão passa ao reserva" \
+    bash -c '[ "$1" = 0 ] && [ "$(jq -r .validacao "$2")" = "r1: APROVADO (claude)" ]' _ "$rc" "$estado/s.json"
+  conferir "caso 23f: a causa vem uma vez, depois do aviso da troca" \
+    bash -c '[ "$(grep -c JANGADA_ISOLAR_CASA_LER "$2")" = 1 ]
+      grep -xF -A1 "jangada-validar: a chamada ao Codex falhou; passando a revisão ao claude" "$2" | tail -n1 | grep -qxF "$1"' \
+    _ "$(causa_de codex)" "$tmp/saida.log"
+  rm -rf "$HOME/npm" "$tmp/oculto-bin" "$tmp/oculto-jangada"
+elif [[ "${JANGADA_TESTES_EXIGIR_ISOLAMENTO:-}" == 1 ]]; then
+  falha "caso 23: bwrap ausente ou sem namespaces e o isolamento real é exigido"
+else
+  echo "pulado caso 23: bwrap ausente ou namespaces indisponíveis"
+fi
 
 # Tokens do revisor: cada provedor informa do seu jeito, e a falta de contagem
 # não muda o parecer.

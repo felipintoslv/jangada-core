@@ -624,6 +624,12 @@ porta de entrada. O que se aprendeu com ele vale para o revisor agy:
   na ordem `claude`, `agy`, `codex`, e por último o do autor. Não passa com
   `--revisor` nem com o prazo vencido. O estado e o `validar.jsonl` dizem
   quem deu o parecer.
+- Revisor que falha em poucos segundos no isolamento e funciona fora dele:
+  confira `realpath "$(command -v REVISOR)"`. A casa mínima mostra o link em
+  `~/.local/bin` sem o destino, e `command -v` de fora não percebe. O ajuste
+  é do usuário, em `JANGADA_ISOLAR_CASA_LER`. Teste de visibilidade com o
+  nome do comando pode achar outro executável do `PATH`; confira o caminho
+  real também.
 - Sem terminal, o agy não tem como pedir permissão: comando ou escrita é
   recusado e ele devolve `status: SUCCESS` com `response` vazio. O pedido
   manda **não executar comandos** e ler com a ferramenta de leitura.
