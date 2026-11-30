@@ -112,8 +112,11 @@ nova_sessao
 validar; rc=$?
 conferir 'validação sem R e sem Monitor chama revisão' test "$rc" = 0
 conferir 'revisão sem diagnóstico foi chamada' test -s "$tmp/falso/pedido"
+conferir 'resumo opcional ausente não gera aviso' \
+  bash -c '! grep -q "resumo de subagentes não gravado" "$1"' _ "$tmp/saida"
 conferir 'resumo opcional ausente registrado explicitamente' \
-  grep -q 'resumo de subagentes não gravado' "$tmp/saida"
+  bash -c 'tail -n1 "$1" | jq -e "(has(\"subagentes\") | not) and .subagentes_erro == \"jangada-subagentes não encontrado no PATH\"" >/dev/null' \
+  _ "$tmp/estado/jangada/revisoes/validar.jsonl"
 printf '#!/bin/bash\nif then\n' >"$tmp/projeto/exemplo.sh"
 git -C "$tmp/projeto" add exemplo.sh
 nova_sessao
