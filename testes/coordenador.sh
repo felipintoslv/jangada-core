@@ -226,6 +226,108 @@ with tempfile.TemporaryDirectory(prefix='jangada-onde-parou-') as tmp:
        list(item)[-2:] == ['onde_parou', 'onde_parou_em'] and item['onde_parou'] == '## O que falta\n- a'
        and item['onde_parou_em'] == '2026-12-01T22:40:00-03:00', item)
 PYTEST
+# --onde-parou: só leitura, com um tmux falso que lista as sessões vivas.
+python3 - "$repo_jangada" <<'PYTEST' || exit 1
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+
+raiz = Path(sys.argv[1])
+
+
+def retrato(pasta):
+    return sorted((str(c.relative_to(pasta)), hashlib.sha256(c.read_bytes()).hexdigest() if c.is_file() else '')
+                  for c in pasta.rglob('*'))
+
+
+with tempfile.TemporaryDirectory(prefix='jangada-onde-parou-') as tmp:
+    tmp = Path(tmp)
+    (tmp / 'bin').mkdir()
+    (tmp / 'bin/tmux').write_text('#!/bin/sh\n[ -f "$FALSO_DIR/vivas" ] || exit 1\ncat "$FALSO_DIR/vivas"\n')
+    (tmp / 'bin/tmux').chmod(0o755)
+    estado = tmp / 'state/jangada'
+    pasta = estado / 'coordenadores'
+    pasta.mkdir(parents=True)
+    ambiente = {k: v for k, v in os.environ.items()
+                if k not in ('JANGADA_ESTADO', 'JANGADA_SESSAO', 'JANGADA_COORDENADOR')}
+    ambiente.update(PATH=str(tmp / 'bin') + ':' + os.environ['PATH'], HOME=str(tmp / 'home'),
+                    XDG_CONFIG_HOME=str(tmp / 'config'), XDG_STATE_HOME=str(tmp / 'state'),
+                    JANGADA_CORE_PATH=str(raiz), FALSO_DIR=str(tmp))
+
+    def onde_parou(*extra):
+        feito = subprocess.run([str(raiz / 'bin/jangada-coordenador'), '--onde-parou', *extra],
+                               env=ambiente, text=True, capture_output=True)
+        assert feito.returncode == 0, (feito.returncode, feito.stderr)
+        return feito.stdout
+
+    def ok(nome, condicao, detalhe=''):
+        if not condicao:
+            raise AssertionError('%s: %r' % (nome, detalhe))
+        print('ok    --onde-parou: ' + nome)
+
+    ok('sem registro, diz que não há atuação aberta',
+       onde_parou() == 'Nenhuma atuação aberta do coordenador.\n')
+    ok('sem registro, o --json devolve lista vazia', json.loads(onde_parou('--json')) == {'versao': 1, 'atuacoes': []})
+    base = dict(modelo='opus', estado='concluido', ultima_linha='', desde='2026-12-01T08:00:00-03:00')
+    registros = {
+        'antigo': dict(base, projeto='/sintetico/antigo', provedor='claude', ciclo='aberta',
+                       atuacao_id='a' * 32, atualizado='2026-12-01T20:00:00-03:00'),
+        # 22h47 em -03:00 é mais recente que 01h30 do dia 2 em +02:00 (20h30 em -03:00).
+        'recente': dict(base, projeto='/sintetico/com espaço; e $x', provedor='codex', modelo='gpt-6-astra',
+                        ciclo='aberta', atuacao_id='b' * 32, atualizado='2026-12-01T22:47:03-03:00',
+                        onde_parou='## O que falta\n- etapa 4\n- validar',
+                        onde_parou_em='2026-12-01T22:40:11-03:00'),
+        'meio': dict(base, projeto='/sintetico/meio', provedor='claude', ciclo='aberta',
+                     atuacao_id='d' * 32, atualizado='2026-12-02T01:30:00+02:00'),
+        'fechado': dict(base, projeto='/sintetico/fechado', provedor='claude', ciclo='encerrada',
+                        estado='encerrado', atuacao_id='c' * 32, atualizado='2026-12-01T23:59:00-03:00',
+                        encerrado='2026-12-01T23:59:00-03:00', onde_parou='## O que falta\n- nada'),
+    }
+    (pasta / 'fechado--coordenador.json').write_text(json.dumps(dict(registros['fechado'], sessao='fechado--coordenador')))
+    ok('só com encerrado, diz que não há atuação aberta',
+       onde_parou() == 'Nenhuma atuação aberta do coordenador.\n'
+       and json.loads(onde_parou('--json'))['atuacoes'] == [])
+    for nome, dados in registros.items():
+        (pasta / (nome + '--coordenador.json')).write_text(json.dumps(dict(dados, sessao=nome + '--coordenador')))
+    (tmp / 'vivas').write_text('meio--coordenador\nfechado--coordenador\n')
+    antes = retrato(tmp / 'state')
+    resposta = json.loads(onde_parou('--json'))
+    ok('o --json lista só as abertas, da mais recente para a mais antiga',
+       [a['sessao'] for a in resposta['atuacoes']] == ['recente--coordenador', 'meio--coordenador', 'antigo--coordenador'],
+       resposta)
+    ok('cada item tem os campos do contrato, com nulos e retomar em lista',
+       resposta['atuacoes'][0] == dict(
+           sessao='recente--coordenador', projeto='/sintetico/com espaço; e $x', provedor='codex', viva=False,
+           atualizado='2026-12-01T22:47:03-03:00', onde_parou='## O que falta\n- etapa 4\n- validar',
+           onde_parou_em='2026-12-01T22:40:11-03:00',
+           retomar=['jangada-coordenador', '--projeto', '/sintetico/com espaço; e $x', '--provedor', 'codex'])
+       and resposta['atuacoes'][1]['viva'] is True
+       and resposta['atuacoes'][2]['onde_parou'] is None and resposta['atuacoes'][2]['onde_parou_em'] is None,
+       resposta)
+    texto = onde_parou()
+    ok('o texto segue a mesma ordem', [l for l in texto.splitlines() if l.endswith('--coordenador')]
+       == ['recente--coordenador', 'meio--coordenador', 'antigo--coordenador'], texto)
+    ok('o texto cita o caminho para o shell no comando de retomada',
+       '  Retomar: jangada-coordenador --projeto %s --provedor codex\n' % shlex.quote('/sintetico/com espaço; e $x')
+       in texto and shlex.split(texto.split('Retomar: ')[1].splitlines()[0])[2] == '/sintetico/com espaço; e $x', texto)
+    ok('o texto mostra o onde parou, a data e "sem registro" quando falta',
+       '  Onde parou (2026-12-01T22:40:11-03:00):\n    ## O que falta\n    - etapa 4\n    - validar\n' in texto
+       and texto.count('  Onde parou: sem registro\n') == 2, texto)
+    ok('o texto diz se a sessão está viva', '  Sessão: viva\n' in texto and texto.count('fechada (retomável)') == 2)
+    ok('o encerrado fica de fora', 'fechado' not in texto)
+    (pasta / 'meio--coordenador.json').write_text(json.dumps(dict(registros['meio'], sessao='meio--coordenador',
+                                                                  provedor='outro')))
+    item = [a for a in json.loads(onde_parou('--json'))['atuacoes'] if a['sessao'] == 'meio--coordenador'][0]
+    ok('provedor desconhecido fica sem retomar', item['retomar'] is None and item['provedor'] is None
+       and 'Retomar: sem comando de retomada' in onde_parou(), item)
+    (pasta / 'meio--coordenador.json').write_text(json.dumps(dict(registros['meio'], sessao='meio--coordenador')))
+    ok('a consulta não muda nenhum registro', retrato(tmp / 'state') == antes)
+PYTEST
 if [[ -n "${JANGADA_ISOLADO:-}" ]]; then
   pulado_no_isolamento "fluxo do coordenador exige abertura fora do isolamento; sinalizadores preservados, pendente na suíte externa"
   exit 0

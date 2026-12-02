@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import stat
 import sys
 
@@ -180,6 +181,52 @@ def coordenadores(estado, vivas):
                 if 'onde_parou_em' in dados:
                     lista[-1]['onde_parou_em'] = data(dados, 'onde_parou_em')
     return {'versao': 1, 'coordenadores': lista}
+
+
+def momento(item):
+    try:
+        return datetime.fromisoformat(item['atualizado']).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def atuacoes_abertas(estado, vivas):
+    """Atuações de ciclo aberto, da mais recente para a mais antiga; só leitura."""
+    abertas = [c for c in coordenadores(estado, vivas)['coordenadores'] if c['ciclo'] == 'aberta']
+    abertas.sort(key=lambda c: c['sessao'])
+    abertas.sort(key=lambda c: (momento(c) is None, -(momento(c) or 0)))
+    lista = []
+    for c in abertas:
+        retomar = None
+        if c['projeto'] and c['provedor']:
+            retomar = ['jangada-coordenador', '--projeto', c['projeto'], '--provedor', c['provedor']]
+        lista.append(dict(sessao=c['sessao'], projeto=c['projeto'], provedor=c['provedor'],
+                          viva=c['viva'], atualizado=c['atualizado'],
+                          onde_parou=c.get('onde_parou'), onde_parou_em=c.get('onde_parou_em'),
+                          retomar=retomar))
+    return {'versao': 1, 'atuacoes': lista}
+
+
+def texto_onde_parou(resposta):
+    if not resposta['atuacoes']:
+        return 'Nenhuma atuação aberta do coordenador.\n'
+    partes = ['Atuações abertas do coordenador, da mais recente para a mais antiga:\n']
+    for a in resposta['atuacoes']:
+        partes.append('\n' + a['sessao'] + '\n')
+        partes.append('  Projeto: %s\n' % (a['projeto'] or 'desconhecido'))
+        partes.append('  Provedor: %s\n' % (a['provedor'] or 'desconhecido'))
+        partes.append('  Sessão: %s\n' % ('viva' if a['viva'] else 'fechada (retomável)'))
+        partes.append('  Atualizado: %s\n' % (a['atualizado'] or 'sem data'))
+        if a['retomar']:
+            partes.append('  Retomar: %s\n' % ' '.join(shlex.quote(p) for p in a['retomar']))
+        else:
+            partes.append('  Retomar: sem comando de retomada\n')
+        if a['onde_parou']:
+            partes.append('  Onde parou (%s):\n' % (a['onde_parou_em'] or 'sem data'))
+            partes.extend('    ' + linha + '\n' for linha in a['onde_parou'].split('\n'))
+        else:
+            partes.append('  Onde parou: sem registro\n')
+    return ''.join(partes)
 
 
 def pares_unicos(pares):
@@ -381,13 +428,23 @@ if __name__ == '__main__':
             if resultado is not None:
                 print(json.dumps(resultado, ensure_ascii=False, allow_nan=False))
             sys.exit(0)
-        if len(sys.argv) != 2:
-            raise ValueError('Uso: coordenadores.py ESTADO')
+        pedido = sys.argv[1:]
+        if pedido[:1] == ['--onde-parou'] and len(pedido) in (2, 3) and pedido[2:] in ([], ['--json']):
+            estado = pedido[1]
+        elif len(pedido) == 1 and pedido[0] != '--onde-parou':
+            estado = pedido[0]
+        else:
+            raise ValueError('Uso: coordenadores.py [--onde-parou] ESTADO [--json]')
         bruto = sys.stdin.buffer.read(LIMITE + 1)
         if len(bruto) > LIMITE:
             raise ValueError('Lista de sessões vivas excedeu 1 MiB.')
         vivas = {s for s in bruto.decode('utf-8').splitlines() if s}
-        resposta = json.dumps(coordenadores(sys.argv[1], vivas), ensure_ascii=False, allow_nan=False) + '\n'
+        if pedido[0] != '--onde-parou':
+            resposta = json.dumps(coordenadores(estado, vivas), ensure_ascii=False, allow_nan=False) + '\n'
+        elif pedido[2:]:
+            resposta = json.dumps(atuacoes_abertas(estado, vivas), ensure_ascii=False, allow_nan=False) + '\n'
+        else:
+            resposta = texto_onde_parou(atuacoes_abertas(estado, vivas))
         if len(resposta.encode('utf-8')) > LIMITE:
             raise ValueError('Resposta excedeu 1 MiB.')
         sys.stdout.write(resposta)

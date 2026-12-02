@@ -169,6 +169,17 @@ conjunto exato de campos precisa aceitar os dois. Vêm só de Claude e Codex;
 o agy não entrega a resposta final. A origem e a regra do recorte estão na
 [seção 7 dos registros](../registros.md).
 
+`jangada-coordenador --onde-parou --json` é o ponto de entrada do terminal
+para a mesma informação, só leitura:
+`{"versao":1,"atuacoes":[...]}` com as atuações de ciclo aberto, da mais
+recente para a mais antiga pelo `atualizado`. Cada item tem `sessao`,
+`projeto`, `provedor`, `viva` (booleano), `atualizado`, `onde_parou` e
+`onde_parou_em` (nulos quando faltam) e `retomar`: lista de argumentos
+`["jangada-coordenador","--projeto",CAMINHO,"--provedor",PROVEDOR]`, nula
+quando projeto ou provedor é desconhecido. Sem atuação aberta, a lista vem
+vazia e a saída é 0. Não abre sessão, não muda registro e não lê o
+`.jangada/` dos projetos.
+
 `ultima_linha` e `onde_parou` são dados para exibição. A primeira é a mesma
 mensagem curta dos avisos; o segundo é trecho da resposta do agente. Nenhum
 dos dois é conteúdo de arquivo, e a Central não os executa nem os repassa

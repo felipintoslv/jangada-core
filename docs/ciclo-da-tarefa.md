@@ -176,6 +176,14 @@ Sem sessão tmux viva, o mesmo comando retoma a atuação aberta, preservando
 de provedor. Registro inválido ou de projeto homônimo é preservado e recusado.
 O `--fim` conserva sua semântica existente e não participa dessa passagem.
 
+Para saber qual atuação ficou aberta e onde parou, `jangada-coordenador
+--onde-parou` lista as atuações de ciclo aberto, da mais recente para a mais
+antiga, com projeto, provedor, sessão viva, data, o comando de retomada e a
+seção "O que falta" da última resposta que a trouxe (`--json` para
+programas). Só lê os registros do Core: não abre sessão nem lê o `.jangada/`
+dos projetos, que continua sendo a fonte da passagem. Com agy o "onde parou"
+fica sem registro, porque o hook não recebe a resposta final.
+
 A atuação tem `ciclo=aberta|encerrada`, independente do estado dos hooks.
 Resposta concluída, Stop, Interrupt, SessionEnd e reinício não encerram o
 ciclo. Retome pelo comando de abertura; o botão Retomar da Central atende Claude e Codex.
