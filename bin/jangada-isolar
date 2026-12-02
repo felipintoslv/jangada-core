@@ -245,8 +245,49 @@ somente_leitura() { [[ -e "$1" ]] && args+=(--ro-bind "$1" "$1"); return 0; }
 # dela. Os arquivos de início do shell ficam de fora: é neles que se exporta
 # token. Do login, só o dos provedores concedidos.
 # JANGADA_ISOLAR_CASA=inteira volta ao modo antigo, com aviso a cada abertura.
+
+# Com o catálogo de contas, a pasta do agy de fora some atrás de um tmpfs
+# (mais abaixo), e o bwrap cria o ponto de montagem. Se ela falta e a casa de
+# fora aparece somente leitura, o bwrap não a cria; e não montar deixaria
+# legível a pasta criada no disco depois da abertura. Então a pasta de cima
+# que existe (.gemini ou a casa) vira memória, e cada item de fora volta
+# somente leitura, menos o caminho da pasta do agy; link volta como link, com
+# o mesmo alvo. No fim a memória fica somente leitura, como a casa de fora.
+# Estas montagens vêm antes das graváveis, dos ocultos e dos extras.
+agy_memoria=""
+pasta_em_memoria() {
+  local pasta="$1" omitir="$2" nome
+  args+=(--tmpfs "$pasta")
+  while IFS= read -r -d '' nome; do
+    [[ "$nome" != "$omitir" ]] || continue
+    if [[ -L "$pasta/$nome" ]]; then
+      args+=(--symlink "$(readlink -- "$pasta/$nome")" "$pasta/$nome")
+    else
+      args+=(--ro-bind "$pasta/$nome" "$pasta/$nome")
+    fi
+  done < <(find "$pasta/" -mindepth 1 -maxdepth 1 -printf '%f\0' 2>/dev/null)
+  agy_memoria="$pasta"
+}
+# Uso: agy_ausente_esconder CASA_APARECE GEMINI_APARECE (1 ou 0).
+agy_ausente_esconder() {
+  local g="$HOME/.gemini"
+  ((conta_configurada)) && [[ ! -d "$cli_agy" ]] || return 0
+  # Sem o agy concedido, o .gemini inteiro vira oculto mais abaixo.
+  ! concedido agy && [[ -d "$g" ]] && return 0
+  (($1 || $2)) || return 0
+  if [[ -e "$cli_agy" || -L "$cli_agy" ]] || { [[ -e "$g" || -L "$g" ]] && [[ ! -d "$g" ]]; }; then
+    echo "jangada-isolar: $cli_agy ou $g existe e não é pasta; com o catálogo de contas do agy o isolamento não abre" >&2
+    exit 1
+  fi
+  if [[ -d "$g" ]]; then
+    pasta_em_memoria "$g" antigravity-cli
+  elif (($1)); then
+    pasta_em_memoria "$HOME" .gemini
+  fi
+}
 if [[ "$perfil" != implementacao && "$casa_modo" == inteira ]]; then
   echo "jangada-isolar: JANGADA_ISOLAR_CASA=inteira: o agente lê toda a pasta pessoal fora da lista de ocultos" >&2
+  agy_ausente_esconder 1 1
 fi
 if [[ "$perfil" != implementacao && "$casa_modo" == minima ]]; then
   args+=(--tmpfs "$HOME")
@@ -266,9 +307,15 @@ if [[ "$perfil" != implementacao && "$casa_modo" == minima ]]; then
   for p in "${extras[@]}"; do
     [[ -n "$p" ]] && visiveis+=("$(realpath -m "${p/#\~/$HOME}")")
   done
+  casa_aparece=0
+  gemini_aparece=0
+  casa_real="$(realpath -m -- "$HOME")"
   for p in "${visiveis[@]}"; do
     somente_leitura "$p"
+    [[ "$p" == "$HOME" || "$p" == "$casa_real" ]] && [[ -e "$p" ]] && casa_aparece=1
+    [[ "$p" == "$HOME/.gemini" || "$p" == "$casa_real/.gemini" ]] && [[ -e "$p" ]] && gemini_aparece=1
   done
+  agy_ausente_esconder "$casa_aparece" "$gemini_aparece"
 fi
 
 # Mostra o conteúdo de fora, e o que o agente grava fica numa camada em
@@ -1377,6 +1424,8 @@ if ((conta_configurada)); then
 elif [[ "$perfil" == agente ]] && concedido agy && [[ -d "$CONTA_AGY_PASTA" ]]; then
   dados_agy "$CONTA_AGY_PASTA" "$CONTA_AGY_PASTA"
 fi
+# Depois de todos os pontos de montagem criados nela.
+[[ -z "$agy_memoria" ]] || args+=(--remount-ro "$agy_memoria")
 args+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv SSH_AUTH_SOCK
        --unsetenv HYPRLAND_INSTANCE_SIGNATURE --unsetenv HYPRLAND_CMD
        --unsetenv WAYLAND_DISPLAY --unsetenv DISPLAY --unsetenv GPG_AGENT_INFO

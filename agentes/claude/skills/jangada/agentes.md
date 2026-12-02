@@ -401,6 +401,14 @@ O agente aberto pelo `jangada-agente` roda no bubblewrap, com
   das opções decide o que fica por cima. Teste de recusa que só confere
   código diferente de 0 passa pelo motivo errado nesse caso
   (`testes/update-codigo.py`).
+- O `bwrap` cria o ponto de montagem que falta, e sob `--ro-bind / /` não
+  consegue: `--tmpfs ~/.gemini/antigravity-cli` numa casa sem a pasta sai
+  com `Can't mkdir parents ...: Read-only file system`. Não montar quando
+  falta deixa legível a pasta criada no disco depois da abertura. O
+  `jangada-isolar` põe em memória a pasta de cima que existe e devolve item
+  a item, menos o que falta; link volta com `--symlink`, porque `--ro-bind`
+  de um link monta o alvo. Teste que troca só `HOME` herda `XDG_STATE_HOME`
+  e lê o catálogo de contas real: fixe também o estado.
 - Se a tarefa precisa gravar fora dessas pastas, pare e peça ao usuário:
   acrescentar a pasta em `JANGADA_ISOLAR_ESCRITA` no `jangada.conf`. Não há
   abertura sem isolamento. Não contorne o isolamento.

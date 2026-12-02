@@ -437,6 +437,19 @@ dados dos provedores e quando a conferência não dá resposta certa.
 ocultos, e avisa a cada abertura. Os logins de provedor não concedido
 continuam ocultos nesse modo.
 
+**Pasta do agy ausente, com catálogo de contas.** Com o catálogo, a pasta
+`~/.gemini/antigravity-cli` de fora fica sempre oculta. Se ela não existe e
+a parte da casa onde estaria aparece (casa inteira, ou `.gemini` visível na
+casa mínima), a pasta de cima que existe (`.gemini` ou a casa) vira memória,
+e cada item dela volta somente leitura, menos o caminho da pasta do agy; um
+link volta como link, com o mesmo alvo. No fim essa memória fica somente
+leitura, como a casa de fora. Assim a pasta (ou o `.gemini`) criada no disco
+depois da abertura não aparece dentro, e nada é criado na casa de fora. Na
+casa inteira sem `.gemini`, item novo criado no nível de cima da casa depois
+da abertura também não aparece; as subpastas seguem como fora. Se a pasta do
+agy ou o `.gemini` existe e não é pasta (arquivo, link quebrado ou link para
+arquivo), o isolamento recusa abrir.
+
 ## Keyring por item
 
 Com catálogo de contas do agy, o keyring fica fechado em todos os perfis,
