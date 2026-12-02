@@ -16,7 +16,18 @@
   # shellcheck source=bin/jangada-config
   source "$dir_bin/jangada-config"
 
-  entrada="$(cat 2>/dev/null || true)"
+  if [[ -z "${JANGADA_SESSAO:-}" && -n "${JANGADA_COORDENADOR:-}" ]]; then
+    # No coordenador, teto de 1 MiB antes de interpretar (o LIMITE de
+    # nucleo/sessoes.py): evento maior é descartado, e o resto é drenado sem
+    # leitura para quem escreve não receber erro.
+    entrada="$(head -c 1048576 2>/dev/null || true)"
+    if [[ "$(head -c 1 2>/dev/null | wc -c)" != 0 ]]; then
+      entrada=""
+      cat >/dev/null 2>&1 || true
+    fi
+  else
+    entrada="$(cat 2>/dev/null || true)"
+  fi
   campo() { jq -r "$1 // \"\"" <<<"$entrada" 2>/dev/null || true; }
   # Só o Notification traz .message. No Stop vale o fim da última resposta
   # (last_assistant_message, nas versões que o enviam) e no UserPromptSubmit o
@@ -127,9 +138,18 @@
       inicio) [[ "$(campo .source)" == startup || "$(campo .source)" == resume ]] || estado_coord="" ;;
     esac
     [[ "$tipo" != idle_prompt ]] || linha=""
+    # Só o Stop leva a resposta inteira, de onde o Core tira o "onde parou";
+    # ela vai como dado pela entrada, dentro do objeto, nunca como argumento.
+    if [[ "$evento" == concluido ]]; then
+      filtro='[try input catch null | objects | .last_assistant_message | strings] as $r
+        | {linha: $l} + (if $r == [] then {} else {resposta: $r[0]} end)'
+    else
+      filtro='{linha: $l}'
+    fi
     # O provedor é este hook, não o herdado da sessão: um Claude aberto dentro
     # da atuação de outro provedor não altera o registro dela.
-    JANGADA_COORDENADOR_PROVEDOR=claude "$dir_bin/jangada-coordenador" --registrar "$estado_coord" <<<"$linha"
+    jq -cn --arg l "$linha" "$filtro" <<<"$entrada" 2>/dev/null \
+      | JANGADA_COORDENADOR_PROVEDOR=claude "$dir_bin/jangada-coordenador" --com-resposta --registrar "$estado_coord"
   fi
   nome="${sessao:-${JANGADA_COORDENADOR:-$(basename "${cwd:-$PWD}")}}"
 

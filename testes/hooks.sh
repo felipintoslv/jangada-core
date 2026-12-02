@@ -472,6 +472,85 @@ conferir "hooks.json: lembrete no início, na retomada e depois do resumo" \
   json_ok '.hooks.SessionStart | any(.matcher == "startup|resume|compact"
     and (.hooks[0].command | endswith("jangada-hook-regras coordenacao")))' agentes/claude/hooks.json
 
+echo "== onde parou do coordenador (jangada-hook-claude e jangada-hook-codex até o registro)"
+# O persistidor recusa gravar dentro do isolamento; ali o caso fica para a
+# suíte externa, como no testes/coordenador.sh.
+if [[ -n "${JANGADA_ISOLADO:-}" ]]; then
+  # shellcheck source=testes/isolamento.sh
+  source testes/isolamento.sh
+  pulado_no_isolamento "onde parou pelos hooks exige gravar o registro fora do isolamento"
+else
+  reg_coord="$XDG_STATE_HOME/jangada/coordenadores"
+  mkdir -p "$reg_coord" "$tmp/bin-coord"
+  chmod 700 "$XDG_STATE_HOME/jangada" "$reg_coord"
+  # Sem aviso real na área de trabalho durante o teste.
+  printf '#!/bin/sh\nexit 0\n' >"$tmp/bin-coord/notify-send"
+  chmod +x "$tmp/bin-coord/notify-send"
+  id_coord="$(printf 'e%.0s' {1..32})"
+  registro_coord() { # sessão, provedor, modelo
+    jq -cn --arg s "$1" --arg p "$2" --arg m "$3" --arg i "$id_coord" '{sessao: $s, projeto: "/sintetico/proj",
+      provedor: $p, modelo: $m, estado: "iniciado", ultima_linha: "", desde: "2026-12-01T20:00:00-03:00",
+      atualizado: "2026-12-01T20:00:00-03:00", atuacao_id: $i, ciclo: "aberta"}' >"$reg_coord/$1.json"
+  }
+  hook_coord() { # provedor, sessão, evento; o evento JSON vem pela entrada; demais argumentos vão para o env
+    local provedor="$1" sessao="$2" evento="$3"
+    shift 3
+    env -u JANGADA_SESSAO -u JANGADA_ISOLADO -u JANGADA_HOOK_DESLIGADO -u JANGADA_COORDENADOR_PROVEDOR \
+      PATH="$tmp/bin-coord:$PATH" JANGADA_COORDENADOR="$sessao" JANGADA_ATUACAO_ID="$id_coord" "$@" \
+      "bin/jangada-hook-$provedor" "$evento"
+  }
+  campo_coord() { jq -r "$2 | tostring" "$reg_coord/$1.json"; }
+  secao=$'Etapa 3 feita.\n\n## O que falta\n- etapa 4\n- validar'
+  for provedor in claude codex; do
+    sessao="$provedor--coordenador"
+    if [[ "$provedor" == claude ]]; then registro_coord "$sessao" claude opus; else registro_coord "$sessao" codex gpt-6-astra; fi
+    jq -cn --arg m "$secao" '{last_assistant_message: $m}' | hook_coord "$provedor" "$sessao" concluido
+    conferir "$provedor: Stop com a seção grava o onde parou no registro" \
+      [ "$(campo_coord "$sessao" .onde_parou)" = $'## O que falta\n- etapa 4\n- validar' ]
+    conferir "$provedor: o Stop grava estado, linha e data do onde parou" \
+      [ "$(campo_coord "$sessao" '[.estado, .ultima_linha, (.onde_parou_em | type)] | join(" ")')" = "concluido Etapa 3 feita. string" ]
+    onde_antes="$(campo_coord "$sessao" '[.onde_parou, .onde_parou_em]')"
+    jq -cn '{last_assistant_message: "Sem pendências."}' | hook_coord "$provedor" "$sessao" concluido
+    conferir "$provedor: Stop sem a seção mantém o onde parou" [ "$(campo_coord "$sessao" '[.onde_parou, .onde_parou_em]')" = "$onde_antes" ]
+    jq -cn --arg m "$secao" '{last_assistant_message: $m, prompt: $m, reason: "prompt_input_exit"}' \
+      | hook_coord "$provedor" "$sessao" fim
+    conferir "$provedor: fim de sessão não mexe no onde parou" [ "$(campo_coord "$sessao" '[.onde_parou, .onde_parou_em]')" = "$onde_antes" ]
+    # Evento acima de 1 MiB: o estado entra, o onde parou fica, o hook não fala.
+    jq -cn '{prompt: "p"}' | hook_coord "$provedor" "$sessao" trabalhando
+    saida_hook="$( { jq -cn --arg m "$secao" '{last_assistant_message: ($m + "\n- novo"), cwd: "/x"}' | tr -d '}'
+      printf ', "enchimento": "'; head -c 1100000 /dev/zero | tr '\0' 'x'; printf '"}'; } \
+      | hook_coord "$provedor" "$sessao" concluido 2>&1)"; rc=$?
+    conferir "$provedor: evento acima de 1 MiB registra o estado" [ "$(campo_coord "$sessao" .estado)" = concluido ]
+    conferir "$provedor: evento acima de 1 MiB não mexe no onde parou" \
+      [ "$(campo_coord "$sessao" '[.onde_parou, .onde_parou_em]')" = "$onde_antes" ]
+    conferir "$provedor: evento acima de 1 MiB sai com 0 e sem saída" [ "$rc:$saida_hook" = "0:" ]
+  done
+  antes_isolado="$(cat "$reg_coord/codex--coordenador.json")"
+  for evento in concluido trabalhando fim; do
+    jq -cn --arg m "## O que falta\n- isolado" '{last_assistant_message: $m}' \
+      | hook_coord codex codex--coordenador "$evento" JANGADA_ISOLADO=1
+  done
+  conferir "codex: com JANGADA_ISOLADO o hook não toca o registro do coordenador" \
+    [ "$(cat "$reg_coord/codex--coordenador.json")" = "$antes_isolado" ]
+  # A chamada antiga, sem --com-resposta (agy e hooks antigos), grava igual à
+  # de antes: só estado, linha limpa até 200 caracteres e data.
+  registro_coord linha--coordenador agy gemini-4-argon-high
+  antes_linha="$(cat "$reg_coord/linha--coordenador.json")"
+  printf 'turno \033[31mconcluído\a com \342\200\256 dado %0300d' 0 \
+    | env -u JANGADA_SESSAO -u JANGADA_ISOLADO JANGADA_COORDENADOR=linha--coordenador JANGADA_ATUACAO_ID="$id_coord" \
+      JANGADA_COORDENADOR_PROVEDOR=agy bin/jangada-coordenador --registrar concluido
+  linha_esperada="turno concluído  com   dado $(printf '%0300d' 0)"
+  conferir "sem --com-resposta o registro sai igual ao de antes" python3 - "$antes_linha" \
+    "$reg_coord/linha--coordenador.json" "${linha_esperada:0:200}" <<'PYTEST'
+import json, sys
+from datetime import datetime
+antes, depois = json.loads(sys.argv[1]), json.load(open(sys.argv[2]))
+esperado = dict(antes, estado='concluido', ultima_linha=sys.argv[3], atualizado=depois['atualizado'])
+assert list(depois) == list(esperado) and depois == esperado, (depois, esperado)
+datetime.fromisoformat(depois['atualizado'])
+PYTEST
+fi
+
 if ((falhas)); then
   echo "$falhas teste(s) dos hooks falharam"
   exit 1

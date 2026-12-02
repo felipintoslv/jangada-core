@@ -8,10 +8,19 @@ exec 3>&1
   # Coordenador aberto pelo jangada-coordenador: só estado e última linha no
   # registro dele, sem as regras de gravação das tarefas.
   if [[ -z "${JANGADA_SESSAO:-}" && -n "${JANGADA_COORDENADOR:-}" && -z "${JANGADA_HOOK_DESLIGADO:-}" ]]; then
+    [[ -z "${JANGADA_ISOLADO:-}" ]] || exit 0
     evento="${1:-}"
     case "$evento" in inicio|trabalhando|aguardando|concluido|fim) ;; *) exit 0 ;; esac
-    entrada="$(cat)"
-    jq -e 'type == "object" and ((.agent_id // "") == "")' <<<"$entrada" >/dev/null 2>&1 || exit 0
+    # Teto de 1 MiB antes de interpretar (o LIMITE de nucleo/sessoes.py):
+    # evento maior é descartado, e o resto é drenado sem leitura.
+    entrada="$(head -c 1048576)"; excedeu=0
+    if [[ "$(head -c 1 | wc -c)" != 0 ]]; then
+      entrada=""; excedeu=1
+      cat >/dev/null
+    fi
+    if ((!excedeu)); then
+      jq -e 'type == "object" and ((.agent_id // "") == "")' <<<"$entrada" >/dev/null 2>&1 || exit 0
+    fi
     linha="$(jq -r '(.last_assistant_message // .tool_input.description // .prompt // "")
       | strings | split("\n") | map(select(test("\\S"))) | (.[0] // "") | .[0:120]' <<<"$entrada")"
     case "$evento" in
@@ -20,8 +29,16 @@ exec 3>&1
       fim) estado=concluido; linha="Codex encerrado" ;;
       *) estado="$evento" ;;
     esac
+    # Só o fim de turno leva a resposta inteira, como dado dentro do objeto.
+    if [[ "$evento" == concluido ]]; then
+      filtro='[try input catch null | objects | .last_assistant_message | strings] as $r
+        | {linha: $l} + (if $r == [] then {} else {resposta: $r[0]} end)'
+    else
+      filtro='{linha: $l}'
+    fi
     # O provedor é este hook, não o herdado da sessão.
-    JANGADA_COORDENADOR_PROVEDOR=codex "$(dirname "${BASH_SOURCE[0]}")/jangada-coordenador" --registrar "$estado" <<<"$linha"
+    jq -cn --arg l "$linha" "$filtro" <<<"$entrada" 2>/dev/null \
+      | JANGADA_COORDENADOR_PROVEDOR=codex "$(dirname "${BASH_SOURCE[0]}")/jangada-coordenador" --com-resposta --registrar "$estado"
     exit 0
   fi
   [[ -n "${JANGADA_SESSAO:-}" && -z "${JANGADA_HOOK_DESLIGADO:-}" ]] || exit 0

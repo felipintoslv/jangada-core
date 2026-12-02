@@ -598,6 +598,22 @@ subagente tem `.db` próprio.
   identidade e ignora chamadas auxiliares ou com papel de apoio. Até
   `c874caa` os hooks Claude e Codex herdavam a origem; a regressão está em
   `testes/coordenador.sh`.
+  A partir de 01/12/2026, dois campos opcionais guardam onde a atuação parou:
+  `onde_parou` (texto com quebras de linha, até 2000 caracteres) e
+  `onde_parou_em` (data). Saem da resposta final do coordenador no fim de
+  turno (Stop do Claude, Stop e Interrupt do Codex), pelo
+  `last_assistant_message` do hook: a última seção cujo título Markdown
+  começa por "O que falta", sem diferenciar maiúsculas, até o próximo título
+  de nível igual ou acima, fora de blocos cercados. O texto é limpo (sem ANSI
+  nem caracteres de controle, exceto a quebra de linha), recortado e cortado
+  em 1997 caracteres mais "...". Resposta sem a seção, ou com a seção só com o
+  título, mantém o valor e a data anteriores. SessionEnd, notificação, pedido
+  do dono e eventos de ferramenta não mexem nos dois campos. O texto vai do
+  hook ao `jangada-coordenador --com-resposta` só pela entrada padrão, com
+  teto de 1 MiB em cada ponta; evento maior registra só o estado. É dado: o
+  Core grava e devolve, não executa. O agy não entrega a resposta final ao
+  hook, e para ele os campos ficam ausentes. Registro sem eles continua
+  válido; com eles, `onde_parou` precisa ser texto e `onde_parou_em` data.
   SessionStart indica início; PreInvocation indica trabalho; Stop só muda o registro
   com `fullyIdle=true` booleano. Campo ausente, inválido ou falso não comprova
   ociosidade. `terminationReason=USER_CANCELED` informa turno interrompido

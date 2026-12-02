@@ -126,6 +126,106 @@ with tempfile.TemporaryDirectory(prefix='jangada-registros-') as tmp:
         os.close(fd)
 print('ok    gravação, substituição, exclusividade e histórico em estado sintético')
 PYTEST
+# "Onde parou": recorte da seção, leitura sem os campos novos e consulta
+# igual à de antes para registros sem eles. Só funções puras e leitura.
+python3 - "$repo_jangada" <<'PYTEST' || exit 1
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+raiz = Path(sys.argv[1])
+sys.path.insert(0, str(raiz / 'nucleo'))
+from coordenadores import LIMITE, ler_registro, ler_resposta, recortar_onde_parou as recortar
+
+
+def ok(nome, condicao, detalhe=''):
+    if not condicao:
+        raise AssertionError('%s: %r' % (nome, detalhe))
+    print('ok    onde parou: ' + nome)
+
+
+ok('a seção sai com o título e o corpo',
+   recortar('Fiz X.\n\n## O que falta\n- teste\n- doc\n') == '## O que falta\n- teste\n- doc')
+ok('título de nível 2 corta no próximo de nível 2',
+   recortar('## O que falta\n- a\n### detalhe\n- b\n## Próximos passos\n- c') == '## O que falta\n- a\n### detalhe\n- b')
+ok('título de nível acima também corta',
+   recortar('### O que falta\n- a\n# Fim\n- c') == '### O que falta\n- a')
+ok('maiúsculas não importam', recortar('# O QUE FALTA hoje\n- a') == '# O QUE FALTA hoje\n- a')
+ok('sem a seção não há valor', recortar('## Feito\n- tudo\n') is None)
+ok('seção só com o título conta como ausente', recortar('texto\n## O que falta\n\n  \n') is None)
+ok('título dentro de bloco cercado não conta', recortar('```\n## O que falta\n- x\n```\nfim') is None)
+cercado = recortar('## O que falta\n```\n## Exemplo\n```\n- a\n## Outro\n- b')
+ok('bloco cercado dentro da seção não corta', cercado == '## O que falta\n```\n## Exemplo\n```\n- a', cercado)
+ok('vale a última seção', recortar('## O que falta\n- velho\n## O que falta\n- novo') == '## O que falta\n- novo')
+sujo = recortar('\x1b[1;31m## O que falta\x1b[0m\r\n- a\x07b‮\x00c\r\n- d\x1b]x')
+ok('ANSI e controles saem, a quebra de linha fica', sujo == '## O que falta\n- abc\n- d]x', sujo)
+longo = recortar('## O que falta\n' + 'x' * 5000)
+ok('acima de 2000 caracteres, 1997 e reticências', len(longo) == 2000 and longo.endswith('x...'), len(longo))
+limpo = recortar('## O que falta\n' + '\x1b[0m' * 500 + 'y' * 1985)
+ok('o corte vem depois da limpeza', len(limpo) == 2000 and limpo.endswith('y'), limpo[-5:])
+
+ok('objeto acima de 1 MiB é recusado inteiro',
+   ler_resposta(io.BytesIO(b'{"linha":"x","resposta":"## O que falta\\n- a"}' + b' ' * LIMITE)) == ('', None))
+ok('objeto inválido não grava nada', ler_resposta(io.BytesIO(b'[1]')) == ('', None))
+ok('objeto do hook dá linha e trecho',
+   ler_resposta(io.BytesIO(json.dumps(dict(linha='l', resposta='## O que falta\n- a')).encode()))
+   == ('l', '## O que falta\n- a'))
+
+with tempfile.TemporaryDirectory(prefix='jangada-onde-parou-') as tmp:
+    estado = Path(tmp)
+    pasta = estado / 'coordenadores'
+    pasta.mkdir()
+    antigo = dict(sessao='antigo--coordenador', projeto='/sintetico/antigo', provedor='claude',
+                  modelo='opus', estado='concluido', ultima_linha='Claude encerrado (prompt_input_exit)',
+                  desde='2026-12-01T20:00:00-03:00', atualizado='2026-12-01T22:47:03-03:00',
+                  atuacao_id='a' * 32, ciclo='aberta')
+    (pasta / 'antigo--coordenador.json').write_text(json.dumps(antigo))
+    fd = os.open(pasta, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        ok('registro antigo sem os campos é lido sem erro', ler_registro(fd, 'antigo--coordenador') == antigo)
+        for nome, valor in (('onde_parou', 12), ('onde_parou_em', 'ontem')):
+            (pasta / 'tipo--coordenador.json').write_text(json.dumps(dict(antigo, sessao='tipo--coordenador', **{nome: valor})))
+            try:
+                ler_registro(fd, 'tipo--coordenador')
+            except ValueError:
+                print('ok    onde parou: %s inválido é registro inconsistente' % nome)
+            else:
+                raise AssertionError(nome + ' inválido aceito')
+        (pasta / 'tipo--coordenador.json').unlink()
+    finally:
+        os.close(fd)
+    encerrado = dict(sessao='velho--coordenador', projeto='/sintetico/velho', provedor='codex',
+                     estado='encerrado', ultima_linha='', desde='2026-11-01T10:00:00+00:00',
+                     atualizado='2026-11-02T10:00:00+00:00', encerrado='2026-11-02T10:00:00+00:00',
+                     atuacao_id='b' * 32, ciclo='encerrada')
+    (pasta / 'velho--coordenador.json').write_text(json.dumps(encerrado))
+    consulta = subprocess.run([sys.executable, str(raiz / 'nucleo/coordenadores.py'), str(estado)],
+                              input='antigo--coordenador\n', text=True, capture_output=True, check=True)
+    # Saída esperada de antes do campo novo, campo a campo e na mesma ordem.
+    esperado = {'versao': 1, 'coordenadores': [
+        {'sessao': 'antigo--coordenador', 'projeto': '/sintetico/antigo', 'provedor': 'claude',
+         'estado': 'concluido', 'ultima_linha': 'Claude encerrado (prompt_input_exit)',
+         'atualizado': '2026-12-01T22:47:03-03:00', 'viva': True, 'ciclo': 'aberta',
+         'atuacao_id': 'a' * 32, 'retomavel': False, 'tarefas': []},
+        {'sessao': 'velho--coordenador', 'projeto': '/sintetico/velho', 'provedor': 'codex',
+         'estado': 'encerrado', 'ultima_linha': '', 'atualizado': '2026-11-02T10:00:00+00:00',
+         'viva': False, 'ciclo': 'encerrada', 'atuacao_id': 'b' * 32, 'retomavel': False,
+         'tarefas': []}]}
+    ok('consulta de registros sem o campo novo sai igual à de antes',
+       consulta.stdout == json.dumps(esperado, ensure_ascii=False) + '\n', consulta.stdout)
+    (pasta / 'antigo--coordenador.json').write_text(json.dumps(dict(
+        antigo, onde_parou='## O que falta\n- a\x1b[31m', onde_parou_em='2026-12-01T22:40:00-03:00')))
+    item = json.loads(subprocess.run([sys.executable, str(raiz / 'nucleo/coordenadores.py'), str(estado)],
+                                     input='', text=True, capture_output=True, check=True).stdout)['coordenadores'][0]
+    ok('com o campo, a consulta acrescenta os dois ao fim, limpos',
+       list(item)[-2:] == ['onde_parou', 'onde_parou_em'] and item['onde_parou'] == '## O que falta\n- a'
+       and item['onde_parou_em'] == '2026-12-01T22:40:00-03:00', item)
+PYTEST
 if [[ -n "${JANGADA_ISOLADO:-}" ]]; then
   pulado_no_isolamento "fluxo do coordenador exige abertura fora do isolamento; sinalizadores preservados, pendente na suíte externa"
   exit 0
@@ -622,6 +722,33 @@ rodar "$repo_jangada/bin/jangada-agentes" --coordenadores-json >"$tmp/saida" 2>/
 conferir "registro de coordenador com link faz a consulta sair com 1" [ "$?" = 1 ]
 conferir "a consulta recusada não escreve nada no stdout" [ ! -s "$tmp/saida" ]
 rm -f "$reg/link--coordenador.json"
+
+# "Onde parou": só o Stop com a seção "O que falta" muda o campo.
+resposta_stop() { jq -cn --arg m "$1" '{last_assistant_message: $m}'; }
+hook concluido "$(resposta_stop $'Fiz a etapa 3.\n\n## O que falta\n- etapa 4\n- validar\n\n## Notas\nx')" \
+  JANGADA_COORDENADOR=projeto--coordenador
+conferir "resposta com a seção grava o onde parou" \
+  test "$(campo .onde_parou)" = $'## O que falta\n- etapa 4\n- validar'
+conferir "o onde parou ganha data e a última linha segue como antes" \
+  test -n "$(campo .onde_parou_em)" -a "$(campo .ultima_linha)" = "Fiz a etapa 3."
+onde_antes="$(campo '[.onde_parou, .onde_parou_em] | tostring')"
+hook concluido "$(resposta_stop 'Tudo certo, sem pendência.')" JANGADA_COORDENADOR=projeto--coordenador
+conferir "resposta sem a seção mantém o valor e a data anteriores" \
+  test "$(campo '[.onde_parou, .onde_parou_em] | tostring')" = "$onde_antes"
+conferir "resposta sem a seção atualiza a última linha" test "$(campo .ultima_linha)" = "Tudo certo, sem pendência."
+hook fim "$(jq -cn '{reason: "prompt_input_exit", last_assistant_message: "## O que falta\n- falso"}')" \
+  JANGADA_COORDENADOR=projeto--coordenador
+conferir "SessionEnd depois disso não apaga o onde parou" \
+  test "$(campo '[.onde_parou, .onde_parou_em] | tostring')" = "$onde_antes"
+conferir "SessionEnd continua trocando a última linha" test "$(campo .ultima_linha)" = "Claude encerrado (prompt_input_exit)"
+for evento_alheio in aguardando trabalhando; do
+  hook "$evento_alheio" '{"message":"## O que falta\n- falso","prompt":"## O que falta\n- falso","last_assistant_message":"## O que falta\n- falso"}' \
+    JANGADA_COORDENADOR=projeto--coordenador
+  conferir "$evento_alheio não mexe no onde parou" test "$(campo '[.onde_parou, .onde_parou_em] | tostring')" = "$onde_antes"
+done
+consulta="$(rodar "$repo_jangada/bin/jangada-agentes" --coordenadores-json)"
+conferir "a consulta devolve o onde parou e a data" \
+  test "$(jq -c '.coordenadores[0] | [.onde_parou, .onde_parou_em] | tostring' <<<"$consulta")" = "$(jq -c 'tostring' <<<"$onde_antes")"
 
 # O envio de mensagem saiu: --mensagem é opção desconhecida e nada chega à
 # sessão.

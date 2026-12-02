@@ -139,6 +139,8 @@ coordenador tem:
 | `atuacao_id` | Texto opaco seguro da atuação; nulo para legado ainda não migrado |
 | `retomavel` | Booleano: ciclo aberto sem sessão tmux viva |
 | `tarefas` | Lista de `{"sessao":"...","viva":bool}` em ordem de nome |
+| `onde_parou` | Só quando o registro tem o campo: seção "O que falta" da última resposta que a trouxe, texto com quebras de linha, até 2000 caracteres, sem controles; nulo se não for texto |
+| `onde_parou_em` | Só quando o registro tem o campo: data ISO da gravação do `onde_parou`; nula se ilegível |
 
 A fonte é `$JANGADA_ESTADO/coordenadores/*--coordenador.json`, da
 [seção 7 dos registros](../registros.md). As tarefas vêm das cópias
@@ -161,8 +163,15 @@ as pendências protegidas continuam associadas ao coordenador após retomada
 ou nova atuação no projeto. Uma resposta concluída não comprova integração
 nem permite limpar tarefas.
 
-`ultima_linha` é dado para exibição: é a mesma mensagem curta dos
-avisos, nunca conteúdo de arquivo, e a Central não a executa nem a repassa
+`onde_parou` e `onde_parou_em` são acréscimos opcionais à versão 1, sempre
+depois de `tarefas`: registro sem eles sai igual ao de antes, e quem confere o
+conjunto exato de campos precisa aceitar os dois. Vêm só de Claude e Codex;
+o agy não entrega a resposta final. A origem e a regra do recorte estão na
+[seção 7 dos registros](../registros.md).
+
+`ultima_linha` e `onde_parou` são dados para exibição. A primeira é a mesma
+mensagem curta dos avisos; o segundo é trecho da resposta do agente. Nenhum
+dos dois é conteúdo de arquivo, e a Central não os executa nem os repassa
 como pedido. A consulta não lê a tela do tmux.
 
 A Central não manda texto ao coordenador: mostra a última linha e leva à

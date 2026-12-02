@@ -274,6 +274,7 @@
   },
   "coordenadores/SESSAO.json": {
     "secao": "7",
+    "sem_exemplo": ["onde_parou", "onde_parou_em"],
     "campos": {
       "sessao": {"tipo": ["texto"], "obrigatorio": true},
       "projeto": {"tipo": ["texto"], "obrigatorio": true},
@@ -281,6 +282,8 @@
       "modelo": {"tipo": ["texto"], "obrigatorio": false},
       "estado": {"tipo": ["texto"], "obrigatorio": true},
       "ultima_linha": {"tipo": ["texto"], "obrigatorio": true},
+      "onde_parou": {"tipo": ["texto"], "obrigatorio": false},
+      "onde_parou_em": {"tipo": ["data"], "obrigatorio": false},
       "desde": {"tipo": ["data"], "obrigatorio": true},
       "atualizado": {"tipo": ["data"], "obrigatorio": true},
       "encerrado": {"tipo": ["data"], "obrigatorio": false},

@@ -16,11 +16,16 @@ from sessoes import LIMITE, eh_sessao, nome_valido  # noqa: E402
 
 REGISTROS_MAX = 4096
 LINHA_MAX = 200
+ONDE_PAROU_MAX = 2000
 ESTADOS = ('iniciado', 'trabalhando', 'aguardando', 'concluido', 'encerrado')
 MODELOS = {'claude': 'opus', 'codex': 'gpt-6-astra', 'agy': 'gemini-4-argon-high'}
 PROVEDORES = tuple(MODELOS)
 ANSI = re.compile('\x1b\\[[0-?]*[ -/]*[@-~]')
 CONTROLE = re.compile('[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]')
+# Como CONTROLE, mas preserva a quebra de linha do texto de várias linhas.
+CONTROLE_TEXTO = re.compile('[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]')
+TITULO = re.compile(r' {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*')
+CERCA = re.compile(r' {0,3}```')
 IDENTIDADE = re.compile(r'[A-Za-z0-9_-]{16,128}')
 
 
@@ -55,6 +60,44 @@ def ultima_linha(dados):
     if not isinstance(valor, str):
         return None
     return CONTROLE.sub(' ', ANSI.sub('', valor)).strip()[:LINHA_MAX]
+
+
+def limpar_texto(valor):
+    return CONTROLE_TEXTO.sub('', ANSI.sub('', valor.replace('\r\n', '\n')))
+
+
+def cortar(valor):
+    return valor if len(valor) <= ONDE_PAROU_MAX else valor[:ONDE_PAROU_MAX - 3] + '...'
+
+
+def recortar_onde_parou(resposta):
+    """Última seção "O que falta" da resposta, limpa e cortada; None sem ela."""
+    linhas = limpar_texto(resposta).split('\n')
+    titulos = []
+    cercado = False
+    for numero, linha in enumerate(linhas):
+        if CERCA.match(linha):
+            cercado = not cercado
+            continue
+        achado = None if cercado else TITULO.fullmatch(linha)
+        if achado:
+            titulos.append((numero, len(achado.group(1)), achado.group(2) or ''))
+    escolhidos = [t for t in titulos if t[2].casefold().startswith('o que falta')]
+    if not escolhidos:
+        return None
+    inicio, nivel, _ = escolhidos[-1]
+    fim = next((n for n, outro, _ in titulos if n > inicio and outro <= nivel), len(linhas))
+    secao = linhas[inicio:fim]
+    while secao and not secao[-1].strip():
+        secao.pop()
+    if len(secao) < 2:
+        return None
+    return cortar('\n'.join(secao))
+
+
+def onde_parou(dados):
+    valor = dados.get('onde_parou')
+    return cortar(limpar_texto(valor)) if isinstance(valor, str) else None
 
 
 def arquivos(fd, sufixo='.json', recusar_link=False, estrito=False):
@@ -131,6 +174,11 @@ def coordenadores(estado, vivas):
                     'retomavel': not encerrado and sessao not in vivas,
                     'tarefas': tarefas.get(sessao, []),
                 })
+                # Campos opcionais: registro sem eles sai igual ao de antes.
+                if 'onde_parou' in dados:
+                    lista[-1]['onde_parou'] = onde_parou(dados)
+                if 'onde_parou_em' in dados:
+                    lista[-1]['onde_parou_em'] = data(dados, 'onde_parou_em')
     return {'versao': 1, 'coordenadores': lista}
 
 
@@ -154,6 +202,8 @@ def ler_registro(fd, sessao):
             or ('ciclo' in dados and dados['ciclo'] not in ('aberta', 'encerrada'))
             or ('estado' in dados and dados['estado'] not in ESTADOS)
             or ('ultima_linha' in dados and not isinstance(dados['ultima_linha'], str))
+            or ('onde_parou' in dados and not isinstance(dados['onde_parou'], str))
+            or ('onde_parou_em' in dados and not data(dados, 'onde_parou_em'))
             or any(dados.get(chave) not in (None, '') and not data(dados, chave)
                    for chave in ('desde', 'atualizado', 'encerrado'))
             or (dados.get('ciclo') == 'aberta' and data(dados, 'encerrado'))
@@ -226,6 +276,24 @@ def arquivar(fd, dados, estado, original=None):
         os.close(historico)
 
 
+def ler_resposta(entrada):
+    """Linha e "onde parou" do objeto que o hook manda; acima de LIMITE, nada.
+    O texto é só dado: limpo, recortado e gravado, nunca executado."""
+    bruto = entrada.read(LIMITE + 1)
+    if len(bruto) > LIMITE:
+        return '', None
+    try:
+        objeto_hook = json.loads(bruto.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return '', None
+    if not isinstance(objeto_hook, dict):
+        return '', None
+    linha = objeto_hook.get('linha')
+    resposta = objeto_hook.get('resposta')
+    linha = linha[:4096] if isinstance(linha, str) else ''
+    return linha, recortar_onde_parou(resposta) if isinstance(resposta, str) else None
+
+
 def persistir(estado, modo, sessao, argumentos):
     """Uso interno, sempre sob a trava do lançador; não executa texto salvo."""
     if (os.environ.get('JANGADA_ISOLADO') or not nome_valido(sessao)
@@ -251,17 +319,27 @@ def persistir(estado, modo, sessao, argumentos):
         if modo == 'registrar':
             # Cada hook declara o próprio provedor; sem ele, ou com outro, o
             # evento não é da atuação.
+            # Com o marcador json, linha e resposta chegam pela entrada.
+            if len(argumentos) not in (3, 4, 5) or argumentos[4:] not in ([], ['json']):
+                raise ValueError('Argumentos de registro inválidos.')
             esperado, situacao, linha, *provedor_hook = argumentos
             if (ciclo(dados) == 'encerrada' or (identidade(dados) or '') != esperado
                     or provedor_hook[:1] != [dados['provedor']]):
                 return None
             if situacao not in ESTADOS + ('',):
                 raise ValueError('Estado de hook inválido.')
+            trecho = None
+            if provedor_hook[1:] == ['json']:
+                linha, trecho = ler_resposta(sys.stdin.buffer)
             linha = CONTROLE.sub(' ', ANSI.sub('', linha)).strip()[:LINHA_MAX]
+            if not (situacao or linha or trecho):
+                return None
             if situacao:
                 dados['estado'] = situacao
             if linha:
                 dados['ultima_linha'] = linha
+            if trecho:
+                dados.update(onde_parou=trecho, onde_parou_em=agora)
             dados['atualizado'] = agora
         elif modo in ('abrir', 'finalizar'):
             if modo == 'abrir':

@@ -6,7 +6,7 @@
 #   jangada-coordenador --projeto PASTA [--provedor claude|codex|agy] [--modelo MODELO] [--janela]
 #   jangada-coordenador --fim SESSAO
 #   jangada-coordenador --finalizar SESSAO  após sair voluntariamente
-#   jangada-coordenador --registrar ESTADO   uso interno dos hooks; linha pela entrada
+#   jangada-coordenador [--com-resposta] --registrar ESTADO   uso interno dos hooks
 #   jangada-coordenador --executar-codex     uso interno; abre o Codex com os hooks
 #
 # Um coordenador por projeto: a sessão se chama PROJETO--coordenador e um
@@ -14,6 +14,9 @@
 # ou outra pasta de mesmo nome é recusado. A sessão recebe
 # JANGADA_COORDENADOR com o próprio nome (e não JANGADA_SESSAO): os hooks
 # gravam estado e última linha em $JANGADA_ESTADO/coordenadores/SESSAO.json.
+# Sem --com-resposta, a linha chega crua pela entrada; com ela, a entrada é
+# um objeto JSON com a linha e a resposta final, de onde sai o "onde parou"
+# (seção "O que falta").
 #
 # Saída: 0 feito; 1 erro; 2 uso inválido.
 set -euo pipefail
@@ -105,6 +108,26 @@ registrar() {
     persistir registrar "$nome" "${JANGADA_ATUACAO_ID:-}" "$estado" "$linha" "${JANGADA_COORDENADOR_PROVEDOR:-}" >/dev/null
   }
   jangada_com_trava_dir "$reg_dir" _registrar && jangada_avisar_interface estado-sessao
+  return 0
+}
+
+# Com --com-resposta o objeto vai da entrada direto ao persistidor, que lê no
+# máximo 1 MiB: nunca passa por variável, argumento ou arquivo. Se o Python
+# sai sem ler (atuação de outro provedor ou encerrada), o head recebe SIGPIPE
+# e nada foi gravado.
+registrar_resposta() {
+  local estado="$1" nome="${JANGADA_COORDENADOR:-}"
+  [[ -z "${JANGADA_SESSAO:-}" && -z "${JANGADA_ISOLADO:-}" ]] || return 0
+  [[ ! -L "$JANGADA_ESTADO" && ! -L "$reg_dir" ]] || return 0
+  nome_valido "$nome" || return 0
+  case "$estado" in iniciado|trabalhando|aguardando|concluido|encerrado|"") ;; *) return 0 ;; esac
+  _registrar_resposta() {
+    registro "$nome" >/dev/null || return 0
+    persistir registrar "$nome" "${JANGADA_ATUACAO_ID:-}" "$estado" "" "${JANGADA_COORDENADOR_PROVEDOR:-}" json >/dev/null
+  }
+  if head -c $((1024 * 1024 + 1)) | jangada_com_trava_dir "$reg_dir" _registrar_resposta; then
+    jangada_avisar_interface estado-sessao
+  fi
   return 0
 }
 
@@ -310,7 +333,7 @@ fim() {
   echo "coordenador encerrado: $sessao; pendências preservadas: $(jq -r .pendencias <<<"$resultado")"
 }
 
-projeto=""; provedor=claude; modelo=""; janela=0; modo=""; alvo=""
+projeto=""; provedor=claude; modelo=""; janela=0; modo=""; alvo=""; com_resposta=0
 while (($#)); do
   case "$1" in
     --projeto) projeto="${2:?}"; modo="${modo:-abrir}"; shift 2 ;;
@@ -320,8 +343,9 @@ while (($#)); do
     --fim) modo=fim; alvo="${2:?}"; shift 2 ;;
     --finalizar) modo=finalizar; alvo="${2:?}"; shift 2 ;;
     --registrar) modo=registrar; alvo="${2-}"; shift $(($# > 1 ? 2 : 1)) ;;
+    --com-resposta) com_resposta=1; shift ;;
     --executar-codex) modo=codex; shift ;;
-    -h|--ajuda) sed -n '2,17s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--ajuda) sed -n '2,22s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) erro "argumento desconhecido: $1" 2 ;;
   esac
 done
@@ -329,7 +353,9 @@ done
 case "$modo" in
   abrir) abrir "$projeto" "$provedor" "$janela" "$modelo" ;;
   fim|finalizar) fim "$alvo" "$modo" ;;
-  registrar) registrar "$alvo" || true; exit 0 ;;
+  registrar)
+    if ((com_resposta)); then registrar_resposta "$alvo" || true; else registrar "$alvo" || true; fi
+    exit 0 ;;
   codex) executar_codex ;;
   *) erro "informe --projeto, --finalizar ou --fim (veja --ajuda)" 2 ;;
 esac
