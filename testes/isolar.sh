@@ -559,15 +559,138 @@ EOF
   minima() { isolar "$tmp/wt" JANGADA_ISOLAR_CASA=minima "$repo_jangada/bin/jangada-isolar" -- bash -c "$1" >/dev/null 2>>"$tmp/isolar.err"; }
   # O /tmp do agente é próprio e já esconde a casa do teste: a leitura só se
   # confere com uma casa fora dele.
-  if casa_fora="$(mktemp -d -p /var/tmp 2>/dev/null)"; then
+  if fora="$(mktemp -d -p /var/tmp 2>/dev/null)"; then
+    casa_fora="$fora/casa"
+    estado_fora="$fora/estado"
+    contas_fora="$estado_fora/jangada/contas"
+    mkdir -p "$casa_fora/.ssh" "$contas_fora/c1"
     echo pessoal >"$casa_fora/documento.txt"
-    le() { (cd "$tmp/wt" && executar "$tmp" env -u JANGADA_ISOLADO HOME="$casa_fora" JANGADA_CORE_PATH="$repo_jangada" JANGADA_MARCA_ISOLADO="$marca_teste" \
-      "${@:2}" "$repo_jangada/bin/jangada-isolar" -- bash -c "$1" >/dev/null 2>>"$tmp/isolar.err"); }
+    echo chave-fora >"$casa_fora/.ssh/id_teste"
+    echo segredo-conta >"$contas_fora/c1/antigravity-oauth-token"
+    ln -s "$contas_fora/c1" "$casa_fora/atalho-conta"
+    # le COMANDO [VAR=valor...]: abre o isolamento com a casa, o estado e a
+    # configuração do teste; o catálogo de contas real não entra.
+    le() {
+      local rc
+      (cd "$tmp/wt" && executar "$tmp" env -u JANGADA_ISOLADO -u JANGADA_SESSAO -u JANGADA_AGY_CONTA \
+        -u JANGADA_ISOLAR_PROVEDORES -u JANGADA_ISOLAR_CASA_LER -u CODEX_HOME -u XDG_CACHE_HOME \
+        HOME="$casa_fora" XDG_STATE_HOME="$estado_fora" XDG_CONFIG_HOME="$tmp/config" \
+        JANGADA_CORE_PATH="$repo_jangada" JANGADA_MARCA_ISOLADO="$marca_teste" \
+        "${@:2}" "$repo_jangada/bin/jangada-isolar" -- bash -c "$1" >/dev/null 2>"$tmp/le.err")
+      rc=$?
+      cat "$tmp/le.err" >>"$tmp/isolar.err"
+      return "$rc"
+    }
+    catalogo() {
+      if [[ $1 == com ]]; then
+        printf '[{"nome":"c1","pasta":"%s"}]\n' "$contas_fora/c1" >"$contas_fora/agy.json"
+      else
+        rm -f "$contas_fora/agy.json"
+      fi
+    }
+    # gemini sem|vazia|pasta: casa sem .gemini, com .gemini sem a pasta do agy
+    # (e um link para a pasta da conta), ou com a pasta e um segredo dentro.
+    gemini() {
+      rm -rf "$casa_fora/.gemini"
+      [[ $1 == sem ]] && return
+      mkdir -p "$casa_fora/.gemini/config"
+      echo config-fora >"$casa_fora/.gemini/config/hooks.json"
+      ln -s "$contas_fora/c1" "$casa_fora/.gemini/atalho-conta"
+      [[ $1 == vazia ]] && return
+      mkdir "$casa_fora/.gemini/antigravity-cli"
+      echo segredo-agy >"$casa_fora/.gemini/antigravity-cli/segredo"
+    }
+    lista_gemini() { find "$casa_fora/.gemini" 2>/dev/null | sort; }
+    sem_agy="! grep -rqs segredo-agy '$casa_fora/.gemini'"
+    sem_conta="! cat '$casa_fora/atalho-conta/antigravity-oauth-token' && ! cat '$casa_fora/.gemini/atalho-conta/antigravity-oauth-token' && ! cat '$contas_fora/c1/antigravity-oauth-token'"
+
+    catalogo com
+    gemini sem
     conferir "casa inteira: o documento pessoal é legível" le "grep -q pessoal '$casa_fora/documento.txt'" JANGADA_ISOLAR_CASA=inteira
     conferir "casa mínima: documento pessoal fora de alcance" \
       le "! test -e '$casa_fora/documento.txt'" JANGADA_ISOLAR_CASA=minima
     conferir "sem a opção: documento pessoal fora de alcance" le "! test -e '$casa_fora/documento.txt'"
-    rm -rf "$casa_fora"
+    for cat in sem com; do
+      catalogo "$cat"
+      for g in sem vazia pasta; do
+        gemini "$g"
+        lista_gemini >"$tmp/gemini.antes"
+        d="catálogo $cat, .gemini $g"
+        conferir "casa inteira ($d): documento pessoal legível, pasta do agy de fora não" \
+          le "grep -q pessoal '$casa_fora/documento.txt' && $sem_agy" JANGADA_ISOLAR_CASA=inteira
+        conferir "casa mínima ($d): documento pessoal e pasta do agy de fora fora de alcance" \
+          le "! test -e '$casa_fora/documento.txt' && $sem_agy" JANGADA_ISOLAR_CASA=minima
+        lista_gemini >"$tmp/gemini.depois"
+        conferir "($d): nada novo no .gemini da casa" cmp -s "$tmp/gemini.antes" "$tmp/gemini.depois"
+      done
+    done
+
+    # Casa inteira com catálogo: a casa (ou o .gemini) vira memória com os
+    # itens de fora de volta; os ocultos e os links seguem valendo.
+    # Sem o agy concedido, o .gemini que existe já vira oculto inteiro.
+    catalogo com
+    for caso in sem: sem:agy vazia:agy; do
+      g="${caso%%:*}" provs="${caso#*:}"
+      gemini "$g"
+      d="casa inteira, catálogo, .gemini $g, provedores '$provs'"
+      conferir "$d: o oculto segue oculto" \
+        le "! test -e '$casa_fora/.ssh/id_teste'" JANGADA_ISOLAR_CASA=inteira JANGADA_ISOLAR_PROVEDORES="$provs"
+      conferir "$d: link da casa não alcança a pasta da conta" \
+        le "test -L '$casa_fora/atalho-conta' && $sem_conta" JANGADA_ISOLAR_CASA=inteira JANGADA_ISOLAR_PROVEDORES="$provs"
+      conferir "$d: a casa segue somente leitura" \
+        le "! (echo x >'$casa_fora/novo.txt') && ! (echo x >'$casa_fora/.gemini/novo.txt')" \
+        JANGADA_ISOLAR_CASA=inteira JANGADA_ISOLAR_PROVEDORES="$provs"
+      conferir "$d: nada gravado na casa de fora" test ! -e "$casa_fora/novo.txt" -a ! -e "$casa_fora/.gemini/novo.txt"
+    done
+    gemini vazia
+    conferir "casa inteira, catálogo, agy concedido, .gemini vazia: a configuração do .gemini segue legível" \
+      le "grep -q config-fora '$casa_fora/.gemini/config/hooks.json'" JANGADA_ISOLAR_CASA=inteira JANGADA_ISOLAR_PROVEDORES=agy
+
+    # Corrida: a pasta do agy (e o .gemini) criada fora depois da abertura.
+    for g in sem vazia; do
+      gemini "$g"
+      rm -f "$tmp/wt/.aberto" "$tmp/wt/.pronto"
+      (
+        for _ in $(seq 100); do [[ -e "$tmp/wt/.aberto" ]] && break; sleep 0.1; done
+        mkdir -p "$casa_fora/.gemini/antigravity-cli"
+        echo segredo-agy >"$casa_fora/.gemini/antigravity-cli/segredo"
+        touch "$tmp/wt/.pronto"
+      ) &
+      corrida=$!
+      conferir "corrida (catálogo, .gemini $g): a pasta do agy criada fora depois da abertura não é legível" \
+        le "touch .aberto; for _ in \$(seq 100); do test -e .pronto && break; sleep 0.1; done; test -e .pronto && $sem_agy" \
+        JANGADA_ISOLAR_CASA=inteira
+      wait "$corrida"
+      rm -f "$tmp/wt/.aberto" "$tmp/wt/.pronto"
+    done
+
+    # Com o agy concedido, a pasta do agy dentro é a da sessão, em memória.
+    gemini sem
+    conferir "casa inteira, catálogo, agy concedido, sem .gemini: abre com a pasta da sessão" \
+      le "test -d '$casa_fora/.gemini/antigravity-cli'" JANGADA_ISOLAR_CASA=inteira JANGADA_ISOLAR_PROVEDORES=agy
+    conferir "casa inteira, catálogo, agy concedido, sem .gemini: o .gemini não é criado fora" test ! -e "$casa_fora/.gemini"
+    gemini vazia
+    lista_gemini >"$tmp/gemini.antes"
+    conferir "casa mínima, catálogo, agy concedido, .gemini vazia: abre, com a configuração legível" \
+      le "grep -q config-fora '$casa_fora/.gemini/config/hooks.json' && test -d '$casa_fora/.gemini/antigravity-cli'" \
+      JANGADA_ISOLAR_CASA=minima JANGADA_ISOLAR_PROVEDORES=agy
+    conferir "casa inteira, catálogo, agy concedido, .gemini vazia: abre" \
+      le "test -d '$casa_fora/.gemini/antigravity-cli'" JANGADA_ISOLAR_CASA=inteira JANGADA_ISOLAR_PROVEDORES=agy
+    lista_gemini >"$tmp/gemini.depois"
+    conferir "catálogo, agy concedido, .gemini vazia: nada novo no .gemini da casa" \
+      cmp -s "$tmp/gemini.antes" "$tmp/gemini.depois"
+    gemini pasta
+    conferir "casa inteira, catálogo, agy concedido, pasta presente: o segredo da pasta de fora não aparece" \
+      le "test -d '$casa_fora/.gemini/antigravity-cli' && $sem_agy" JANGADA_ISOLAR_CASA=inteira JANGADA_ISOLAR_PROVEDORES=agy
+
+    # Arquivo no lugar da pasta do agy: recusa, em vez de virar caminho.
+    gemini vazia
+    echo arquivo >"$casa_fora/.gemini/antigravity-cli"
+    le true JANGADA_ISOLAR_CASA=inteira JANGADA_ISOLAR_PROVEDORES=agy
+    rc=$?
+    conferir "arquivo no lugar da pasta do agy, com catálogo: recusa com mensagem" \
+      bash -c 'test "$1" -ne 0 && grep -q "existe e não é pasta" "$2"' _ "$rc" "$tmp/le.err"
+    rm -rf "$fora"
   else
     pular "casa mínima (leitura): /var/tmp não é gravável aqui"
   fi
