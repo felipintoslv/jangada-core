@@ -610,7 +610,11 @@ subagente tem `.db` próprio.
   título, mantém o valor e a data anteriores. SessionEnd, notificação, pedido
   do dono e eventos de ferramenta não mexem nos dois campos. O texto vai do
   hook ao `jangada-coordenador --com-resposta` só pela entrada padrão, com
-  teto de 1 MiB em cada ponta; evento maior registra só o estado. É dado: o
+  teto de 1 MiB em cada ponta. Evento maior registra só o estado no Claude e
+  é descartado no Codex, que sem ler o `agent_id` não distingue subagente. As
+  cercas de código seguem o Markdown (fechamento com pelo menos o número de
+  crases da abertura, só espaços depois), e a limpeza tira as sequências de
+  escape inteiras (OSC, CSI) antes dos controles soltos. É dado: o
   Core grava e devolve, não executa. O agy não entrega a resposta final ao
   hook, e para ele os campos ficam ausentes. Registro sem eles continua
   válido; com eles, `onde_parou` precisa ser texto e `onde_parou_em` data.

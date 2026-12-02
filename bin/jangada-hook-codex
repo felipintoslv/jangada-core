@@ -11,16 +11,15 @@ exec 3>&1
     [[ -z "${JANGADA_ISOLADO:-}" ]] || exit 0
     evento="${1:-}"
     case "$evento" in inicio|trabalhando|aguardando|concluido|fim) ;; *) exit 0 ;; esac
-    # Teto de 1 MiB antes de interpretar (o LIMITE de nucleo/sessoes.py):
-    # evento maior é descartado, e o resto é drenado sem leitura.
-    entrada="$(head -c 1048576)"; excedeu=0
+    # Teto de 1 MiB antes de interpretar (o LIMITE de nucleo/sessoes.py).
+    # Evento maior é descartado inteiro, e o resto é drenado sem leitura: sem
+    # ler o agent_id não dá para saber se é de subagente.
+    entrada="$(head -c 1048576)"
     if [[ "$(head -c 1 | wc -c)" != 0 ]]; then
-      entrada=""; excedeu=1
       cat >/dev/null
+      exit 0
     fi
-    if ((!excedeu)); then
-      jq -e 'type == "object" and ((.agent_id // "") == "")' <<<"$entrada" >/dev/null 2>&1 || exit 0
-    fi
+    jq -e 'type == "object" and ((.agent_id // "") == "")' <<<"$entrada" >/dev/null 2>&1 || exit 0
     linha="$(jq -r '(.last_assistant_message // .tool_input.description // .prompt // "")
       | strings | split("\n") | map(select(test("\\S"))) | (.[0] // "") | .[0:120]' <<<"$entrada")"
     case "$evento" in

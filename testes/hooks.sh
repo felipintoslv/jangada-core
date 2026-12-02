@@ -517,14 +517,26 @@ else
     conferir "$provedor: fim de sessão não mexe no onde parou" [ "$(campo_coord "$sessao" '[.onde_parou, .onde_parou_em]')" = "$onde_antes" ]
     # Evento acima de 1 MiB: o estado entra, o onde parou fica, o hook não fala.
     jq -cn '{prompt: "p"}' | hook_coord "$provedor" "$sessao" trabalhando
+    antes_grande="$(cat "$reg_coord/$sessao.json")"
     saida_hook="$( { jq -cn --arg m "$secao" '{last_assistant_message: ($m + "\n- novo"), cwd: "/x"}' | tr -d '}'
       printf ', "enchimento": "'; head -c 1100000 /dev/zero | tr '\0' 'x'; printf '"}'; } \
       | hook_coord "$provedor" "$sessao" concluido 2>&1)"; rc=$?
-    conferir "$provedor: evento acima de 1 MiB registra o estado" [ "$(campo_coord "$sessao" .estado)" = concluido ]
-    conferir "$provedor: evento acima de 1 MiB não mexe no onde parou" \
-      [ "$(campo_coord "$sessao" '[.onde_parou, .onde_parou_em]')" = "$onde_antes" ]
+    if [[ "$provedor" == claude ]]; then
+      conferir "claude: evento acima de 1 MiB registra o estado" [ "$(campo_coord "$sessao" .estado)" = concluido ]
+      conferir "claude: evento acima de 1 MiB não mexe no onde parou" \
+        [ "$(campo_coord "$sessao" '[.onde_parou, .onde_parou_em]')" = "$onde_antes" ]
+    else
+      # Sem ler o agent_id não dá para saber se o evento é de subagente.
+      conferir "codex: evento acima de 1 MiB deixa o registro idêntico" \
+        [ "$(cat "$reg_coord/$sessao.json")" = "$antes_grande" ]
+    fi
     conferir "$provedor: evento acima de 1 MiB sai com 0 e sem saída" [ "$rc:$saida_hook" = "0:" ]
   done
+  antes_subagente="$(cat "$reg_coord/codex--coordenador.json")"
+  jq -cn --arg m "## O que falta\n- subagente" '{agent_id: "sub-1", last_assistant_message: $m}' \
+    | hook_coord codex codex--coordenador concluido
+  conferir "codex: evento de subagente não toca o registro do coordenador" \
+    [ "$(cat "$reg_coord/codex--coordenador.json")" = "$antes_subagente" ]
   antes_isolado="$(cat "$reg_coord/codex--coordenador.json")"
   for evento in concluido trabalhando fim; do
     jq -cn --arg m "## O que falta\n- isolado" '{last_assistant_message: $m}' \

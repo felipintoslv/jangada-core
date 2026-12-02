@@ -26,7 +26,10 @@ CONTROLE = re.compile('[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060
 # Como CONTROLE, mas preserva a quebra de linha do texto de várias linhas.
 CONTROLE_TEXTO = re.compile('[\x00-\x09\x0b-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]')
 TITULO = re.compile(r' {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*')
-CERCA = re.compile(r' {0,3}```')
+# Escapes inteiros do terminal (OSC até BEL, ST ou o fim da linha, CSI e os
+# de dois caracteres), antes de tirar os controles soltos.
+ESCAPE = re.compile('\x1b\\][^\x07\x1b\n]*(?:\x07|\x1b\\\\)?|\x1b\\[[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]')
+ABERTURA = re.compile(r' {0,3}(`{3,})[^`]*')
 IDENTIDADE = re.compile(r'[A-Za-z0-9_-]{16,128}')
 
 
@@ -64,7 +67,7 @@ def ultima_linha(dados):
 
 
 def limpar_texto(valor):
-    return CONTROLE_TEXTO.sub('', ANSI.sub('', valor.replace('\r\n', '\n')))
+    return CONTROLE_TEXTO.sub('', ESCAPE.sub('', valor.replace('\r\n', '\n')))
 
 
 def cortar(valor):
@@ -75,11 +78,17 @@ def recortar_onde_parou(resposta):
     """Última seção "O que falta" da resposta, limpa e cortada; None sem ela."""
     linhas = limpar_texto(resposta).split('\n')
     titulos = []
-    cercado = False
+    cerca = None
     for numero, linha in enumerate(linhas):
-        if CERCA.match(linha):
-            cercado = not cercado
+        if cerca is None:
+            abertura = ABERTURA.fullmatch(linha)
+            if abertura:
+                cerca = re.compile(r' {0,3}`{%d,} *' % len(abertura.group(1)))
+                continue
+        elif cerca.fullmatch(linha):
+            cerca = None
             continue
+        cercado = cerca is not None
         achado = None if cercado else TITULO.fullmatch(linha)
         if achado:
             titulos.append((numero, len(achado.group(1)), achado.group(2) or ''))
