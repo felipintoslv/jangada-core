@@ -776,6 +776,13 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   do tmux antes de concluir que o agente está ocupado.
 - O `agy models` do 1.4.11 imprime um cabeçalho e linhas `id<TAB>nome`;
   compare só o id, nunca a linha inteira.
+- Removidos do agy em 01/12/2026: `gemini-3.8-flash-high` e `gpt-oss-120b-medium`.
+  O catálogo de modelos muda por conta: a conta1 tem `gemini-4-neon-*` e a
+  conta2 não. Modelo fora do catálogo faz o agy sair com
+  código 4 e "is not recognized as a known model" na saída de erro. O
+  `jangada-delegar` confere o catálogo de cada conta antes de chamar e pula a
+  combinação ausente; para conferir à mão, rode `agy models` com a conta
+  montada (`jangada-isolar --conta NOME -- agy models`).
 - Em homologação com `XDG_STATE_HOME` separado, o coordenador real escreve
   caminhos literais como `~/.local/state/jangada` nos comandos e chega ao
   estado em uso. Recuse esses pedidos de permissão no teste.

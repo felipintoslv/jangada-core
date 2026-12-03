@@ -770,6 +770,10 @@ subagente tem `.db` próprio.
     saída no `motivo`; a renovação do login é feita fora do isolamento.
     Sem o agy real não há sinal confiável da falha de autenticação, e o dono
     decidiu esse escopo em 25/10/2026.
+    `modelo_fora_do_catalogo` sai no agy quando nenhuma combinação de conta e
+    modelo da lista está no catálogo (`agy models`) ou todas responderam que o
+    modelo não é reconhecido; o `motivo` diz, por conta, os modelos que
+    faltam. Só é o motivo final quando foi o primeiro registrado.
   - `verificacao`: `nao_exigida`, `reprovada`, `referencias_validas` ou
     `referencias_e_requisitos_validos`, com explicações e referências por requisito.
     Extração tipada usa `estrutura_e_referencias_validas`: campos, tipos,

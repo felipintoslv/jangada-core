@@ -165,9 +165,9 @@ a seleção padrão registra bloqueio; uma falha local nunca autoriza envio remo
 `--destino` explícito restringe a seleção a esse destino.
 
 Cada candidato é tentado uma vez. Permitem tentar o próximo destino
-autorizado: `indisponivel`, `modelo_ausente`, `ocupado`, `cota_desconhecida`,
-`cota_insuficiente`, `contexto_insuficiente`, `saida_invalida` e
-`erro_execucao`. Isso inclui jogo aberto, vaga ocupada, modelo concorrente,
+autorizado: `indisponivel`, `modelo_ausente`, `modelo_fora_do_catalogo`,
+`ocupado`, `cota_desconhecida`, `cota_insuficiente`, `contexto_insuficiente`,
+`saida_invalida` e `erro_execucao`. Isso inclui jogo aberto, vaga ocupada, modelo concorrente,
 falha de chamada e tempo esgotado de uma chamada. Negação de ferramentas,
 ausência de confiança ou de proteção do leitor interrompem a seleção.
 
@@ -365,9 +365,23 @@ flowchart TD
   quando os hooks reais apontarem a ela. Não regrave hooks nem amplie permissões.
 - Os modelos vêm de `JANGADA_DELEGAR_MODELOS`, em ordem de preferência
   (padrão `gemini-4-neon-high gemini-4-hydrogen-high claude-sonnet-5-5-high`).
+  Cada nome segue o formato do `--modelo` (`^[a-z0-9][a-z0-9.-]+$`); fora
+  dele, recusa com `entrada_invalida`.
   O modelo com cota desconhecida ou abaixo de `JANGADA_DELEGAR_COTA_MIN`
   (20%) é pulado. Se o agy responder que a cota acabou, o comando tenta o
   seguinte. Sem nenhum modelo atendido, recusa com o motivo do primeiro.
+- Antes de chamar um modelo, o comando confere se ele está no catálogo da
+  conta (`agy models`, rodado como a chamada e com a mesma conta, com prazo de
+  30 segundos e leitura de até 64 KiB). Só vale o id das linhas
+  `id<TAB>nome`, comparado por igualdade com o nome da lista. A conta sem o
+  modelo é pulada: o comando tenta o modelo noutra conta e depois o seguinte.
+  O catálogo é lido no máximo uma vez por conta em cada execução, sem cache.
+  Consulta com falha, prazo esgotado ou saída fora do formato não pula nada.
+  Se o agy sair com erro e a saída de erro trouxer "is not recognized as a
+  known model" com o nome pedido, a combinação conta como fora do catálogo.
+  Sem nenhuma combinação, recusa com `modelo_fora_do_catalogo` e diz, por
+  conta, os modelos da lista que faltam. Os modelos `gemini-4-argon-*` não
+  passam pela conferência.
 - O tempo limite é `JANGADA_DELEGAR_TEMPO` segundos (300).
 - Ação negada recusa o resultado, inclusive quando há resposta textual.
   Não se altera configuração pessoal para contornar o bloqueio.

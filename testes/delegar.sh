@@ -61,20 +61,31 @@ mkdir -p "$tmp/bin" "$tmp/home/.gemini/antigravity-cli/log" "$tmp/falso" "$tmp/p
 export JANGADA_ISOLAR_ESCRITA="$tmp/falso"
 # O ambiente do agente é mínimo por padrão: as variáveis de controle do agy
 # falso entram por nome, sem abrir o filtro de credenciais.
-export JANGADA_ISOLAR_AMBIENTE_MANTER="FALSO_AGENTES:FALSO_CODIGO:FALSO_COTA:FALSO_DIR:FALSO_ESGOTADO:FALSO_ESPERA:FALSO_ESPERA_USAGE:FALSO_IGNORAR_TERM:FALSO_JOGO_ATIVO:FALSO_LOG:FALSO_NEGADO:FALSO_PASSOS:FALSO_RESPOSTA:FALSO_SEMANAL:FALSO_SEM_VRAM:FALSO_TERCEIROS:FALSO_USAGE_FALHA:FALSO_USAGE_JSON:FALSO_VRAM"
+export JANGADA_ISOLAR_AMBIENTE_MANTER="FALSO_AGENTES:FALSO_CODIGO:FALSO_COTA:FALSO_DIR:FALSO_ERRO_TEXTO:FALSO_ESGOTADO:FALSO_ESPERA:FALSO_ESPERA_USAGE:FALSO_IGNORAR_TERM:FALSO_JOGO_ATIVO:FALSO_LOG:FALSO_NAO_RECONHECIDO:FALSO_NEGADO:FALSO_PASSOS:FALSO_RESPOSTA:FALSO_SEMANAL:FALSO_SEM_VRAM:FALSO_TERCEIROS:FALSO_USAGE_FALHA:FALSO_USAGE_JSON:FALSO_VRAM"
 
 # O agy falso responde ao /usage com a cota de $FALSO_COTA (fração) e ao
 # pedido com $FALSO_RESPOSTA. Grava os argumentos de cada chamada.
 # $FALSO_SEMANAL troca a cota semanal do Gemini, $FALSO_TERCEIROS acrescenta o
 # grupo dos modelos Claude e GPT e $FALSO_ESGOTADO é o modelo que responde
-# sem cota.
+# sem cota. O catálogo de modelos vem de models-CONTA.txt ou models.txt; sem
+# eles, a consulta falha. $FALSO_NAO_RECONHECIDO lista "modelo" ou
+# "conta:modelo" que o agy recusa como desconhecido, e $FALSO_ERRO_TEXTO é a
+# saída de erro de uma chamada que falha.
 cat >"$tmp/bin/agy" <<'EOF'
 #!/usr/bin/env bash
 # A cópia privada oculta a pasta de observação do teste junto das fontes.
 [[ -d "$FALSO_DIR" ]] || FALSO_DIR="$HOME/.gemini/antigravity-cli"
+conta_falsa="$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" 2>/dev/null)" || conta_falsa=""
+[[ "$conta_falsa" =~ ^conta[0-9]+$ ]] || conta_falsa=principal
 if [[ "$1" == agents ]]; then
   printf '%s\n' ${FALSO_AGENTES:-explorador leitor pesquisador verificador auditor arquiteto designer otimizador redator}
   exit 0
+fi
+if [[ "$1" == models ]]; then
+  echo "$conta_falsa" >>"$FALSO_DIR/models.chamadas"
+  [[ -f "$FALSO_DIR/models-$conta_falsa.txt" ]] && { cat "$FALSO_DIR/models-$conta_falsa.txt"; exit 0; }
+  [[ -f "$FALSO_DIR/models.txt" ]] && { cat "$FALSO_DIR/models.txt"; exit 0; }
+  exit 1
 fi
 if [[ "$2" == /usage ]]; then
   echo usage >>"$FALSO_DIR/usage.chamadas"
@@ -104,6 +115,16 @@ if [[ "$2" == /usage ]]; then
   exit 0
 fi
 printf '%s\n' "$@" >"$FALSO_DIR/agy.args"
+echo "$conta_falsa" >>"$FALSO_DIR/chamadas.contas"
+for a in "$@"; do
+  for n in ${FALSO_NAO_RECONHECIDO:-}; do
+    if [[ "$n" == "$a" || "$n" == "$conta_falsa:$a" ]]; then
+      echo "Error: model $a is not recognized as a known model. Available models: gemini-4-carbon-high" >&2
+      exit 4
+    fi
+  done
+done
+[[ -z "${FALSO_ERRO_TEXTO:-}" ]] || { printf '%s\n' "$FALSO_ERRO_TEXTO" >&2; exit 4; }
 for a in "$@"; do
   if [[ -n "${FALSO_ESGOTADO:-}" && "$a" == "$FALSO_ESGOTADO" ]]; then
     echo "RESOURCE_EXHAUSTED (code 429): Individual quota reached." >&2
@@ -137,6 +158,19 @@ jq -n --arg r "$FALSO_RESPOSTA" --arg n "${FALSO_NEGADO:-}" \
     denied_actions: (if $n == "" then [] else [{action: "read_url", display_name: $n}] end)}'
 EOF
 chmod +x "$tmp/bin/agy"
+# Com $FALSO_DIR/prazo, o timeout da consulta do catálogo anota os argumentos e
+# sai como prazo esgotado; as demais chamadas usam o timeout real.
+timeout_real="$(command -v timeout)"
+cat >"$tmp/bin/timeout" <<FIM
+#!/usr/bin/env bash
+if [[ -e "\${FALSO_DIR:-}/prazo" ]]; then
+  for a in "\$@"; do
+    [[ "\$a" != models ]] || { printf '%s\n' "\$*" >>"\$FALSO_DIR/prazo.args"; exit 124; }
+  done
+fi
+exec "$timeout_real" "\$@"
+FIM
+chmod +x "$tmp/bin/timeout"
 cat >"$tmp/bin/nvidia-smi" <<'EOF'
 #!/bin/sh
 if [ "${FALSO_SEM_VRAM:-0}" = "1" ]; then
@@ -182,6 +216,8 @@ delegar() {
     ${SEMANAL:+FALSO_SEMANAL=$SEMANAL} \
     ${TERCEIROS:+FALSO_TERCEIROS=$TERCEIROS} \
     ${ESGOTADO:+FALSO_ESGOTADO=$ESGOTADO} \
+    ${NAO_RECONHECIDO:+FALSO_NAO_RECONHECIDO="$NAO_RECONHECIDO"} \
+    ${ERRO_TEXTO:+FALSO_ERRO_TEXTO="$ERRO_TEXTO"} \
     ${MODELOS:+JANGADA_DELEGAR_MODELOS="$MODELOS"} \
     ${DELEGAR:+JANGADA_DELEGAR=$DELEGAR} \
     ${AGENTE:+JANGADA_AGENTE=$AGENTE} \
@@ -421,8 +457,226 @@ if [[ -s "$tmp/base/jangada-delegar" ]]; then
 else
   falha "Flash igual a aa86739: commit indisponível"
 fi
+
+# Catálogo de modelos (agy models) por conta: só o id de "id<TAB>nome" vale, a
+# consulta roda no máximo uma vez por conta e a conta sem o modelo é pulada.
+limpar_catalogo() {
+  rm -f "$tmp/falso/"models*.txt "$tmp/falso/models.chamadas" "$tmp/falso/chamadas.contas" \
+    "$tmp/falso/prazo" "$tmp/falso/prazo.args" "$tmp/falso/injetado" "$tmp/home/.cache/jangada/agy-usage.json"
+}
+# catalogo_modelos ARQUIVO MODELO...: cabeçalho e uma linha id<TAB>nome por modelo.
+catalogo_modelos() {
+  local arq="$tmp/falso/$1"; shift
+  { printf 'ID\tNOME\n'; printf '%s\tNome legível\n' "$@"; } >"$arq"
+}
+consultas_models() { cat "$tmp/falso/models.chamadas" 2>/dev/null | awk -v c="$1" '$0 == c { n++ } END { print n + 0 }'; }
+
+catalogo_contas - -
+limpar_contas; limpar_catalogo; uso_conta conta1 0.9; uso_conta conta2 0.5
+catalogo_modelos models-conta1.txt gemini-4-hydrogen-high gemini-4-carbon-high
+catalogo_modelos models-conta2.txt gemini-4-neon-high gemini-4-hydrogen-high
+ISOLADO=1 MODELOS="gemini-4-neon-high gemini-4-hydrogen-high" delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo: modelo fora numa conta usa a outra" jqok -e \
+  '.codigo_saida == 0 and .conta == "conta2" and .modelo == "gemini-4-neon-high"
+    and [.cotas_modelos[].conta] == ["conta2"]' "$tmp/saida"
+conferir "catálogo: a chamada foi pela outra conta" test "$(cat "$tmp/falso/chamadas.contas")" = conta2
+conferir "catálogo: uma consulta por conta" test "$(consultas_models conta1),$(consultas_models conta2)" = 1,1
+
+limpar_contas; limpar_catalogo; uso_conta conta1 0.9; uso_conta conta2 0.9
+catalogo_modelos models-conta1.txt gemini-4-carbon-high
+catalogo_modelos models-conta2.txt gemini-4-carbon-high gemini-4-hydrogen-low
+ISOLADO=1 delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo: nenhuma combinação recusa com o motivo novo" jqok -e \
+  '.codigo_saida == 4 and .motivo_codigo == "modelo_fora_do_catalogo" and .chamadas_executor == 0' "$tmp/saida"
+conferir "catálogo: a recusa diz o que falta por conta" grep -qF \
+  'conta1: gemini-4-neon-high gemini-4-hydrogen-high claude-sonnet-5-5-high; conta2: gemini-4-neon-high gemini-4-hydrogen-high claude-sonnet-5-5-high' \
+  "$tmp/erro"
+conferir "catálogo: três modelos, uma consulta por conta" \
+  test "$(consultas_models conta1),$(consultas_models conta2)" = 1,1
+conferir "catálogo: nenhuma combinação, sem chamada" test ! -e "$tmp/falso/agy.args"
+
+limpar_contas; limpar_catalogo; uso_conta conta1 0.9; uso_conta conta2 0.9
+catalogo_modelos models-conta1.txt gemini-4-hydrogen-high
+catalogo_modelos models-conta2.txt gemini-4-hydrogen-high
+ISOLADO=1 delegar --permitir-remoto explorador "mapeie" --destino agy --modelo gemini-4-neon-high --json
+conferir "catálogo: --modelo fixo fora de todas as contas recusa" jqok -e \
+  '.codigo_saida == 4 and .motivo_codigo == "modelo_fora_do_catalogo" and .modelo == "gemini-4-neon-high"' "$tmp/saida"
+conferir "catálogo: --modelo fixo não chama outro modelo" test ! -e "$tmp/falso/agy.args"
+
+limpar_contas; limpar_catalogo; uso_conta conta1 0.9; uso_conta conta2 0.9
+catalogo_modelos models-conta1.txt gemini-4-hydrogen-high
+catalogo_modelos models-conta2.txt gemini-4-neon-high
+ISOLADO=1 MODELOS="gemini-4-neon-high gemini-4-hydrogen-high" delegar --permitir-remoto explorador "mapeie" \
+  --conta conta1 --json
+conferir "catálogo: --conta fixa não usa a outra conta" jqok -e \
+  '.codigo_saida == 0 and .conta == "conta1" and .modelo == "gemini-4-hydrogen-high"' "$tmp/saida"
+conferir "catálogo: --conta fixa consulta só a conta pedida" \
+  test "$(consultas_models conta1),$(consultas_models conta2)" = 1,0
+
+# A conta com o modelo e cota baixa vem depois da conta sem o modelo: vale a cota.
+limpar_contas; limpar_catalogo; uso_conta conta1 0.9; uso_conta conta2 0.1
+catalogo_modelos models-conta1.txt gemini-4-hydrogen-high
+catalogo_modelos models-conta2.txt gemini-4-neon-high
+ISOLADO=1 MODELOS=gemini-4-neon-high delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo: conta sem o modelo e outra sem cota recusa pela cota" jqok -e \
+  '.codigo_saida == 4 and .motivo_codigo == "cota_insuficiente"' "$tmp/saida"
+
+# Catálogo indisponível e "not recognized" na chamada: tenta a outra conta.
+limpar_contas; limpar_catalogo; uso_conta conta1 0.9; uso_conta conta2 0.5
+ISOLADO=1 NAO_RECONHECIDO=conta1:gemini-4-neon-high MODELOS="gemini-4-neon-high gemini-4-hydrogen-high" \
+  delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo: not recognized passa à outra conta com o mesmo modelo" jqok -e \
+  '.codigo_saida == 0 and .conta == "conta2" and .modelo == "gemini-4-neon-high" and .chamadas_executor == 2
+    and [.cotas_modelos[].conta] == ["conta1", "conta2"]' "$tmp/saida"
+conferir "catálogo: not recognized, chamadas na ordem das contas" \
+  test "$(paste -sd, "$tmp/falso/chamadas.contas")" = conta1,conta2
+conferir "catálogo: indisponível é consultado uma vez por conta" \
+  test "$(consultas_models conta1),$(consultas_models conta2)" = 1,1
+conferir "catálogo: not recognized avisa a troca" grep -q 'fora do catálogo da conta conta1' "$tmp/erro"
+
+limpar_contas; limpar_catalogo; uso_conta conta1 0.9; uso_conta conta2 0.5
+ISOLADO=1 NAO_RECONHECIDO="gemini-4-neon-high gemini-4-hydrogen-high" \
+  MODELOS="gemini-4-neon-high gemini-4-hydrogen-high" delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo: not recognized em todas as combinações recusa" jqok -e \
+  '.codigo_saida == 4 and .motivo_codigo == "modelo_fora_do_catalogo" and .chamadas_executor == 4' "$tmp/saida"
+conferir "catálogo: not recognized lista o que falta por conta" grep -qF \
+  'conta1: gemini-4-neon-high gemini-4-hydrogen-high; conta2: gemini-4-neon-high gemini-4-hydrogen-high' "$tmp/erro"
+
+# O Argon fica como antes: sem consulta ao catálogo.
+limpar_contas; limpar_catalogo; uso_conta conta1 0.5 0.6; uso_conta conta2 0.9
+catalogo_modelos models-conta1.txt gemini-4-neon-high
+ISOLADO=1 MODELOS=gemini-4-argon-high delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo: Argon com contas não consulta o agy models" jqok -e \
+  '.codigo_saida == 0 and .conta == "conta1" and .modelo == "gemini-4-argon-high"' "$tmp/saida"
+conferir "catálogo: Argon com contas, nenhuma consulta" test ! -e "$tmp/falso/models.chamadas"
+limpar_catalogo
 rm -f "$contas_dir/agy.json"
 limpar_contas
+
+# Sem catálogo de contas vale o mesmo para o login padrão.
+limpar_catalogo
+catalogo_modelos models.txt gemini-4-hydrogen-high claude-sonnet-5-5-high
+ISOLADO=1 delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo padrão: primeiro fora, usa o segundo" jqok -e \
+  '.codigo_saida == 0 and .modelo == "gemini-4-hydrogen-high" and .chamadas_executor == 1
+    and [.cotas_modelos[].modelo] == ["gemini-4-hydrogen-high"]' "$tmp/saida"
+conferir "catálogo padrão: chama o segundo" grep -qx -- gemini-4-hydrogen-high "$tmp/falso/agy.args"
+conferir "catálogo padrão: uma consulta" test "$(consultas_models principal)" = 1
+
+limpar_catalogo
+catalogo_modelos models.txt gemini-4-neon-high gemini-4-hydrogen-high claude-sonnet-5-5-high
+ISOLADO=1 TERCEIROS=0.8 MODELOS="claude-sonnet-5-5-high gemini-4-neon-high" delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo padrão: a ordem de JANGADA_DELEGAR_MODELOS vale" jqok -e \
+  '.codigo_saida == 0 and .modelo == "claude-sonnet-5-5-high"' "$tmp/saida"
+
+limpar_catalogo
+catalogo_modelos models.txt gemini-4-hydrogen-high
+ISOLADO=1 delegar --permitir-remoto explorador "mapeie" --destino agy --modelo gemini-4-neon-high --json
+conferir "catálogo padrão: --modelo fixo fora recusa" jqok -e \
+  '.codigo_saida == 4 and .motivo_codigo == "modelo_fora_do_catalogo" and .chamadas_executor == 0' "$tmp/saida"
+conferir "catálogo padrão: --modelo fixo diz o que falta" grep -qF 'faltam: principal: gemini-4-neon-high' "$tmp/erro"
+conferir "catálogo padrão: --modelo fixo sem alternativa" test ! -e "$tmp/falso/agy.args"
+
+limpar_catalogo
+ISOLADO=1 NAO_RECONHECIDO=gemini-4-neon-high delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo padrão: indisponível e not recognized passa ao próximo modelo" jqok -e \
+  '.codigo_saida == 0 and .modelo == "gemini-4-hydrogen-high" and .chamadas_executor == 2' "$tmp/saida"
+conferir "catálogo padrão: indisponível foi consultado" test "$(consultas_models principal)" = 1
+
+limpar_catalogo
+ISOLADO=1 NAO_RECONHECIDO=gemini-4-neon-high delegar --permitir-remoto explorador "mapeie" --destino agy \
+  --modelo gemini-4-neon-high --json
+conferir "catálogo padrão: not recognized com --modelo fixo recusa" jqok -e \
+  '.codigo_saida == 4 and .motivo_codigo == "modelo_fora_do_catalogo" and .chamadas_executor == 1' "$tmp/saida"
+
+limpar_catalogo
+ISOLADO=1 RESPOSTA='model gemini-4-neon-high is not recognized as a known model em a.sh:1' \
+  delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo padrão: not recognized só na resposta não pula" jqok -e \
+  '.codigo_saida == 0 and .modelo == "gemini-4-neon-high" and .chamadas_executor == 1' "$tmp/saida"
+
+# A frase só vale com o nome pedido como palavra inteira.
+for texto in 'model gemini-4-neon-high-x is not recognized as a known model' \
+    'model gemini-4-neon-high is unknown' 'model xgemini-4-neon-high is not recognized as a known model'; do
+  limpar_catalogo
+  ISOLADO=1 ERRO_TEXTO="$texto" delegar --permitir-remoto explorador "mapeie" --json
+  conferir "catálogo padrão: erro '$texto' não pula" jqok -e \
+    '.codigo_saida == 4 and .motivo_codigo == "erro_execucao" and .chamadas_executor == 1' "$tmp/saida"
+done
+
+# Linhas que não são id<TAB>nome ficam de fora, sem execução de nada.
+limpar_catalogo
+{
+  printf 'ID\tNOME\n-gemini-4-neon-high\tx\n$(touch %s)\tx\n`touch %s`\tx\n' "$tmp/falso/injetado" "$tmp/falso/injetado"
+  printf 'gemini-4-neon-high\ngemini-4-neon-high x\ngemini-4-neon-high-extra\tx\n gemini-4-neon-high\tx\n'
+  printf 'gemini-4-neon-high;id\tx\nlixo\000gemini-4-neon-high\tx\ngemini-4-neon-high\t\n'
+  printf 'gemini-4-hydrogen-high\tHydrogen\n'
+} >"$tmp/falso/models.txt"
+ISOLADO=1 delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo padrão: linhas fora do formato não contam" jqok -e \
+  '.codigo_saida == 0 and .modelo == "gemini-4-hydrogen-high"' "$tmp/saida"
+conferir "catálogo padrão: metacaracteres não executam" test ! -e "$tmp/falso/injetado"
+
+# Até 64 KiB o catálogo vale; acima, fica indisponível.
+limpar_catalogo
+python3 -c 'import sys
+corpo = "gemini-4-hydrogen-high\tH\n"
+sys.stdout.write(corpo + "#" * (65536 - len(corpo) - 1) + "\n")' >"$tmp/falso/models.txt"
+ISOLADO=1 delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo padrão: 64 KiB exatos valem" jqok -e \
+  '.codigo_saida == 0 and .modelo == "gemini-4-hydrogen-high"' "$tmp/saida"
+limpar_catalogo
+python3 -c 'import sys
+corpo = "gemini-4-hydrogen-high\tH\n"
+sys.stdout.write(corpo + "#" * (65537 - len(corpo) - 1) + "\n")' >"$tmp/falso/models.txt"
+ISOLADO=1 delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo padrão: acima de 64 KiB fica indisponível" jqok -e \
+  '.codigo_saida == 0 and .modelo == "gemini-4-neon-high"' "$tmp/saida"
+
+# Prazo de 30 s esgotado: catálogo indisponível, segue com o primeiro modelo.
+limpar_catalogo
+catalogo_modelos models.txt gemini-4-hydrogen-high
+: >"$tmp/falso/prazo"
+ISOLADO=1 delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo padrão: prazo esgotado deixa o catálogo indisponível" jqok -e \
+  '.codigo_saida == 0 and .modelo == "gemini-4-neon-high"' "$tmp/saida"
+conferir "catálogo padrão: prazo de 30 s" grep -qE '(^| )30 .*agy models$' "$tmp/falso/prazo.args"
+
+# Precedência: vale o primeiro motivo registrado.
+limpar_catalogo
+catalogo_modelos models.txt claude-sonnet-5-5-high
+ISOLADO=1 TERCEIROS=0.1 MODELOS="claude-sonnet-5-5-high gemini-4-neon-high" \
+  delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo padrão: cota antes do catálogo vale a cota" jqok -e \
+  '.codigo_saida == 4 and .motivo_codigo == "cota_insuficiente"' "$tmp/saida"
+limpar_catalogo
+catalogo_modelos models.txt claude-sonnet-5-5-high
+ISOLADO=1 TERCEIROS=0.1 MODELOS="gemini-4-neon-high claude-sonnet-5-5-high" \
+  delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo padrão: catálogo antes da cota vale o catálogo" jqok -e \
+  '.codigo_saida == 4 and .motivo_codigo == "modelo_fora_do_catalogo"' "$tmp/saida"
+conferir "catálogo padrão: lista só o modelo que falta" grep -qF 'faltam: principal: gemini-4-neon-high' "$tmp/erro"
+
+limpar_catalogo
+catalogo_modelos models.txt gemini-4-neon-high
+ISOLADO=1 MODELOS=gemini-4-argon-high USAGE_JSON="$(jq -nc '{command:{data:{groups:[
+    {buckets:[{id:"gemini-argon-wtu-weekly",remaining_fraction:0.9},{id:"gemini-argon-wtu-5h",remaining_fraction:0.9}]}]}}}')" \
+  delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo padrão: Argon não consulta o agy models" jqok -e \
+  '.codigo_saida == 0 and .modelo == "gemini-4-argon-high"' "$tmp/saida"
+conferir "catálogo padrão: Argon, nenhuma consulta" test ! -e "$tmp/falso/models.chamadas"
+
+# Os nomes de JANGADA_DELEGAR_MODELOS seguem o formato do --modelo.
+for lista in 'gemini-4-neon-high $(touch x)' 'Gemini-4-neon-high' $'gemini-4-neon-high\ngemini-4-hydrogen-high' \
+    'gemini-4-neon-high -x'; do
+  limpar_catalogo
+  ISOLADO=1 MODELOS="$lista" delegar --permitir-remoto explorador "mapeie" --json
+  conferir "lista com nome fora do formato recusa: ${lista//$'\n'/\\n}" jqok -e \
+    '.codigo_saida == 4 and .motivo_codigo == "entrada_invalida" and .modelo == ""' "$tmp/saida"
+  conferir "lista com nome fora do formato, sem consulta: ${lista//$'\n'/\\n}" \
+    test ! -e "$tmp/falso/models.chamadas" -a ! -e "$tmp/falso/agy.args"
+done
+limpar_catalogo
 
 ISOLADO=1 MODELOS=gemini-teste delegar --permitir-remoto explorador "mapeie" --json
 conferir "cota: identificador Gemini legado preserva o grupo comum" jqok -e \
@@ -1287,6 +1541,13 @@ USAGE_FALHA=1 OLLAMA_URL="http://127.0.0.1:$porta_ollama" delegar leitor "compar
   --capacidade analise_documental --permitir-remoto --json --arquivos "$tmp/projeto/doc1.txt"
 conferir "capacidade: cota desconhecida tenta local" jqok -e \
   '.destino == "local" and .tentativas[0].motivo_codigo == "cota_desconhecida"' "$tmp/saida"
+rm -f "$cache_cota"
+printf 'ID\tNOME\ngemini-4-carbon-high\tCarbon\n' >"$tmp/falso/models.txt"
+MODELOS=gemini-4-neon-high OLLAMA_URL="http://127.0.0.1:$porta_ollama" delegar leitor "compare" \
+  --capacidade analise_documental --permitir-remoto --json --arquivos "$tmp/projeto/doc1.txt"
+conferir "capacidade: modelo fora do catálogo tenta local" jqok -e \
+  '.destino == "local" and .codigo_saida == 0 and .tentativas[0].motivo_codigo == "modelo_fora_do_catalogo"' "$tmp/saida"
+rm -f "$tmp/falso/models.txt" "$tmp/falso/models.chamadas"
 
 OLLAMA_URL="http://127.0.0.1:$porta_ollama" delegar leitor "compare" \
   --capacidade analise_documental --json --arquivos "$tmp/projeto/doc1.txt"

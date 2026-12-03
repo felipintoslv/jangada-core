@@ -30,7 +30,10 @@
 # JANGADA_DELEGAR_MODELOS são tentados em ordem: passa ao seguinte quando a
 # cota do grupo do modelo (a menor entre a semanal e a de 5 horas) está abaixo
 # de JANGADA_DELEGAR_COTA_MIN (padrão 20%) ou é desconhecida, e quando o agy
-# responde que a cota acabou. Sem modelo com cota, recusa.
+# responde que a cota acabou. Sem modelo com cota, recusa. Antes de chamar,
+# confere o modelo no catálogo da conta (agy models): fora dele, ou quando o agy
+# responde que não o reconhece, tenta outra conta e depois o modelo seguinte;
+# sem combinação possível, recusa com modelo_fora_do_catalogo.
 # As chamadas a /usage são cacheadas por JANGADA_DELEGAR_CACHE minutos
 # (padrão 5) para economizar tempo.
 #
@@ -411,7 +414,7 @@ if [[ -n "$capacidade" ]]; then
       fi
       motivo_codigo="$(jq -r '.motivo_codigo' "$temporario/resultado")"
       case "$motivo_codigo" in
-        cota_desconhecida|cota_insuficiente|indisponivel|modelo_ausente|ocupado|contexto_insuficiente|saida_invalida|erro_execucao) ;;
+        cota_desconhecida|cota_insuficiente|indisponivel|modelo_ausente|modelo_fora_do_catalogo|ocupado|contexto_insuficiente|saida_invalida|erro_execucao) ;;
         *) break ;;
       esac
     done <<<"$candidatos"
@@ -862,6 +865,18 @@ fi
 # ==============================================================================
 # DESTINO AGY
 # ==============================================================================
+# Os nomes da lista vão para a linha de comando do agy: o mesmo formato do
+# --modelo, conferido no texto original (o read -a só lê a primeira linha).
+lista_valida=1
+[[ "$JANGADA_DELEGAR_MODELOS" != *$'\n'* ]] || lista_valida=0
+read -ra nomes_lista <<<"$JANGADA_DELEGAR_MODELOS"
+for nome_lista in "${nomes_lista[@]}"; do
+  [[ "$nome_lista" =~ ^[a-z0-9][a-z0-9.-]+$ ]] || lista_valida=0
+done
+if ((!lista_valida)); then
+  modelo=""
+  recusar "JANGADA_DELEGAR_MODELOS com nome fora do formato ^[a-z0-9][a-z0-9.-]+$" entrada_invalida
+fi
 contas_agy="$(jangada_contas_agy)" || recusar "catálogo de contas do agy inválido" entrada_invalida
 contas_configuradas=0
 [[ ! -f "$JANGADA_ESTADO/contas/agy.json" ]] || contas_configuradas=1
@@ -876,13 +891,63 @@ if [[ -n "${JANGADA_AGY_SETTINGS:-}" ]]; then
     || recusar "caminho da configuração do agy inválido" entrada_invalida
   export JANGADA_AGY_SETTINGS
 fi
+prazo_agy=()
 agy_limpo() {
   if ((contas_configuradas)); then
-    env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 JANGADA_ISOLAR_PERFIL=agente \
+    "${prazo_agy[@]}" env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 JANGADA_ISOLAR_PERFIL=agente \
       "$JANGADA_CORE_PATH/bin/jangada-isolar" --conta "$conta_usada" -- agy "$@" </dev/null {agy_fd}<&-
   else
-    env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 agy "$@" </dev/null {agy_fd}<&-
+    "${prazo_agy[@]}" env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 agy "$@" </dev/null {agy_fd}<&-
   fi
+}
+# Catálogo de modelos de cada conta: lido no máximo uma vez por execução e
+# guardado só na memória. A saída do agy é dado: entra apenas o id das linhas
+# "id<TAB>nome", comparado por igualdade com o nome da lista do jangada, e nada
+# dela vai para linha de comando. Falha, prazo de 30 s, mais de 64 KiB ou
+# nenhuma linha no formato deixam o catálogo indisponível, e aí nada é pulado.
+declare -A catalogo_estado=() catalogos=() excluidas=() faltas=()
+contas_com_falta=()
+padrao_catalogo=$'^([a-z0-9][a-z0-9.-]+)\t.'
+ler_catalogo() {
+  local bruto codigo=0
+  local -a prazo_agy=(timeout --kill-after=5 30)
+  # O x no fim preserva quebras de linha finais na medida do tamanho.
+  bruto="$(set +o pipefail; cd "$pasta" && agy_limpo models 2>/dev/null | head -c 65537 | tr '\000' ' '
+    estados=("${PIPESTATUS[@]}"); printf x; exit "${estados[0]}")" || codigo=$?
+  interpretar_catalogo "$1" "$codigo" "${bruto%x}"
+}
+interpretar_catalogo() {
+  local LC_ALL=C bruto="$3" linha ids=""
+  if (($2 == 0 && ${#bruto} <= 65536)); then
+    while IFS= read -r linha; do
+      [[ ! "$linha" =~ $padrao_catalogo ]] || ids+="${BASH_REMATCH[1]}"$'\n'
+    done <<<"$bruto"
+  fi
+  if [[ -n "$ids" ]]; then
+    catalogo_estado[$1]=ok; catalogos[$1]=$'\n'"$ids"
+  else
+    catalogo_estado[$1]=indisponivel
+  fi
+}
+anotar_falta() {
+  [[ -n "${faltas[$1]+x}" ]] || contas_com_falta+=("$1")
+  [[ " ${faltas[$1]:-} " == *" $2 "* ]] || faltas[$1]+="${faltas[$1]:+ }$2"
+}
+# Falso só quando a combinação já respondeu "not recognized" ou quando o
+# catálogo da conta foi lido e não traz o modelo. O Argon fica como antes.
+modelo_disponivel() {
+  [[ "$2" != gemini-4-argon-* ]] || return 0
+  if [[ -z "${excluidas["$1 $2"]:-}" ]]; then
+    [[ -n "${catalogo_estado[$1]:-}" ]] || ler_catalogo "$1"
+    [[ "${catalogo_estado[$1]}" == ok && "${catalogos[$1]}" != *$'\n'"$2"$'\n'* ]] || return 0
+  fi
+  anotar_falta "$1" "$2"
+  return 1
+}
+mensagem_faltas() {
+  local c texto=""
+  for c in "${contas_com_falta[@]}"; do texto+="${texto:+; }$c: ${faltas[$c]}"; done
+  echo "nenhuma combinação de conta e modelo está no catálogo do agy; faltam: $texto"
 }
 command -v agy >/dev/null 2>&1 || recusar "agy não instalado" indisponivel
 # Leitura e implementação disputam a mesma trava, inclusive entre contas.
@@ -977,7 +1042,7 @@ conta_tem_argon() {
 }
 selecionar_conta() {
   local n _p _argon melhor="" saldo="" melhor_saldo="" anterior="$conta_usada"
-  sem_argon=0
+  sem_argon=0; fora_catalogo=0
   while IFS=$'\t' read -r n _p _argon; do
     [[ -z "$conta_opt" || "$n" == "$conta_opt" ]] || continue
     [[ -z "${JANGADA_AGY_CONTA_MONTADA:-}" || "$n" == "$JANGADA_AGY_CONTA_MONTADA" ]] || continue
@@ -994,9 +1059,15 @@ selecionar_conta() {
       sem_argon=1
       continue
     fi
+    if ! modelo_disponivel "$n" "$1"; then
+      fora_catalogo=1
+      continue
+    fi
     saldo="$cota_lida"
+    # Depois de um "not recognized" a seleção se repete: a medida entra uma vez.
     cotas_modelos="$(jq -c --arg m "$1" --arg conta "$n" --arg g "$(grupo_do_modelo "$1")" --arg c "$saldo" \
-      '. + [{modelo:$m, conta:$conta, grupo:$g, percentual:(if $c == "" then null else ($c|tonumber) end)}]' <<<"$cotas_modelos")"
+      'if any(.[]; .modelo == $m and .conta == $conta) then . else
+       . + [{modelo:$m, conta:$conta, grupo:$g, percentual:(if $c == "" then null else ($c|tonumber) end)}] end' <<<"$cotas_modelos")"
     if [[ -z "$melhor" ]] || { [[ -n "$saldo" ]] && { [[ -z "$melhor_saldo" ]] || \
          awk -v s="$saldo" -v m="$melhor_saldo" 'BEGIN {exit !(s > m)}'; }; }; then
       melhor="$n"; melhor_saldo="$saldo"
@@ -1118,12 +1189,22 @@ limite_agy=()
 [[ -n "${JANGADA_DELEGAR_ROTEAMENTO_ID:-}" ]] && limite_agy+=(--foreground)
 minimo="${JANGADA_DELEGAR_COTA_MIN:-20}"
 sem_cota=""; sem_cota_codigo=""; atendido=0; cota_primeira=""
-for modelo in "${modelos_agy[@]}"; do
+# Com "repetir", o mesmo modelo é tentado de novo noutra conta; continue passa
+# ao próximo modelo.
+indice_modelo=-1; repetir=0
+while :; do
+  ((repetir)) || indice_modelo=$((indice_modelo + 1))
+  repetir=0
+  ((indice_modelo < ${#modelos_agy[@]})) || break
+  modelo="${modelos_agy[$indice_modelo]}"
   if ((contas_configuradas)); then
     if ! selecionar_conta "$modelo"; then
       if ((sem_argon)); then
         : "${sem_cota:=nenhuma conta habilitada para $modelo: nenhuma conta trouxe o grupo gemini-argon-wtu numa leitura válida e atual do /usage}"
         : "${sem_cota_codigo:=capacidade_incompativel}"
+      elif ((fora_catalogo)); then
+        : "${sem_cota:=modelo fora do catálogo}"
+        : "${sem_cota_codigo:=modelo_fora_do_catalogo}"
       fi
       continue
     fi
@@ -1132,6 +1213,10 @@ for modelo in "${modelos_agy[@]}"; do
       conta_conferida="$conta_usada"
     fi
     log_agy="${JANGADA_AGY_LOG:-$CONTA_AGY_PASTA/log}"
+  elif ! modelo_disponivel "${conta_usada:-principal}" "$modelo"; then
+    : "${sem_cota:=modelo fora do catálogo}"
+    : "${sem_cota_codigo:=modelo_fora_do_catalogo}"
+    continue
   fi
   ler_cota "$modelo"; cota="$cota_lida"
   if ((!contas_configuradas)); then
@@ -1206,6 +1291,30 @@ for modelo in "${modelos_agy[@]}"; do
     recusar "$(head -c 300 "$saida")" entrada_invalida
   fi
   if ((codigo == 124)); then recusar "tempo esgotado (${tempo}s)"; fi
+  # Só a saída de erro e só a linha que traz a frase e o nome pedido como
+  # palavra inteira; a resposta pode trazer texto de fora.
+  if ((codigo)) && [[ "$modelo" != gemini-4-argon-* ]] \
+     && awk -v m="$modelo" 'index($0, "is not recognized as a known model") {
+          resto = $0
+          while ((p = index(resto, m)) > 0) {
+            antes = p > 1 ? substr(resto, p - 1, 1) : ""
+            depois = substr(resto, p + length(m), 1)
+            if (antes !~ /[a-z0-9.-]/ && depois !~ /[a-z0-9.-]/) { achou = 1; exit }
+            resto = substr(resto, p + 1)
+          }
+        } END { exit !achou }' "$saida"; then
+    excluidas["${conta_usada:-principal} $modelo"]=1
+    anotar_falta "${conta_usada:-principal}" "$modelo"
+    echo "jangada-delegar: $modelo fora do catálogo da conta ${conta_usada:-principal}; tentando a próxima combinação" >&2
+    # Com contas, o motivo só vale se a nova seleção não achar outra conta.
+    if ((contas_configuradas)); then
+      repetir=1
+    else
+      : "${sem_cota:=modelo fora do catálogo}"
+      : "${sem_cota_codigo:=modelo_fora_do_catalogo}"
+    fi
+    continue
+  fi
   # O /usage pode dizer que há cota e o agy recusar mesmo assim: vale a recusa.
   if ((codigo)) && grep -qE 'RESOURCE_EXHAUSTED|[Qq]uota reached' "$saida"; then
     : "${sem_cota:=o agy respondeu que a cota de $modelo acabou}"
@@ -1231,6 +1340,7 @@ if ((!atendido)); then
     recusar "nenhuma conta elegível confia em $pasta (contas: $contas_sem_confianca)" destino_proibido
   fi
   modelo="${modelos_agy[0]}"; cota="$cota_primeira"
+  [[ "$sem_cota_codigo" != modelo_fora_do_catalogo ]] || sem_cota="$(mensagem_faltas)"
   recusar "${sem_cota:-nenhuma conta habilitada para a família do modelo}" "${sem_cota_codigo:-capacidade_incompativel}"
 fi
 # Fora de outro isolamento, o agy gravou o log e a conversa na pasta da chamada.
