@@ -494,6 +494,9 @@ conferir "catálogo: a recusa diz o que falta por conta" grep -qF \
 conferir "catálogo: três modelos, uma consulta por conta" \
   test "$(consultas_models conta1),$(consultas_models conta2)" = 1,1
 conferir "catálogo: nenhuma combinação, sem chamada" test ! -e "$tmp/falso/agy.args"
+conferir "catálogo: a recusa com contas fica gravada no registro" jqok -se \
+  'last | .recusa and .codigo_saida == 4 and .motivo_codigo == "modelo_fora_do_catalogo"
+    and (.motivo | contains("conta1: gemini-4-neon-high"))' "$reg"
 
 limpar_contas; limpar_catalogo; uso_conta conta1 0.9; uso_conta conta2 0.9
 catalogo_modelos models-conta1.txt gemini-4-hydrogen-high
@@ -576,6 +579,9 @@ conferir "catálogo padrão: --modelo fixo fora recusa" jqok -e \
   '.codigo_saida == 4 and .motivo_codigo == "modelo_fora_do_catalogo" and .chamadas_executor == 0' "$tmp/saida"
 conferir "catálogo padrão: --modelo fixo diz o que falta" grep -qF 'faltam: principal: gemini-4-neon-high' "$tmp/erro"
 conferir "catálogo padrão: --modelo fixo sem alternativa" test ! -e "$tmp/falso/agy.args"
+conferir "catálogo padrão: a recusa sem contas fica gravada no registro" jqok -se \
+  'last | .recusa and .codigo_saida == 4 and .motivo_codigo == "modelo_fora_do_catalogo"
+    and .conta == "principal" and (.motivo | contains("principal: gemini-4-neon-high"))' "$reg"
 
 limpar_catalogo
 ISOLADO=1 NAO_RECONHECIDO=gemini-4-neon-high delegar --permitir-remoto explorador "mapeie" --json
@@ -1547,6 +1553,10 @@ MODELOS=gemini-4-neon-high OLLAMA_URL="http://127.0.0.1:$porta_ollama" delegar l
   --capacidade analise_documental --permitir-remoto --json --arquivos "$tmp/projeto/doc1.txt"
 conferir "capacidade: modelo fora do catálogo tenta local" jqok -e \
   '.destino == "local" and .codigo_saida == 0 and .tentativas[0].motivo_codigo == "modelo_fora_do_catalogo"' "$tmp/saida"
+conferir "capacidade: a tentativa fora do catálogo fica gravada no registro" jqok -se \
+  '.[-2].destino == "agy" and .[-2].motivo_codigo == "modelo_fora_do_catalogo" and .[-2].codigo_saida == 4
+    and .[-1].destino == "local" and .[-1].tentativas[0].motivo_codigo == "modelo_fora_do_catalogo"
+    and .[-1].roteamento_id == .[-2].roteamento_id' "$reg"
 rm -f "$tmp/falso/models.txt" "$tmp/falso/models.chamadas"
 
 OLLAMA_URL="http://127.0.0.1:$porta_ollama" delegar leitor "compare" \
