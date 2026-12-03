@@ -132,6 +132,7 @@ class Implementacao(unittest.TestCase):
                         XDG_STATE_HOME=str(self.tmp / "estado"), JANGADA_ESTADO=str(self.tmp / "estado/jangada"), XDG_CONFIG_HOME=str(self.tmp / "config"),
                         XDG_CACHE_HOME=str(self.tmp / "cache"), JANGADA_SESSAO="sintetica")
         self.script("agy", '''import json,sys
+if sys.argv[1:] == ["models"]: sys.exit(1)
 if sys.argv[1:] == ["agents"]: print("implementador"); sys.exit()
 if "/usage" in sys.argv:
  print(json.dumps({"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.9}]}]}}})); sys.exit()
@@ -210,6 +211,7 @@ cli=Path.home()/".gemini/antigravity-cli"
 uso=Path(os.environ.get("FALSO_USO") or "/nao-existe")
 for origem in filter(None, os.environ.get("CONTAS_ORIGENS", "").split(":")):
  assert not (Path(origem)/"segredo").exists(), "origem de conta visível: "+origem
+if sys.argv[1:]==["models"]: sys.exit(1)
 if sys.argv[1:]==["agents"]:
  print("explorador\nimplementador\nleitor\npesquisador"); sys.exit()
 conta=(cli/"antigravity-oauth-token").read_text()
@@ -1228,6 +1230,7 @@ pasta=Path(next(c["pasta"] for c in contas if c["nome"]=="conta2"))
         (self.bin / "bwrap").unlink()
         self.script("agy", '''import json,sys
 from pathlib import Path
+if sys.argv[1:] == ["models"]: sys.exit(1)
 if sys.argv[1:] == ["agents"]: print("pesquisador"); sys.exit()
 cfg=Path.home()/".gemini"
 cli=cfg/"antigravity-cli"
@@ -1655,6 +1658,7 @@ print(json.dumps({"status":"SUCCESS","response":"fronteira conferida sem modelo"
         self.assertTrue((kr / "keyring.py.pronto").exists(), "keyring falso não subiu")
         self.script("agy", r'''import json,subprocess,sys
 from pathlib import Path
+if sys.argv[1:] == ["models"]: sys.exit(1)
 if sys.argv[1:] == ["agents"]: print("implementador"); sys.exit()
 if "/usage" in sys.argv:
  print(json.dumps({"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.9}]}]}}})); sys.exit()
@@ -1736,7 +1740,7 @@ print(json.dumps({"status":"SUCCESS","response":"dados.txt:1 valor atualizado","
             fcntl.flock(arq, fcntl.LOCK_EX | fcntl.LOCK_NB)
             p = self.executar(sucesso=False)
             self.assertEqual(json.loads(p.stdout)["motivo_codigo"], "execucao_ocupada")
-        self.script("agy", 'import sys; print("implementador" if sys.argv[1:]==["agents"] else "{}")')
+        self.script("agy", 'import sys; sys.exit(1) if sys.argv[1:]==["models"] else print("implementador" if sys.argv[1:]==["agents"] else "{}")')
         p = self.executar(sucesso=False)
         self.assertEqual(json.loads(p.stdout)["motivo_codigo"], "cota_desconhecida")
         self.script("agy", 'print("leitor")')
@@ -1797,6 +1801,7 @@ print(json.dumps({"status":"SUCCESS","response":"dados.txt:1 valor atualizado","
         (self.bin / "bwrap").unlink()
         self.script("agy", '''import json,sys
 from pathlib import Path
+if sys.argv[1:] == ["models"]: sys.exit(1)
 if sys.argv[1:] == ["agents"]: print("implementador"); sys.exit()
 if "/usage" in sys.argv:
  print(json.dumps({"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.9}]}]}}})); sys.exit()
@@ -1813,6 +1818,7 @@ print(json.dumps({"status":"SUCCESS","response":"dados.txt:1; fronteiras conferi
         self.assertEqual((self.raiz / "dados.txt").read_text(), "valor=1\n")
         self.assertEqual((Path(resultado["pasta"]) / "arquivos/dados.txt").read_text(), "valor=2\n")
         self.script("agy", '''import json,os,sys
+if sys.argv[1:] == ["models"]: sys.exit(1)
 if sys.argv[1:] == ["agents"]:
  print("leitor" if os.environ.get("JANGADA_ISOLADO") else "implementador"); sys.exit()
 if "/usage" in sys.argv:

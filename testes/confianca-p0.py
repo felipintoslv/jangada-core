@@ -119,6 +119,8 @@ else:
         hooks.write_text((REPO / 'agentes/agy/hooks.json').read_text().replace('@JANGADA_CORE_PATH@', str(REPO)))
         self.executavel('agy', """#!/usr/bin/python3
 import os,sqlite3,sys,json
+if sys.argv[1]=='models':
+    raise SystemExit(1)
 if sys.argv[1]=='agents':
     print('leitor');raise SystemExit()
 if '/usage' in sys.argv:
