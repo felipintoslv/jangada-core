@@ -666,7 +666,7 @@ class Cotas(unittest.TestCase):
         casa.confiar(RAIZ, pastas['a'])
         casa.cache_agy(nome='agy-usage-a.json')
         casa.cache_agy(nome='agy-usage-b.json')
-        resposta = casa.router('cotas', JANGADA_DELEGAR_MODELOS='gemini-3.8-flash-high gemini-4-argon-x')
+        resposta = casa.router('cotas', JANGADA_DELEGAR_MODELOS='gemini-4-neon-high gemini-4-argon-x')
         self.assertEqual(resposta.returncode, 0, resposta.stderr)
         documento = lido(casa)
         self.assertEqual([(e['provedor'], e['conta']) for e in documento['provedores']],
@@ -689,7 +689,7 @@ class Cotas(unittest.TestCase):
         sem_argon['command']['data']['groups'].pop()
         casa.cache_agy(nome='agy-usage-a.json')
         casa.cache_agy(sem_argon, nome='agy-usage-b.json')
-        resposta = casa.router('cotas', JANGADA_DELEGAR_MODELOS='gemini-3.8-flash-high gemini-4-argon-x')
+        resposta = casa.router('cotas', JANGADA_DELEGAR_MODELOS='gemini-4-neon-high gemini-4-argon-x')
         self.assertEqual(resposta.returncode, 0, resposta.stderr)
         documento = lido(casa)
         self.assertEqual(grupos(documento, 'agy', 'a')['gemini-argon-wtu']['percentual'], 33.3)
@@ -721,7 +721,7 @@ class Cotas(unittest.TestCase):
                         resposta = subprocess.run(
                             [str(core / 'bin/jangada-router'), 'cotas'], cwd=RAIZ, capture_output=True, text=True,
                             timeout=120, env=casa.env(JANGADA_CORE_PATH=str(core),
-                                                      JANGADA_DELEGAR_MODELOS='gemini-3.8-flash-high gemini-4-argon-x'))
+                                                      JANGADA_DELEGAR_MODELOS='gemini-4-neon-high gemini-4-argon-x'))
                         self.assertEqual(resposta.returncode, 0, resposta.stderr)
                         documentos.append([e for e in lido(casa)['provedores'] if e['provedor'] == 'agy'])
                     self.assertEqual([e['conta'] for e in documentos[0]], ['principal'])
@@ -754,7 +754,7 @@ class Cotas(unittest.TestCase):
             {'command': {}},
             {},
         ]
-        modelos = {'gemini-3.8-flash-high': 'gemini', 'claude-sonnet-5-5-high': '3p', 'gemini-4-argon-x': 'gemini-argon-wtu'}
+        modelos = {'gemini-4-neon-high': 'gemini', 'claude-sonnet-5-5-high': '3p', 'gemini-4-argon-x': 'gemini-argon-wtu'}
         with tempfile.TemporaryDirectory() as pasta:
             for indice, dados in enumerate(variantes):
                 arquivo = pathlib.Path(pasta) / ('v%d.json' % indice)
@@ -768,11 +768,11 @@ class Cotas(unittest.TestCase):
     def test_sem_catalogo_o_percentual_do_json_e_o_da_base(self):
         casa = self.casa()
         arquivo = casa.cache_agy()
-        resposta = casa.router('cotas', JANGADA_DELEGAR_MODELOS='gemini-3.8-flash-high claude-sonnet-5-5-high gemini-4-argon-x')
+        resposta = casa.router('cotas', JANGADA_DELEGAR_MODELOS='gemini-4-neon-high claude-sonnet-5-5-high gemini-4-argon-x')
         self.assertEqual(resposta.returncode, 0, resposta.stderr)
         documento = lido(casa)
         self.assertEqual([e['conta'] for e in documento['provedores'] if e['provedor'] == 'agy'], ['principal'])
-        for modelo, grupo in (('gemini-3.8-flash-high', 'gemini'), ('claude-sonnet-5-5-high', '3p'),
+        for modelo, grupo in (('gemini-4-neon-high', 'gemini'), ('claude-sonnet-5-5-high', '3p'),
                               ('gemini-4-argon-x', 'gemini-argon-wtu')):
             self.assertEqual(grupos(documento)[grupo]['percentual'], float(cota_da_base(modelo, arquivo)))
 

@@ -224,18 +224,18 @@ conferir "caso 1: código 0" [ "$(codigo)" = 0 ]
 conferir "caso 1: imprime o relatório" grep -qx "relatorio em a.sh:1" "$tmp/saida"
 conferir "caso 1: o agy recebe o papel, que o hook do leitor lê" grep -qx explorador "$tmp/falso/agy.papel"
 conferir "caso 1: agente do papel" grep -qx -- explorador "$tmp/falso/agy.args"
-conferir "caso 1: Flash high para o explorador" grep -qx -- gemini-3.8-flash-high "$tmp/falso/agy.args"
+conferir "caso 1: Neon high para o explorador" grep -qx -- gemini-4-neon-high "$tmp/falso/agy.args"
 conferir "caso 1: roda com --sandbox" grep -qx -- --sandbox "$tmp/falso/agy.args"
 conferir "caso 1: roda na pasta atual" [ "$(cat "$tmp/falso/agy.pasta")" = "$tmp/projeto" ]
 
 reg="$tmp/home/.local/state/jangada/delegacoes.jsonl"
 delegar --permitir-remoto verificador "confira"
-conferir "caso 2: Flash high para o verificador" grep -qx -- gemini-3.8-flash-high "$tmp/falso/agy.args"
+conferir "caso 2: Neon high para o verificador" grep -qx -- gemini-4-neon-high "$tmp/falso/agy.args"
 # Antes da primeira, depois de cada uma; o antes da segunda vem do cache.
 conferir "caso 2: cota do antes vem do cache" [ "$(wc -l <"$tmp/falso/usage.chamadas")" = 3 ]
 conferir "caso 2: uma linha por chamada" [ "$(wc -l <"$reg")" = 2 ]
 conferir "caso 2: linha com os campos" jqok -e 'select(.papel == "verificador")
-  | .destino == "agy" and .modelo == "gemini-3.8-flash-high" and .codigo_saida == 0 and .recusa == false
+  | .destino == "agy" and .modelo == "gemini-4-neon-high" and .codigo_saida == 0 and .recusa == false
     and .cota_antes == 90 and .cota_depois == 90 and .palavras == 3 and .tokens_retorno == 5
     and .conversa == "c1" and .pasta != "" and (.segundos | type) == "number"' "$reg"
 
@@ -268,7 +268,7 @@ conferir "caso 3c: registra o modelo usado e a cota do grupo dele" \
 # Argon tem orçamento separado de Flash/Pro, inclusive quando falta um grupo.
 for caso in flash_livre argon_livre flash_ausente argon_ausente flash_invalido argon_invalido flash_sem_argon argon_sem_flash argon_proprio_invalido; do
   flash=0.8; argon=0.9; esperado=0; cota_esperada=80
-  MODELOS=gemini-3.8-flash-high
+  MODELOS=gemini-4-neon-high
   case "$caso" in
     flash_livre) argon=0 ;;
     argon_livre) flash=0; MODELOS=gemini-4-argon-high; cota_esperada=90 ;;
@@ -404,7 +404,7 @@ git -C "$repo_jangada" show aa86739:bin/jangada-delegar >"$tmp/base/jangada-dele
 escolha_flash() {
   limpar_contas
   [[ "$2" == 0 ]] || : >"$tmp/falso/usage-conta2.falha"
-  ISOLADO=1 MODELOS="gemini-3.8-flash-high gemini-4-argon-high" DELEGAR_BIN="$1" \
+  ISOLADO=1 MODELOS="gemini-4-neon-high gemini-4-argon-high" DELEGAR_BIN="$1" \
     delegar --permitir-remoto explorador "mapeie" --json
   jq -c '{codigo_saida, motivo_codigo, conta, modelo, cota_antes, cota_depois, chamadas_executor, cotas_modelos}' "$tmp/saida"
 }
@@ -432,24 +432,26 @@ rm -f "$tmp/home/.cache/jangada/agy-usage.json"
 
 # O /usage diz que há cota, mas o agy responde que acabou: tenta o seguinte.
 rm -f "$tmp/home/.cache/jangada/agy-usage.json"
-TERCEIROS=0.8 ESGOTADO=gemini-3.8-flash-high delegar --permitir-remoto explorador "leia"
+MODELOS="gemini-4-neon-high claude-sonnet-5-5-high" TERCEIROS=0.8 ESGOTADO=gemini-4-neon-high \
+  delegar --permitir-remoto explorador "leia"
 conferir "caso 3d: modelo esgotado na chamada passa ao seguinte" [ "$(codigo)" = 0 ]
 conferir "caso 3d: avisa da troca" grep -q "tentando o próximo modelo" "$tmp/erro"
 conferir "caso 3d: registra o modelo que respondeu" \
   jqok -se 'last | .modelo == "claude-sonnet-5-5-high"' "$reg"
 
 rm -f "$tmp/home/.cache/jangada/agy-usage.json"
-SEMANAL=0 TERCEIROS=0.8 delegar --permitir-remoto explorador "mapeie" --destino agy --modelo gemini-3.8-flash-high --json
+SEMANAL=0 TERCEIROS=0.8 delegar --permitir-remoto explorador "mapeie" --destino agy --modelo gemini-4-neon-high --json
 conferir "modelo explícito: não troca por terceiro com cota" jqok -e \
-  '.codigo_saida == 4 and .modelo == "gemini-3.8-flash-high" and (.cotas_modelos | length) == 1' "$tmp/saida"
+  '.codigo_saida == 4 and .modelo == "gemini-4-neon-high" and (.cotas_modelos | length) == 1' "$tmp/saida"
 conferir "modelo explícito: não chama outro modelo" test ! -e "$tmp/falso/agy.args"
 
 # Sem o grupo dos demais modelos no /usage, a cota deles é desconhecida.
 rm -f "$tmp/home/.cache/jangada/agy-usage.json"
-ESGOTADO=gemini-3.8-flash-high delegar --permitir-remoto explorador "leia"
+MODELOS="gemini-4-neon-high claude-sonnet-5-5-high" ESGOTADO=gemini-4-neon-high \
+  delegar --permitir-remoto explorador "leia"
 conferir "caso 3e: esgotado e sem outro grupo, recusa" [ "$(codigo)" = 4 ]
 conferir "caso 3e: motivo é a cota do primeiro modelo" \
-  jqok -se 'last | .motivo_codigo == "cota_insuficiente" and .modelo == "gemini-3.8-flash-high"' "$reg"
+  jqok -se 'last | .motivo_codigo == "cota_insuficiente" and .modelo == "gemini-4-neon-high"' "$reg"
 
 rm -f "$tmp/home/.cache/jangada/agy-usage.json"
 MODELOS="gemini-3.1-pro-high" delegar --permitir-remoto explorador "leia"
@@ -459,9 +461,9 @@ COTA='"invalida"' TERCEIROS=0.8 delegar --permitir-remoto explorador "leia"
 conferir "cota parcial: grupo ilegível não impede outro válido" [ "$(codigo)" = 0 ]
 conferir "cota parcial: usa somente o grupo válido" grep -qx -- claude-sonnet-5-5-high "$tmp/falso/agy.args"
 rm -f "$tmp/home/.cache/jangada/agy-usage.json"
-MODELOS="claude-sonnet-5-5-high gemini-3.8-flash-high" delegar --permitir-remoto explorador "leia"
+MODELOS="claude-sonnet-5-5-high gemini-4-neon-high" delegar --permitir-remoto explorador "leia"
 conferir "cota parcial: primeiro grupo ausente permite Gemini" [ "$(codigo)" = 0 ]
-conferir "cota parcial: preserva ordem e pula cota desconhecida" grep -qx -- gemini-3.8-flash-high "$tmp/falso/agy.args"
+conferir "cota parcial: preserva ordem e pula cota desconhecida" grep -qx -- gemini-4-neon-high "$tmp/falso/agy.args"
 chamadas_antes="$(wc -l <"$tmp/falso/usage.chamadas")"
 
 rm -f "$tmp/home/.cache/jangada/agy-usage.json"
@@ -519,7 +521,7 @@ conferir "pesquisa: arquivos sem URL recusam antes do modelo" jqok -e \
   '.codigo_saida == 4 and .chamadas_executor == 0 and .motivo_codigo == "destino_proibido"' "$tmp/saida"
 conferir "pesquisa: arquivo local sem URL não chega ao agy" test ! -e "$tmp/falso/agy.args"
 
-delegar leitor "leia" --destino local --modelo gemini-3.8-flash-high
+delegar leitor "leia" --destino local --modelo gemini-4-neon-high
 conferir "modelo: destino local com modelo agy dá código 2" [ "$(codigo)" = 2 ]
 conferir "modelo: combinação inválida não chama agy" test ! -e "$tmp/falso/agy.args"
 delegar leitor "leia" --destino agy --url https://ai.google.dev/
@@ -534,17 +536,17 @@ mkdir -p "$tmp/home/.gemini/antigravity-cli/conversations"
 sqlite3 "$tmp/home/.gemini/antigravity-cli/conversations/c1.db" \
   'create table steps(n); insert into steps values(1),(2),(3),(4),(5);'
 ISOLADO=1 PASSOS=1 delegar --permitir-remoto pesquisador "busque" --destino agy \
-  --modelo gemini-3.8-flash-high --url https://ai.google.dev/ --json
+  --modelo gemini-4-neon-high --url https://ai.google.dev/ --json
 conferir "pesquisa: executor e banco privados" jqok -e \
   '.codigo_saida == 0 and (.registro_ferramentas | length) > 0 and .passos == 2' "$tmp/saida"
 conferir "pesquisa: instrução para parar na ação negada" grep -q \
   'Se uma ferramenta ou comando for negado, pare e informe qual ação foi negada.' "$tmp/falso/agy.args"
 
 rm -f "$tmp/home/.cache/jangada/agy-usage.json"
-ISOLADO=1 TERCEIROS=0.8 ESGOTADO=gemini-3.8-flash-high delegar --permitir-remoto pesquisador \
+ISOLADO=1 TERCEIROS=0.8 ESGOTADO=gemini-4-neon-high delegar --permitir-remoto pesquisador \
   "busque" --destino agy --url https://ai.google.dev/ --json
 conferir "pesquisa: segunda tentativa privada conclui" jqok -e \
-  '.codigo_saida == 0 and .modelo == "claude-sonnet-5-5-high" and .chamadas_executor == 2' "$tmp/saida"
+  '.codigo_saida == 0 and .modelo == "gemini-4-hydrogen-high" and .chamadas_executor == 2' "$tmp/saida"
 conferir "pesquisa: instrução aparece uma vez na segunda tentativa" \
   [ "$(grep -c 'Faça uma busca e abra a fonte pública oficial autorizada' "$tmp/falso/agy.args")" = 1 ]
 rm -f "$tmp/home/.cache/jangada/agy-usage.json"
@@ -555,20 +557,20 @@ printf 'autorizado\nsegunda linha inteira\n' >"$tmp/projeto/subpasta/relatório 
 printf 'literal inteiro\nlinha que também precisa seguir\n' >"$tmp/projeto/subpasta/literal.txt:1-1"
 for papel_privado in leitor redator arquiteto; do
   ISOLADO=1 SUBPASTA=subpasta delegar --permitir-remoto "$papel_privado" "leia" --destino agy \
-    --modelo gemini-3.8-flash-high --json --arquivos 'relatório final.txt'
+    --modelo gemini-4-neon-high --json --arquivos 'relatório final.txt'
   conferir "$papel_privado: nome acentuado relativo à subpasta no executor privado" jqok -e \
     --arg fonte "$tmp/projeto/subpasta/relatório final.txt" \
     '.codigo_saida == 0 and (.registro_ferramentas | length) > 0 and .fontes_autorizadas == [$fonte]' "$tmp/saida"
   conferir "$papel_privado: somente o conteúdo fornecido chega ao pedido" grep -q '2: segunda linha inteira' "$tmp/falso/agy.args"
 done
 ISOLADO=1 delegar --permitir-remoto arquiteto "avalie" --destino agy \
-  --modelo gemini-3.8-flash-high --json --arquivos "$tmp/projeto/subpasta"
+  --modelo gemini-4-neon-high --json --arquivos "$tmp/projeto/subpasta"
 conferir "arquiteto: pasta recusa antes do modelo" jqok -e \
   '.codigo_saida == 4 and .motivo_codigo == "entrada_invalida" and .chamadas_executor == 0' "$tmp/saida"
 conferir "arquiteto: pasta não chega ao agy" test ! -e "$tmp/falso/agy.args"
 python3 -c 'import pathlib,sys; pathlib.Path(sys.argv[1]).write_text("x" * (97 * 1024))' "$tmp/projeto/grande.txt"
 ISOLADO=1 delegar --permitir-remoto arquiteto "avalie" --destino agy \
-  --modelo gemini-3.8-flash-high --json --arquivos "$tmp/projeto/grande.txt"
+  --modelo gemini-4-neon-high --json --arquivos "$tmp/projeto/grande.txt"
 conferir "arquiteto: pedido e fontes acima de 96 KiB recusam antes do modelo" jqok -e \
   '.codigo_saida == 4 and .motivo_codigo == "entrada_invalida" and .chamadas_executor == 0' "$tmp/saida"
 conferir "arquiteto: excesso informa o limite sem chamar agy" bash -c \
@@ -591,7 +593,7 @@ jq '.permissions.deny = ["read_url(negado.example)"]' "$conf_agy" \
   >"$tmp/projeto/subpasta/settings-selecionado.json"
 jq '.trustedWorkspaces = []' "$conf_agy" >"$tmp/conf" && cp "$tmp/conf" "$conf_agy"
 ISOLADO=1 SUBPASTA=subpasta SETTINGS_AGY=settings-selecionado.json delegar --permitir-remoto pesquisador "busque" \
-  --destino agy --modelo gemini-3.8-flash-high --url https://ai.google.dev/ --json
+  --destino agy --modelo gemini-4-neon-high --url https://ai.google.dev/ --json
 conferir "settings: caminho relativo mantém a confiança escolhida após o cd" jqok -e \
   '.codigo_saida == 0 and (.registro_ferramentas | length) > 0' "$tmp/saida"
 conferir "settings: preserva as recusas do arquivo escolhido" jqok -e \
@@ -1193,10 +1195,10 @@ conferir "recusa no Codex: não recomenda Claude" bash -c '! grep -q Claude "$1"
 
 # A lista de compatibilidade precisa de estado privado distinto por tentativa.
 rm -f "$cache_cota"
-ISOLADO=1 COTA=0.9 SEMANAL=0.9 TERCEIROS=0.8 ESGOTADO=gemini-3.8-flash-high RESPOSTA='doc1.txt:1 trecho' \
+ISOLADO=1 COTA=0.9 SEMANAL=0.9 TERCEIROS=0.8 ESGOTADO=gemini-4-neon-high RESPOSTA='doc1.txt:1 trecho' \
   delegar leitor "leia" --destino agy --permitir-remoto --json --arquivos "$tmp/projeto/doc1.txt"
 conferir "compatibilidade: cota esgotada usa outra cópia privada" jqok -e \
-  '.codigo_saida == 0 and .modelo == "claude-sonnet-5-5-high" and (.cotas_modelos | length) == 2' "$tmp/saida"
+  '.codigo_saida == 0 and .modelo == "gemini-4-hydrogen-high" and (.cotas_modelos | length) == 2' "$tmp/saida"
 rm -f "$cache_cota"
 
 # Política nova, sem configuração pessoal: nenhuma chamada local automática.

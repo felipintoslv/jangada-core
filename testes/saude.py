@@ -223,7 +223,7 @@ class Disponibilidade(unittest.TestCase):
             with self.subTest(status=status):
                 self.cache.write_text(json.dumps({'command': {'data': {'groups': grupos}}}))
                 with patch('saude.urllib.request.urlopen', side_effect=OSError()), \
-                        patch.dict(os.environ, JANGADA_DELEGAR_MODELOS='gemini-3.8-flash-high claude-sonnet-5-5-high'):
+                        patch.dict(os.environ, JANGADA_DELEGAR_MODELOS='gemini-4-neon-high claude-sonnet-5-5-high'):
                     self.saude.atualizar()
                 agy = self.saude.listar()[0]
                 self.assertEqual((agy['status'], agy['cota']), (status, cota))
@@ -244,7 +244,7 @@ class Disponibilidade(unittest.TestCase):
         terceiros = {'buckets': [{'id': '3p-5h', 'remaining_fraction': 0.8}]}
         self.cache.write_text(json.dumps({'command': {'data': {'groups': [gemini, terceiros]}}}))
         with patch('saude.urllib.request.urlopen', side_effect=OSError()), \
-                patch.dict(os.environ, JANGADA_DELEGAR_MODELOS='gemini-3.8-flash-high claude-sonnet-5-5-high'):
+                patch.dict(os.environ, JANGADA_DELEGAR_MODELOS='gemini-4-neon-high claude-sonnet-5-5-high'):
             self.saude.atualizar()
         agy = self.saude.listar()[0]
         self.assertEqual((agy['status'], agy['cota']), ('AVAILABLE', 80))
@@ -254,7 +254,7 @@ class Disponibilidade(unittest.TestCase):
                   {'buckets': [{'id': '3p-5h', 'remaining_fraction': 0.8}]}]
         self.cache.write_text(json.dumps({'command': {'data': {'groups': grupos}}}))
         with patch('saude.urllib.request.urlopen', side_effect=OSError()), \
-                patch.dict(os.environ, JANGADA_DELEGAR_MODELOS='gemini-3.8-flash-high'):
+                patch.dict(os.environ, JANGADA_DELEGAR_MODELOS='gemini-4-neon-high'):
             self.saude.atualizar()
         self.assertEqual(self.saude.listar()[0]['status'], 'UNKNOWN')
 

@@ -8,10 +8,10 @@
      para fora.
    - Com escolha remota explícita e fontes autorizadas nesta tarefa, leitor
      e redator podem usar `--destino agy --permitir-remoto --modelo
-     gemini-3.8-flash-high --arquivos FONTES`. Recebem somente o texto extraído,
+     gemini-4-neon-high --arquivos FONTES`. Recebem somente o texto extraído,
      sem ferramentas ou MCP. Falha local nunca autoriza essa escolha.
    - `pesquisador` usa `jangada-delegar pesquisador "pedido" --destino agy
-     --permitir-remoto --modelo gemini-3.8-flash-high --url URL_OFICIAL`,
+     --permitir-remoto --modelo gemini-4-neon-high --url URL_OFICIAL`,
      sem `--arquivos`. Exija busca, abertura, URL, data e trecho sustentado.
    - `arquiteto` usa `--destino agy --permitir-remoto --arquivos FONTES`.
      Aceita somente arquivos regulares e faixas `ARQUIVO:INI-FIM`, sem
@@ -39,7 +39,7 @@
      tarefa pequena e bem especificada; sem a opção, não chame.
      `jangada-delegar implementador` edita somente cópia
      isolada, com base exata, fontes, arquivos permitidos e critérios. Modelo
-     fixo `gemini-3.8-flash-high`, sem terminal ou alternativa automática.
+     fixo `gemini-4-neon-high`, sem terminal ou alternativa automática.
      Teto de 3 chamadas por tarefa; `saida_invalida` conta no teto. Acabado o
      teto, termine à mão e registre no corpo do commit quais linhas são suas.
      Inspecione e aceite pelo hash; teste antes da revisão independente.

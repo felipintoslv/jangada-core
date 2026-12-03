@@ -139,14 +139,14 @@ case "$papel" in
 esac
 if [[ -n "$executor_contrato" ]]; then
   [[ "$papel" == implementador && -z "$capacidade"  ]] || uso
-  JANGADA_DELEGAR_MODELOS=gemini-3.8-flash-high
+  JANGADA_DELEGAR_MODELOS=gemini-4-neon-high
 fi
 read -ra modelos_agy <<<"$JANGADA_DELEGAR_MODELOS"
 [[ -z "$modelo_opt" ]] || modelos_agy=("$modelo_opt")
 if ((${#urls[@]})); then
   [[ "$papel" == pesquisador && "$destino_opt" == agy && -z "$capacidade" && ${#arquivos[@]} == 0 ]] || uso
 fi
-[[ -z "$executor_contrato" || -z "$modelo_opt" || "$modelo_opt" == gemini-3.8-flash-high ]] || uso
+[[ -z "$executor_contrato" || -z "$modelo_opt" || "$modelo_opt" == gemini-4-neon-high ]] || uso
 ((${#modelos_agy[@]})) || { echo "jangada-delegar: JANGADA_DELEGAR_MODELOS vazio" >&2; exit 2; }
 
 perfil_delegar="${JANGADA_DELEGAR:-agy}"

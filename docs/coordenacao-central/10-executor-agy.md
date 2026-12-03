@@ -8,7 +8,7 @@ um nome declarado não comprova identidade, autoridade ou modelo real.
 
 ## Adoção opcional do implementador
 
-O autor padrão escreve. O implementador `gemini-3.8-flash-high` é uma opção
+O autor padrão escreve. O implementador `gemini-4-neon-high` é uma opção
 que o coordenador liga no pedido da tarefa. Vale só para tarefa pequena e bem
 especificada: arquivos exatos, critério testável e nenhum caso extremo de
 formato, como parsing de CSV com aspas. Sem a opção no pedido, o autor não
@@ -93,7 +93,7 @@ exatos também listados em `--permitidos`; o controlador os cria vazios na cópi
 Não há autorização de diretório, glob, exclusão ou mudança de permissões.
 `--prazo` vai de 1 a 600 segundos; o padrão é 360.
 
-O modelo é sempre `gemini-3.8-flash-high`. A lista de alternativas da delegação
+O modelo é sempre `gemini-4-neon-high`. A lista de alternativas da delegação
 de leitura não se aplica. `--modelo` só aceita esse valor. Confiança, catálogo,
 cota, prazo e registrador são reaproveitados. Uma trava global disputa a conta
 existente entre leitura e implementação; concorrência é recusada, sem fila ou
@@ -199,7 +199,7 @@ montado, registre o bloqueio e pare, sem configurar permissões pessoais.
 
 ## Verificação da MOD-03
 
-A opção `--modelo gemini-3.8-flash-high` fixa o executor sem alternativa.
+A opção `--modelo gemini-4-neon-high` fixa o executor sem alternativa.
 Flash/Pro usam seu próprio grupo de cota; Argon esgotado ou ausente não bloqueia
 Flash. Grupo desconhecido não recebe cota emprestada. A implementação delimitada
 continua exigindo base exata, inspeção e aceite pelo hash, antes dos testes e da
@@ -219,7 +219,7 @@ Fixe o modelo e autorize somente a página pública necessária, por exemplo:
 
 ```sh
 jangada-delegar pesquisador "Busque e abra a documentação oficial" \
-  --destino agy --permitir-remoto --modelo gemini-3.8-flash-high \
+  --destino agy --permitir-remoto --modelo gemini-4-neon-high \
   --url https://ai.google.dev/gemini-api/docs/google-search --json
 ```
 

@@ -16,7 +16,7 @@ import tempfile
 from urllib.parse import urlsplit
 import uuid
 
-MODELO = "gemini-3.8-flash-high"
+MODELO = "gemini-4-neon-high"
 LIMITE = 2 * 1024 * 1024
 PAPEL_PRIVADO = """---
 name: implementador

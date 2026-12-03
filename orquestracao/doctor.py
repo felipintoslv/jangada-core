@@ -92,7 +92,7 @@ class Doctor:
         self.codex = Path(os.environ.get('CODEX_HOME', self.casa / '.codex'))
         padroes = {'JANGADA_CORE_PATH': str(RAIZ), 'JANGADA_CANAL': 'main',
                    'JANGADA_LOCAL_MODELO': 'qwen3:4b', 'JANGADA_OLLAMA_URL': 'http://localhost:11434',
-                   'JANGADA_DELEGAR_MODELOS': 'gemini-3.8-flash-high claude-sonnet-5-5-high gpt-oss-120b-medium',
+                   'JANGADA_DELEGAR_MODELOS': 'gemini-4-neon-high gemini-4-hydrogen-high claude-sonnet-5-5-high',
                    'JANGADA_CODEX_COTA_MIN': '25', 'JANGADA_DELEGAR_COTA_MIN': '20',
                    'JANGADA_DELEGAR_CACHE': '5'}
         self.valores = {k: os.environ.get(k, v) for k, v in padroes.items()}

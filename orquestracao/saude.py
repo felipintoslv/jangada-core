@@ -215,7 +215,7 @@ class Saude:
                     if isinstance(b.get('id'), str) and b.get('disabled') is not True:
                         cotas.setdefault(b['id'].split('-')[0], []).append(b.get('remaining_fraction'))
             modelos = os.environ.get(
-                'JANGADA_DELEGAR_MODELOS', 'gemini-3.8-flash-high claude-sonnet-5-5-high gpt-oss-120b-medium').split()
+                'JANGADA_DELEGAR_MODELOS', 'gemini-4-neon-high gemini-4-hydrogen-high claude-sonnet-5-5-high').split()
             usados = [cotas[g] for g in {'gemini' if m.startswith('gemini-') else '3p' for m in modelos}
                       if g in cotas and cotas[g] and all(
                           type(c) in (int, float) and math.isfinite(c) and 0 <= c <= 1 for c in cotas[g])]

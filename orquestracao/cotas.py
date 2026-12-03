@@ -140,7 +140,7 @@ def grupo_do_modelo(modelo):
 
 def grupos_esperados(argon):
     modelos = os.environ.get('JANGADA_DELEGAR_MODELOS',
-                             'gemini-3.8-flash-high claude-sonnet-5-5-high gpt-oss-120b-medium').split()
+                             'gemini-4-neon-high gemini-4-hydrogen-high claude-sonnet-5-5-high').split()
     resultado = []
     for modelo in modelos:
         grupo = grupo_do_modelo(modelo)

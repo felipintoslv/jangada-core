@@ -60,7 +60,7 @@ cotas() {
 }
 # delegacao CONTA PERCENTUAL DATA [MODELO]: uma linha do delegacoes.jsonl.
 delegacao() {
-  jq -nc --arg c "$1" --arg p "$2" --arg d "$3" --arg m "${4:-gemini-3.8-flash-high}" \
+  jq -nc --arg c "$1" --arg p "$2" --arg d "$3" --arg m "${4:-gemini-4-neon-high}" \
     '{data: $d, destino: "agy", conta: $c, modelo: $m, cota_depois: ($p | tonumber)}' >>"$estado/delegacoes.jsonl"
 }
 limpar_medidas() { rm -f "$estado/cotas.json" "$estado/delegacoes.jsonl"; }
@@ -145,7 +145,7 @@ with open(sys.argv[1], "a") as f:
     cheio = json.dumps({"destino": "local", "texto": "x" * 1000}) + "\n"
     for _ in range(17500):
         f.write(cheio)
-    f.write(json.dumps({"destino": "agy", "modelo": "gemini-3.8-flash-high", "conta": "conta2", "texto": "y" * (2 << 20)}) + "\n")
+    f.write(json.dumps({"destino": "agy", "modelo": "gemini-4-neon-high", "conta": "conta2", "texto": "y" * (2 << 20)}) + "\n")
 PY
 delegacao conta1 50 2026-10-24T09:00:00-03:00
 conferir "medida anterior aos últimos 16 MiB do delegacoes.jsonl ainda conta" \

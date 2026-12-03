@@ -208,7 +208,7 @@ hooks ou ferramentas externas. Mais detalhes em `docs/codex.md`.
 
 Os perfis `claude-codex` e `codex-claude` seguem a mesma regra: `leitor` e
 `redator` com `--destino local --arquivos FONTES`; `pesquisador` com
-`--destino agy --permitir-remoto --modelo gemini-3.8-flash-high --url URL_OFICIAL`,
+`--destino agy --permitir-remoto --modelo gemini-4-neon-high --url URL_OFICIAL`,
 sem `--arquivos`. Os demais papéis usam `--destino agy --permitir-remoto
 --arquivos FONTES`. O protocolo da abertura e o da retomada
 trazem essa regra. O `jangada-delegar --capacidade` seleciona destinos para
@@ -906,8 +906,8 @@ Testes de 27/09/2026, agy 1.2.12:
   (`{"entries": [{"path": PASTA}]}`, lida um nível abaixo). A pasta
   `~/.gemini/config/agents/` sozinha não é lida.
 - `model:` aceita só `flash`, `pro` ou `inherit`. Com o nome completo
-  (`gemini-3.8-flash-low`) o agente some sem aviso. O esforço vai na
-  chamada: `agy -p ... --agent PAPEL --model gemini-3.8-flash-low`.
+  (`gemini-4-neon-high`) o agente some sem aviso. O esforço vai na
+  chamada: `agy -p ... --agent PAPEL --model gemini-4-neon-high`.
 - **`--agent` com nome desconhecido não falha**: cai no agente padrão, com
   todas as ferramentas. Só o log diz (`Agent "x" not found, falling back to
   default`). Confira com `agy agents` antes da chamada, como fazem o
@@ -959,7 +959,7 @@ Testes de 27/09/2026, agy 1.2.12:
 Pegadinhas conferidas na MOD-03, em 23/10/2026:
 
 - `ReadUrlContent` sem autorização do domínio fica em `denied_actions`.
-  Use `pesquisador --destino agy --permitir-remoto --modelo gemini-3.8-flash-high
+  Use `pesquisador --destino agy --permitir-remoto --modelo gemini-4-neon-high
   --url URL_OFICIAL`, sem `--arquivos`: a regra `read_url(dominio)` vale apenas na configuração
   privada da chamada, com as recusas pessoais preservadas.
 - `read_url_content` salva o corpo em `brain/CONVERSA/.system_generated/steps/N/content.md`.
@@ -1102,7 +1102,7 @@ Prompts e protocolos são registrados antes de iniciar ou retomar a sessão.
 - Selecione modelo e esforço do autor na abertura; `modelos_tarefa` protegido
   conserva a escolha na restauração, sem executar `.comando`.
 - `jangada-delegar implementador` exige base SHA exata, fontes, arquivos
-  permitidos e critérios. Modelo fixo: `gemini-3.8-flash-high`, sem alternativa.
+  permitidos e critérios. Modelo fixo: `gemini-4-neon-high`, sem alternativa.
 - A cópia é somente leitura, com montagens graváveis de arquivos individuais.
   Um bind de arquivo impede rename; se a ferramenta depender disso, registre
   falha sem liberar o diretório. Novos arquivos vêm criados vazios na cópia.

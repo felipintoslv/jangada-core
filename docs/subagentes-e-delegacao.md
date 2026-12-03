@@ -35,7 +35,7 @@ O mapa das pastas está na seção Estrutura do [README](../README.md).
 | redator | clareza e regras de texto do `AGENTS.md` | haiku |
 | supervisor | fidelidade de relatório intermediário às fontes | haiku |
 
-No agy, `--modelo gemini-3.8-flash-high` fixa o executor econômico por tarefa,
+No agy, `--modelo gemini-4-neon-high` fixa o executor econômico por tarefa,
 sem alternativa automática. Sem essa opção, permanece a lista de compatibilidade
 `JANGADA_DELEGAR_MODELOS`. Catálogo e cota não comprovam execução.
 
@@ -257,9 +257,9 @@ flowchart LR
 
 ```sh
 jangada-delegar leitor "Extraia o prazo" --destino agy --permitir-remoto \
-  --modelo gemini-3.8-flash-high --arquivos contrato.txt:10-25
+  --modelo gemini-4-neon-high --arquivos contrato.txt:10-25
 jangada-delegar pesquisador "Busque e abra a documentação oficial" \
-  --destino agy --permitir-remoto --modelo gemini-3.8-flash-high \
+  --destino agy --permitir-remoto --modelo gemini-4-neon-high \
   --url https://ai.google.dev/gemini-api/docs/google-search
 ```
 
@@ -287,7 +287,8 @@ modelo, grupo e percentual consultado. `registro_ferramentas` aponta o estado
 privado do cliente, incluindo conversas e registros para conferir ferramentas.
 Nenhum texto do modelo comprova busca ou abertura: confira esses registros,
 a URL, a data e o trecho lido. Ação negada sempre resulta em recusa.
-Resultado do Flash e aceite por hash não significam testes ou revisão aprovados.
+Resultado do implementador econômico do agy e aceite por hash não significam
+testes ou revisão aprovados.
 
 ### Destino agy
 
@@ -363,7 +364,7 @@ flowchart TD
   Ao testar o comando do worktree, use os recursos da instalação protegida
   quando os hooks reais apontarem a ela. Não regrave hooks nem amplie permissões.
 - Os modelos vêm de `JANGADA_DELEGAR_MODELOS`, em ordem de preferência
-  (padrão `gemini-3.8-flash-high claude-sonnet-5-5-high gpt-oss-120b-medium`).
+  (padrão `gemini-4-neon-high gemini-4-hydrogen-high claude-sonnet-5-5-high`).
   O modelo com cota desconhecida ou abaixo de `JANGADA_DELEGAR_COTA_MIN`
   (20%) é pulado. Se o agy responder que a cota acabou, o comando tenta o
   seguinte. Sem nenhum modelo atendido, recusa com o motivo do primeiro.

@@ -231,7 +231,7 @@ print(json.dumps({"status":"SUCCESS","response":"dados.txt:1 fonte.txt:1 identid
 
     def delegar_conta(self, *args, sucesso=True):
         p = self.chamar("explorador", "Leia dados.txt", "--destino", "agy", "--permitir-remoto",
-                        "--modelo", "gemini-3.8-flash-high", "--json", *args, sucesso=sucesso)
+                        "--modelo", "gemini-4-neon-high", "--json", *args, sucesso=sucesso)
         self.assertNotIn("AUTORIZACAO_RECUSADA", p.stderr, p.stderr)
         return p
 
@@ -373,7 +373,7 @@ print(json.dumps({"status":"SUCCESS","response":"dados.txt:1 fonte.txt:1 identid
         codigo = r'''import json,os,subprocess
 from pathlib import Path
 raiz=Path(os.environ["JANGADA_TESTE_REPO"])
-args=[str(raiz/"bin/jangada-delegar"),"explorador","Leia","--destino","agy","--permitir-remoto","--modelo","gemini-3.8-flash-high","--json"]
+args=[str(raiz/"bin/jangada-delegar"),"explorador","Leia","--destino","agy","--permitir-remoto","--modelo","gemini-4-neon-high","--json"]
 p=subprocess.run(args,capture_output=True,text=True)
 assert p.returncode==0,p.stderr
 r=json.loads(p.stdout)
@@ -439,7 +439,7 @@ assert p.returncode!=0 and "indisponível nesta sessão" in p.stderr,p.stderr
     def test_contas_mod03_recebe_permissoes_selecionadas(self):
         self.contas()
         p = self.chamar("leitor", "Leia", "--destino", "agy", "--permitir-remoto", "--conta", "conta2",
-                       "--modelo", "gemini-3.8-flash-high", "--arquivos", "fonte.txt", "--json")
+                       "--modelo", "gemini-4-neon-high", "--arquivos", "fonte.txt", "--json")
         resultado = json.loads(p.stdout)
         registro = Path(resultado["registro_ferramentas"])
         self.assertEqual(resultado["conta"], "conta2")
@@ -462,7 +462,7 @@ assert p.returncode!=0 and "indisponível nesta sessão" in p.stderr,p.stderr
         resultado = json.loads(self.executar("--conta", "conta2").stdout)
         self.assertIn("identidade=conta2", (Path(resultado["pasta"]) / "relatorio.md").read_text())
         p = self.chamar("leitor", "Leia", "--destino", "agy", "--permitir-remoto", "--conta", "conta1",
-                        "--modelo", "gemini-3.8-flash-high", "--arquivos", "fonte.txt", "--json")
+                        "--modelo", "gemini-4-neon-high", "--arquivos", "fonte.txt", "--json")
         self.assertEqual(json.loads(p.stdout)["conta"], "conta1")
 
     def test_ocultar_contas_so_as_de_fora_da_casa(self):
@@ -751,11 +751,11 @@ pasta=Path(next(c["pasta"] for c in contas if c["nome"]=="conta2"))
         # Lista conferida na base de T1, antes de acrescentar contas.
         # Desde o lote de credenciais, o provedor vai explícito na frente.
         esperado = ["--provedor", "agy", "--", "agy", "-p", "Leia\n\nSe uma ferramenta ou comando for negado, pare e informe qual ação foi negada.",
-                    "--agent", "explorador", "--model", "gemini-3.8-flash-high", "--sandbox",
+                    "--agent", "explorador", "--model", "gemini-4-neon-high", "--sandbox",
                     "--output-format", "json", "--print-timeout", "300s"]
         for conta in ([], ["--conta", "principal"]):
             p = subprocess.run(["bash", str(arvore / "bin/jangada-delegar"), "explorador", "Leia",
-                                "--destino", "agy", "--permitir-remoto", "--modelo", "gemini-3.8-flash-high", *conta],
+                                "--destino", "agy", "--permitir-remoto", "--modelo", "gemini-4-neon-high", *conta],
                                cwd=self.raiz, env=ambiente, capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(json.loads(Path(ambiente["FALSO_ARGUMENTOS"]).read_text()), esperado)

@@ -42,7 +42,7 @@ JANGADA_CODEX_PRINCIPAL_MODELO="${JANGADA_CODEX_PRINCIPAL_MODELO:-}"
 JANGADA_CODEX_COTA_MIN="${JANGADA_CODEX_COTA_MIN:-25}"
 # Modelos do agy na delegação, em ordem de tentativa: o seguinte entra quando
 # a cota do anterior acaba. Os gemini-* dividem uma cota; os demais, outra.
-JANGADA_DELEGAR_MODELOS="${JANGADA_DELEGAR_MODELOS:-gemini-3.8-flash-high claude-sonnet-5-5-high gpt-oss-120b-medium}"
+JANGADA_DELEGAR_MODELOS="${JANGADA_DELEGAR_MODELOS:-gemini-4-neon-high gemini-4-hydrogen-high claude-sonnet-5-5-high}"
 # Delegação local explicitamente escolhida, para leitor e redator.
 JANGADA_LOCAL_MODELO="${JANGADA_LOCAL_MODELO:-qwen3:4b}"
 JANGADA_LOCAL_CTX="${JANGADA_LOCAL_CTX:-8192}"
