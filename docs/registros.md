@@ -537,8 +537,8 @@ resultado.
   (`file:///home/u/Projetos/jangada`); 1.3 traz o remoto git e 1.4 o ramo.
 - **Tokens:** não há esquema publicado. O que se vê decodificando o
   protobuf sem o `.proto`:
-  - `gen_metadata.data`, campo 1.19: nome do modelo (`gemini-3.8-flash` em
-    5.187 das 5.197 chamadas);
+  - `gen_metadata.data`, campo 1.19: nome do modelo (em 5.187 das 5.197
+    chamadas, `gemini-3.8-flash`, removido do catálogo em 01/12/2026);
   - campo 1.4: inteiros nos campos 1, 2, 3, 5, 6, 9 e 10. Em 5.182 chamadas
     vale 3 = 9 + 10, o que sugere saída total = raciocínio + resposta. O
     campo 1 fica constante na conversa, o 5 cresce como cache lido, o 2
@@ -728,7 +728,7 @@ subagente tem `.db` próprio.
 - **Exemplo:**
 
   ```json
-  {"data":"2026-09-27T09:10:00-03:00","sessao":"jangada","projeto":"jangada","pasta":"/home/u/Projetos/jangada","papel":"explorador","destino":"agy","modelo":"gemini-3.8-flash-low","segundos":41,"codigo_saida":0,"palavras":250,"tokens_retorno":420,"passos":18,"tokens_agy":61000,"cota_antes":93.87,"cota_depois":93.87,"recusa":false,"motivo":"","conversa":"..."}
+  {"data":"2026-09-27T09:10:00-03:00","sessao":"jangada","projeto":"jangada","pasta":"/home/u/Projetos/jangada","papel":"explorador","destino":"agy","modelo":"gemini-4-neon-high","segundos":41,"codigo_saida":0,"palavras":250,"tokens_retorno":420,"passos":18,"tokens_agy":61000,"cota_antes":93.87,"cota_depois":93.87,"recusa":false,"motivo":"","conversa":"..."}
   ```
 
 - **Campos:**
@@ -742,7 +742,7 @@ subagente tem `.db` próprio.
     com catálogo, `null` até a conta ser escolhida e ativada (uma recusa
     anterior à seleção não nomeia conta) e nos outros destinos. Opcional em
     registros anteriores.
-  - `modelo`: Flash com o esforço do papel (no agy) ou modelo local (ex.: `qwen3:4b`).
+  - `modelo`: modelo do agy (ex.: `gemini-4-neon-high`) ou modelo local (ex.: `qwen3:4b`).
   - `codigo_saida`: 0 atendida, 4 recusada.
   - `versao_registro`: 3 nos registros com seleção por capacidade e recusas
     estruturadas; campos anteriores continuam disponíveis.
