@@ -26,6 +26,8 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/jangada-config"
 
 reg_dir="$JANGADA_ESTADO/coordenadores"
+# Modelo fixo do coordenador agy; nucleo/coordenadores.py guarda o mesmo nome.
+modelo_agy=gemini-4-hydrogen-high
 
 erro() { echo "jangada-coordenador: $1" >&2; exit "${2:-1}"; }
 
@@ -168,22 +170,23 @@ executar_codex() {
 }
 
 # Consultas auxiliares não pertencem à atuação e não atualizam seus hooks.
-# A cota Argon é separada da Flash; catálogo sozinho não comprova execução.
-# O catálogo traz id, tabulação e nome legível: só o id vale.
+# Catálogo sozinho não comprova execução; o id vem antes da tabulação e do
+# nome legível. O modelo usa as janelas gemini-weekly e gemini-5h do /usage;
+# janela com disabled true não conta, como no cota_do_grupo do delegar.
 conferir_agy() {
   local raiz="$1" catalogo uso
   catalogo="$(cd "$raiz" && timeout 65 env -u JANGADA_SESSAO -u JANGADA_COORDENADOR \
     JANGADA_HOOK_DESLIGADO=1 agy models 2>/dev/null)" \
-    && grep -E $'^gemini-4-argon-high(\t|$)' <<<"$catalogo" >/dev/null \
-    || { echo "jangada-coordenador: gemini-4-argon-high ausente ou catálogo indisponível; nenhuma sessão criada" >&2; return 1; }
+    && grep -E "^${modelo_agy}("$'\t'"|\$)" <<<"$catalogo" >/dev/null \
+    || { echo "jangada-coordenador: $modelo_agy ausente ou catálogo indisponível; nenhuma sessão criada" >&2; return 1; }
   uso="$(cd "$raiz" && timeout 65 env -u JANGADA_SESSAO -u JANGADA_COORDENADOR \
     JANGADA_HOOK_DESLIGADO=1 agy -p /usage --output-format json --print-timeout 60s 2>/dev/null)" \
     && jq -se 'length == 1 and (.[0] | [.command.data.groups[]?.buckets[]?
-      | select((.id | type == "string") and (.id | startswith("gemini-argon-")))
+      | select((.id == "gemini-weekly" or .id == "gemini-5h") and .disabled != true)
       | .remaining_fraction]
       | length > 0 and all(.[]; type == "number" and isfinite and . >= 0.2 and . <= 1))' \
       <<<"$uso" >/dev/null 2>&1 \
-    || { echo "jangada-coordenador: cota de gemini-4-argon-high desconhecida ou abaixo de 20%; nenhuma sessão criada, sem alternativa de modelo" >&2; return 1; }
+    || { echo "jangada-coordenador: cota de $modelo_agy (grupo gemini) desconhecida ou abaixo de 20%; nenhuma sessão criada, sem alternativa de modelo" >&2; return 1; }
 }
 
 abrir() {
@@ -193,7 +196,7 @@ abrir() {
   case "$provedor" in
     claude) esperado=opus ;;
     codex) esperado=gpt-6-astra ;;
-    agy) esperado=gemini-4-argon-high; funcao=coordenador ;;
+    agy) esperado="$modelo_agy"; funcao=coordenador ;;
     *) erro "provedor deve ser claude, codex ou agy" 2 ;;
   esac
   [[ -z "$modelo" || "$modelo" == "$esperado" ]] || erro "modelo do coordenador $provedor deve ser $esperado; sem alternativa" 2
@@ -212,7 +215,7 @@ abrir() {
   if [[ "$provedor" == codex ]]; then
     cmd=("$JANGADA_CORE_PATH/bin/jangada-coordenador" --executar-codex)
   elif [[ "$provedor" == agy ]]; then
-    cmd=("$PROVEDOR_COMANDO" --model gemini-4-argon-high --prompt-interactive "$(texto_inicial)")
+    cmd=("$PROVEDOR_COMANDO" --model "$modelo_agy" --prompt-interactive "$(texto_inicial)")
   else
     cmd=("$PROVEDOR_COMANDO" --model opus "$(texto_inicial)")
   fi

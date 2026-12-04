@@ -19,8 +19,11 @@ REGISTROS_MAX = 4096
 LINHA_MAX = 200
 ONDE_PAROU_MAX = 2000
 ESTADOS = ('iniciado', 'trabalhando', 'aguardando', 'concluido', 'encerrado')
-MODELOS = {'claude': 'opus', 'codex': 'gpt-6-astra', 'agy': 'gemini-4-argon-high'}
+MODELOS = {'claude': 'opus', 'codex': 'gpt-6-astra', 'agy': 'gemini-4-hydrogen-high'}
 PROVEDORES = tuple(MODELOS)
+# Aceitos só na leitura: o Argon saiu do catálogo do agy em 02/12/2026 e a
+# retomada regrava o registro com o modelo atual.
+MODELOS_LEGADOS = {'agy': ('gemini-4-argon-high',)}
 ANSI = re.compile('\x1b\\[[0-?]*[ -/]*[@-~]')
 CONTROLE = re.compile('[\x00-\x1f\x7f-\x9f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]')
 # Como CONTROLE, mas preserva a quebra de linha do texto de várias linhas.
@@ -252,8 +255,9 @@ def ler_registro(fd, sessao):
     if (not isinstance(dados, dict) or dados.get('sessao') != sessao
             or not (texto(dados, 'projeto') or '').startswith('/')
             or dados.get('provedor') not in PROVEDORES
-            or ('modelo' in dados and dados['modelo'] != MODELOS.get(dados.get('provedor')))
-            or (dados.get('provedor') == 'agy' and dados.get('modelo') != MODELOS['agy'])
+            or (('modelo' in dados or dados.get('provedor') == 'agy')
+                and dados.get('modelo') != MODELOS.get(dados.get('provedor'))
+                and dados.get('modelo') not in MODELOS_LEGADOS.get(dados.get('provedor'), ()))
             or (dados.get('atuacao_id') is not None and not identidade(dados))
             or ('ciclo' in dados and dados['ciclo'] not in ('aberta', 'encerrada'))
             or ('estado' in dados and dados['estado'] not in ESTADOS)

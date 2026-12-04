@@ -110,12 +110,14 @@ with tempfile.TemporaryDirectory(prefix='jangada-registros-') as tmp:
         assert json.loads((pasta / 'seguro--coordenador.json').read_text()) == encerrado
         assert not list(pasta.rglob('.reg.*'))
         for provedor, modelo in (('claude', 'opus'), ('codex', 'gpt-6-astra'),
-                                 ('agy', 'gemini-4-argon-high')):
+                                 ('agy', 'gemini-4-hydrogen-high')):
             valido = dict(sessao='modelo--coordenador', projeto=str(pasta), provedor=provedor)
-            for valor in (None, modelo, 'modelo-invalido'):
+            # O Argon antigo vale só na leitura do agy.
+            for valor in (None, modelo, 'modelo-invalido', 'gemini-4-argon-high'):
                 dados = dict(valido, modelo=valor) if valor is not None else valido
                 gravar(fd, 'modelo--coordenador.json', dados)
-                esperado = valor == modelo or (valor is None and provedor != 'agy')
+                esperado = (valor == modelo or (valor is None and provedor != 'agy')
+                            or (valor == 'gemini-4-argon-high' and provedor == 'agy'))
                 try:
                     lido = ler_registro(fd, 'modelo--coordenador')
                 except ValueError:
@@ -405,20 +407,26 @@ import json, os, sys, tty
 from pathlib import Path
 pasta = Path(os.environ['FALSO_DIR'])
 if sys.argv[1:] == ['models']:
-    # Formato do agy 1.4.11: aviso inicial e id, tabulação e nome por linha.
-    print((pasta / 'argon.catalogo').read_text() if (pasta / 'argon.catalogo').exists()
-          else 'Fetching available models...\ngemini-4-argon-medium\tGemini 4 Argon (Medium)\n'
-               'gemini-4-argon-high\tGemini 4 Argon (High)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)')
+    # Formato do agy de 02/12/2026: aviso inicial e id, tabulação e nome por linha.
+    print((pasta / 'agy.catalogo').read_text() if (pasta / 'agy.catalogo').exists()
+          else 'Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\n'
+               'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-carbon-low\tGemini 4 Carbon (Low)\n'
+               'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)')
     sys.exit(0)
 if '-p' in sys.argv:
     assert sys.argv[sys.argv.index('-p') + 1] == '/usage'
-    if (pasta / 'argon.uso').exists():
-        print((pasta / 'argon.uso').read_text())
+    if (pasta / 'agy.uso').exists():
+        print((pasta / 'agy.uso').read_text())
         sys.exit(0)
-    cota = float((pasta / 'argon.cota').read_text()) if (pasta / 'argon.cota').exists() else 1
-    print(json.dumps({'command': {'data': {'groups': [{'buckets': [
-        {'id': 'gemini-argon-wtu-weekly', 'remaining_fraction': cota},
-        {'id': 'gemini-wtu-weekly', 'remaining_fraction': 0}]}]}}}))
+    def cota(nome):
+        arq = pasta / nome
+        return float(arq.read_text()) if arq.exists() else 1
+    # O grupo 3p zerado prova que só o grupo gemini decide.
+    print(json.dumps({'command': {'data': {'groups': [
+        {'buckets': [{'id': 'gemini-weekly', 'remaining_fraction': cota('agy.cota'), 'disabled': None},
+                     {'id': 'gemini-5h', 'remaining_fraction': cota('agy.cota5h'), 'disabled': None}]},
+        {'buckets': [{'id': '3p-weekly', 'remaining_fraction': 0},
+                     {'id': '3p-5h', 'remaining_fraction': 0}]}]}}}))
     sys.exit(0)
 if Path('.falhar-cliente').exists():
     print('modelo indisponível na partida do agy', file=sys.stderr)
@@ -1275,64 +1283,87 @@ rodar "$repo_jangada/bin/jangada-coordenador" --finalizar vazia--coordenador >"$
 conferir "finalização sem tarefas informa zero e não cria documentos no projeto" \
   bash -c '[[ "$1" = 0 && "$(cat "$2")" == *"pendências preservadas: 0"* && -z "$(find "$3" -mindepth 1 -print -quit)" ]]' _ "$?" "$tmp/saida" "$tmp/vazia"
 
-# Argon usa o mesmo contexto e mantém a atuação após interrupção.
-mkdir -p "$tmp/argon"
-cmd_argon=("$repo_jangada/bin/jangada-coordenador" --projeto "$tmp/argon" --provedor agy)
-rodar "${cmd_argon[@]}" --modelo invalido >"$tmp/saida" 2>&1
-conferir "Argon: modelo diferente é recusado antes de criar sessão" test "$?" = 2
-conferir "Argon: recusa não cria registro" test ! -e "$reg/argon--coordenador.json"
-printf 'gemini-4-argon-medium' >"$tmp/argon.catalogo"
-rodar "${cmd_argon[@]}" >"$tmp/saida" 2>&1
-conferir "Argon: modelo indisponível recusa sem tentar outro" test "$?" = 1
-conferir "Argon: modelo ausente não cria registro" test ! -e "$reg/argon--coordenador.json"
+# Hydrogen usa o mesmo contexto e mantém a atuação após interrupção.
+mkdir -p "$tmp/hydrogen"
+cmd_hydrogen=("$repo_jangada/bin/jangada-coordenador" --projeto "$tmp/hydrogen" --provedor agy)
+rodar "${cmd_hydrogen[@]}" --modelo invalido >"$tmp/saida" 2>&1
+conferir "Hydrogen: modelo diferente é recusado antes de criar sessão" test "$?" = 2
+conferir "Hydrogen: recusa não cria registro" test ! -e "$reg/hydrogen--coordenador.json"
+rodar "${cmd_hydrogen[@]}" --modelo gemini-4-argon-high >"$tmp/saida" 2>&1
+conferir "Hydrogen: --modelo do Argon recusa com uso inválido" test "$?" = 2
+conferir "Hydrogen: --modelo do Argon não cria registro" test ! -e "$reg/hydrogen--coordenador.json"
+printf 'Fetching available models...\ngemini-4-argon-high\tGemini 4 Argon (High)\n' >"$tmp/agy.catalogo"
+rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
+conferir "Hydrogen: catálogo só com o Argon recusa" test "$?" = 1
+conferir "Hydrogen: catálogo só com o Argon não cria registro" test ! -e "$reg/hydrogen--coordenador.json"
+conferir "Hydrogen: recusa do catálogo cita o Hydrogen" grep -q 'gemini-4-hydrogen-high ausente' "$tmp/saida"
+printf 'gemini-4-hydrogen-medium' >"$tmp/agy.catalogo"
+rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
+conferir "Hydrogen: modelo indisponível recusa sem tentar outro" test "$?" = 1
+conferir "Hydrogen: modelo ausente não cria registro" test ! -e "$reg/hydrogen--coordenador.json"
 # O nome legível depois da tabulação não serve de id, nem id que só começa igual.
-printf 'Fetching available models...\ngemini-4-argon-high-preview\tGemini 4 Argon (High)\nx\tgemini-4-argon-high\n' >"$tmp/argon.catalogo"
-rodar "${cmd_argon[@]}" >"$tmp/saida" 2>&1
-conferir "Argon: id parecido ou só no nome legível recusa" test "$?" = 1
-conferir "Argon: id parecido não cria registro" test ! -e "$reg/argon--coordenador.json"
-rm "$tmp/argon.catalogo"
+printf 'Fetching available models...\ngemini-4-hydrogen-high-preview\tGemini 4 Hydrogen (High)\nx\tgemini-4-hydrogen-high\n' >"$tmp/agy.catalogo"
+rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
+conferir "Hydrogen: id parecido ou só no nome legível recusa" test "$?" = 1
+conferir "Hydrogen: id parecido não cria registro" test ! -e "$reg/hydrogen--coordenador.json"
+rm "$tmp/agy.catalogo"
 for cota_invalida in 0.19 -1 1.1 nan; do
-  printf '%s' "$cota_invalida" >"$tmp/argon.cota"
-  rodar "${cmd_argon[@]}" >"$tmp/saida" 2>&1
-  conferir "Argon: cota $cota_invalida recusa" test "$?" = 1
-  conferir "Argon: cota $cota_invalida não cria registro" test ! -e "$reg/argon--coordenador.json"
+  printf '%s' "$cota_invalida" >"$tmp/agy.cota"
+  rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
+  conferir "Hydrogen: cota $cota_invalida recusa" test "$?" = 1
+  conferir "Hydrogen: cota $cota_invalida não cria registro" test ! -e "$reg/hydrogen--coordenador.json"
 done
-for uso_invalido in '{' '{}' '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-wtu-weekly","remaining_fraction":1}]}]}}}'; do
-  printf '%s' "$uso_invalido" >"$tmp/argon.uso"
-  rodar "${cmd_argon[@]}" >"$tmp/saida" 2>&1
-  conferir "Argon: cota desconhecida não usa grupo Flash" test "$?" = 1
+rm "$tmp/agy.cota"
+printf '0.19' >"$tmp/agy.cota5h"
+rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
+conferir "Hydrogen: gemini-5h abaixo de 20% recusa" test "$?" = 1
+conferir "Hydrogen: gemini-5h abaixo de 20% não cria registro" test ! -e "$reg/hydrogen--coordenador.json"
+rm "$tmp/agy.cota5h"
+# Sem janela ativa do grupo gemini a cota é desconhecida: 3p, o Argon antigo
+# e janelas desligadas não decidem.
+for uso_invalido in '{' '{}' \
+  '{"command":{"data":{"groups":[{"buckets":[{"id":"3p-weekly","remaining_fraction":1},{"id":"3p-5h","remaining_fraction":1}]}]}}}' \
+  '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-argon-wtu-weekly","remaining_fraction":1}]}]}}}' \
+  '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":1,"disabled":true},{"id":"gemini-5h","remaining_fraction":1,"disabled":true}]}]}}}'; do
+  printf '%s' "$uso_invalido" >"$tmp/agy.uso"
+  rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
+  conferir "Hydrogen: cota desconhecida recusa ($uso_invalido)" test "$?" = 1
+  conferir "Hydrogen: cota desconhecida não cria registro ($uso_invalido)" test ! -e "$reg/hydrogen--coordenador.json"
 done
-rm "$tmp/argon.uso"
-printf '0' >"$tmp/argon.cota"
-rodar "${cmd_argon[@]}" >"$tmp/saida" 2>&1
-conferir "Argon: cota zero recusa antes de criar registro" test "$?" = 1
-conferir "Argon: cota zero não abre sessão" bash -c '! "$@" has-session -t =argon--coordenador 2>/dev/null' _ env TMUX_TMPDIR="$sock" tmux -L jangada
-conferir "Argon: cota zero explica bloqueio sem alternativa" grep -q 'cota.*gemini-4-argon-high' "$tmp/saida"
-printf '1' >"$tmp/argon.cota"
-rodar "${cmd_argon[@]}" >"$tmp/saida" 2>&1
-conferir "Argon: abertura com cliente falso" test "$?" = 0
-conferir "Argon: cliente recebeu argumentos" esperar test -s "$tmp/agy.args"
-conferir "Argon: modelo exato, mesmo contexto e permissões do cliente" \
+rm "$tmp/agy.uso"
+printf '0' >"$tmp/agy.cota"
+rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
+conferir "Hydrogen: cota zero recusa antes de criar registro" test "$?" = 1
+conferir "Hydrogen: cota zero não abre sessão" bash -c '! "$@" has-session -t =hydrogen--coordenador 2>/dev/null' _ env TMUX_TMPDIR="$sock" tmux -L jangada
+conferir "Hydrogen: cota zero explica bloqueio sem alternativa" grep -q 'cota.*gemini-4-hydrogen-high' "$tmp/saida"
+printf '1' >"$tmp/agy.cota"
+# A janela de 5 horas zerada e desligada não conta; 3p zerado não decide.
+printf '%s' '{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":1},{"id":"gemini-5h","remaining_fraction":0,"disabled":true}]},{"buckets":[{"id":"3p-weekly","remaining_fraction":0}]}]}}}' >"$tmp/agy.uso"
+rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
+conferir "Hydrogen: abertura com cliente falso" test "$?" = 0
+rm "$tmp/agy.uso"
+conferir "Hydrogen: cliente recebeu argumentos" esperar test -s "$tmp/agy.args"
+conferir "Hydrogen: modelo exato, mesmo contexto e permissões do cliente" \
   python3 - "$tmp/agy.args" "$prompt_inicial" <<'PYTEST'
 import sys
 from pathlib import Path
 assert Path(sys.argv[1]).read_bytes().split(b'\0')[:-1] == [
-    b'--model', b'gemini-4-argon-high', b'--prompt-interactive', sys.argv[2].encode()]
+    b'--model', b'gemini-4-hydrogen-high', b'--prompt-interactive', sys.argv[2].encode()]
 PYTEST
-argon_reg="$reg/argon--coordenador.json"
-argon_id="$(jq -r .atuacao_id "$argon_reg")"
-argon_antes="$(cat "$argon_reg")"
-rodar "${cmd_argon[@]}" >"$tmp/saida" 2>&1
-conferir "Argon: repetição preserva registro vivo" test "$?:$(cat "$argon_reg")" = "0:$argon_antes"
-hook_argon() {
-  printf '%s' "$2" | rodar env JANGADA_COORDENADOR=argon--coordenador JANGADA_ATUACAO_ID="$argon_id" "${@:3}" "$repo_jangada/bin/jangada-hook-agy" "$1"
+hydrogen_reg="$reg/hydrogen--coordenador.json"
+hydrogen_id="$(jq -r .atuacao_id "$hydrogen_reg")"
+hydrogen_antes="$(cat "$hydrogen_reg")"
+rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
+conferir "Hydrogen: repetição preserva registro vivo" test "$?:$(cat "$hydrogen_reg")" = "0:$hydrogen_antes"
+hook_hydrogen() {
+  printf '%s' "$2" | rodar env JANGADA_COORDENADOR=hydrogen--coordenador JANGADA_ATUACAO_ID="$hydrogen_id" "${@:3}" "$repo_jangada/bin/jangada-hook-agy" "$1"
 }
 for origem in claude codex; do
   printf '{"prompt":"evento alheio"}' \
-    | rodar env JANGADA_COORDENADOR=argon--coordenador JANGADA_ATUACAO_ID="$argon_id" \
+    | rodar env JANGADA_COORDENADOR=hydrogen--coordenador JANGADA_ATUACAO_ID="$hydrogen_id" \
       JANGADA_COORDENADOR_PROVEDOR="$origem" "$repo_jangada/bin/jangada-hook-$origem" trabalhando
-  conferir "$origem com origem explícita não altera registro Argon" \
-    test "$(cat "$argon_reg")" = "$argon_antes"
+  conferir "$origem com origem explícita não altera registro Hydrogen" \
+    test "$(cat "$hydrogen_reg")" = "$hydrogen_antes"
 done
 # A sessão tmux da atuação exporta JANGADA_COORDENADOR_PROVEDOR=agy, e um
 # Claude ou Codex aberto dentro dela herda a variável. Cada hook declara o
@@ -1340,57 +1371,96 @@ done
 for origem in claude codex; do
   for evento in inicio trabalhando aguardando concluido fim; do
     printf '{"prompt":"evento herdado","last_assistant_message":"evento herdado","source":"startup","reason":"prompt_input_exit"}' \
-      | rodar env JANGADA_COORDENADOR=argon--coordenador JANGADA_ATUACAO_ID="$argon_id" \
+      | rodar env JANGADA_COORDENADOR=hydrogen--coordenador JANGADA_ATUACAO_ID="$hydrogen_id" \
         JANGADA_COORDENADOR_PROVEDOR=agy "$repo_jangada/bin/jangada-hook-$origem" "$evento"
-    conferir "$origem $evento com origem herdada agy não altera registro Argon" \
-      test "$(cat "$argon_reg")" = "$argon_antes"
+    conferir "$origem $evento com origem herdada agy não altera registro Hydrogen" \
+      test "$(cat "$hydrogen_reg")" = "$hydrogen_antes"
   done
 done
-hook_argon inicio '{"modelName":"gemini-4-argon-high"}' >/dev/null
-conferir "Argon: SessionStart conserva identidade e ciclo aberto" \
-  jq -e --arg id "$argon_id" '.estado == "iniciado" and .atuacao_id == $id and .ciclo == "aberta"' "$argon_reg"
-hook_argon trabalhando '{"modelName":"gemini-4-argon-high"}' >/dev/null
-conferir "Argon: PreInvocation registra trabalhando" test "$(jq -r .estado "$argon_reg")" = trabalhando
-argon_antes="$(cat "$argon_reg")"
+hook_hydrogen inicio '{"modelName":"gemini-4-hydrogen-high"}' >/dev/null
+conferir "Hydrogen: SessionStart conserva identidade e ciclo aberto" \
+  jq -e --arg id "$hydrogen_id" '.estado == "iniciado" and .atuacao_id == $id and .ciclo == "aberta"' "$hydrogen_reg"
+hook_hydrogen trabalhando '{"modelName":"gemini-4-hydrogen-high"}' >/dev/null
+conferir "Hydrogen: PreInvocation registra trabalhando" test "$(jq -r .estado "$hydrogen_reg")" = trabalhando
+hydrogen_antes="$(cat "$hydrogen_reg")"
 for payload in '{"fullyIdle":false}' '{}' '{"fullyIdle":null}' '{"fullyIdle":"true"}' '{"fullyIdle":1}'; do
-  hook_argon concluido "$payload" >/dev/null
-  conferir "Argon: Stop sem ociosidade comprovada ($payload) preserva registro" test "$(cat "$argon_reg")" = "$argon_antes"
+  hook_hydrogen concluido "$payload" >/dev/null
+  conferir "Hydrogen: Stop sem ociosidade comprovada ($payload) preserva registro" test "$(cat "$hydrogen_reg")" = "$hydrogen_antes"
 done
 for extra in JANGADA_HOOK_DESLIGADO=1 JANGADA_ISOLADO=1 JANGADA_AGY_PAPEL=arquiteto JANGADA_ATUACAO_ID=velha; do
-  hook_argon concluido '{"fullyIdle":true}' "$extra" >/dev/null
-  conferir "Argon: $extra não altera o pai" test "$(cat "$argon_reg")" = "$argon_antes"
+  hook_hydrogen concluido '{"fullyIdle":true}' "$extra" >/dev/null
+  conferir "Hydrogen: $extra não altera o pai" test "$(cat "$hydrogen_reg")" = "$hydrogen_antes"
 done
-hook_argon concluido '{"fullyIdle":true,"terminationReason":"NO_TOOL_CALL"}' >/dev/null
-conferir "Argon: resposta pronta mantém atuação aberta" \
-  jq -e --arg id "$argon_id" '.estado == "concluido" and .ciclo == "aberta" and .atuacao_id == $id and .ultima_linha == "turno concluído"' "$argon_reg"
-hook_argon trabalhando '{}' >/dev/null
-hook_argon concluido '{"fullyIdle":true,"terminationReason":"ERROR","error":"falha sintética"}' >/dev/null
-conferir "Argon: erro permanece visível sem encerrar atuação" \
-  jq -e '.estado == "concluido" and .ciclo == "aberta" and .ultima_linha == "erro: falha sintética"' "$argon_reg"
-hook_argon trabalhando '{}' >/dev/null
-hook_argon concluido '{"fullyIdle":true,"terminationReason":"USER_CANCELED"}' >/dev/null
-conferir "Argon: interrupção do turno conserva ciclo e identidade" \
-  jq -e --arg id "$argon_id" '.estado == "concluido" and .ciclo == "aberta" and .atuacao_id == $id and .ultima_linha == "turno interrompido"' "$argon_reg"
+hook_hydrogen concluido '{"fullyIdle":true,"terminationReason":"NO_TOOL_CALL"}' >/dev/null
+conferir "Hydrogen: resposta pronta mantém atuação aberta" \
+  jq -e --arg id "$hydrogen_id" '.estado == "concluido" and .ciclo == "aberta" and .atuacao_id == $id and .ultima_linha == "turno concluído"' "$hydrogen_reg"
+hook_hydrogen trabalhando '{}' >/dev/null
+hook_hydrogen concluido '{"fullyIdle":true,"terminationReason":"ERROR","error":"falha sintética"}' >/dev/null
+conferir "Hydrogen: erro permanece visível sem encerrar atuação" \
+  jq -e '.estado == "concluido" and .ciclo == "aberta" and .ultima_linha == "erro: falha sintética"' "$hydrogen_reg"
+hook_hydrogen trabalhando '{}' >/dev/null
+hook_hydrogen concluido '{"fullyIdle":true,"terminationReason":"USER_CANCELED"}' >/dev/null
+conferir "Hydrogen: interrupção do turno conserva ciclo e identidade" \
+  jq -e --arg id "$hydrogen_id" '.estado == "concluido" and .ciclo == "aberta" and .atuacao_id == $id and .ultima_linha == "turno interrompido"' "$hydrogen_reg"
 # A trava da delegação pode estar ocupada; abertura não espera por ela nem a retém.
 exec 8>"$estado/agentes/.agy-execucao.lock"
 flock -n 8
-conferir "Argon: saída voluntária termina o processo" tm send-keys -t =argon--coordenador: x
-conferir "Argon: sessão termina sem fechar ciclo" esperar bash -c '! "$@" has-session -t =argon--coordenador 2>/dev/null' _ env TMUX_TMPDIR="$sock" tmux -L jangada
-rodar "${cmd_argon[@]}" >"$tmp/saida" 2>&1
-conferir "Argon: retoma sem disputar trava de filho" test "$?" = 0
+conferir "Hydrogen: saída voluntária termina o processo" tm send-keys -t =hydrogen--coordenador: x
+conferir "Hydrogen: sessão termina sem fechar ciclo" esperar bash -c '! "$@" has-session -t =hydrogen--coordenador 2>/dev/null' _ env TMUX_TMPDIR="$sock" tmux -L jangada
+rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
+conferir "Hydrogen: retoma sem disputar trava de filho" test "$?" = 0
 exec 8>&-
-conferir "Argon: processo retomado iniciou" esperar test -s "$tmp/agy.args"
-conferir "Argon: retomada conserva identidade" test "$(jq -r .atuacao_id "$argon_reg")" = "$argon_id"
-rodar "$repo_jangada/bin/jangada-coordenador" --finalizar argon--coordenador >"$tmp/saida" 2>&1
-conferir "Argon: finalizar vivo recusa" test "$?" = 2
-tm send-keys -t =argon--coordenador: x
-esperar bash -c '! "$@" has-session -t =argon--coordenador 2>/dev/null' _ env TMUX_TMPDIR="$sock" tmux -L jangada
-rodar "$repo_jangada/bin/jangada-coordenador" --finalizar argon--coordenador >"$tmp/saida" 2>&1
-conferir "Argon: finalização voluntária arquiva atuação" test "$?:$(jq -r .ciclo "$argon_reg")" = 0:encerrada
-argon_antes="$(cat "$argon_reg")"
-hook_argon trabalhando '{}' >/dev/null
-conferir "Argon: hook atrasado não reabre ciclo" test "$(cat "$argon_reg")" = "$argon_antes"
-rm "$tmp/argon.cota"
+conferir "Hydrogen: processo retomado iniciou" esperar test -s "$tmp/agy.args"
+conferir "Hydrogen: retomada conserva identidade" test "$(jq -r .atuacao_id "$hydrogen_reg")" = "$hydrogen_id"
+rodar "$repo_jangada/bin/jangada-coordenador" --finalizar hydrogen--coordenador >"$tmp/saida" 2>&1
+conferir "Hydrogen: finalizar vivo recusa" test "$?" = 2
+tm send-keys -t =hydrogen--coordenador: x
+esperar bash -c '! "$@" has-session -t =hydrogen--coordenador 2>/dev/null' _ env TMUX_TMPDIR="$sock" tmux -L jangada
+rodar "$repo_jangada/bin/jangada-coordenador" --finalizar hydrogen--coordenador >"$tmp/saida" 2>&1
+conferir "Hydrogen: finalização voluntária arquiva atuação" test "$?:$(jq -r .ciclo "$hydrogen_reg")" = 0:encerrada
+hydrogen_antes="$(cat "$hydrogen_reg")"
+hook_hydrogen trabalhando '{}' >/dev/null
+conferir "Hydrogen: hook atrasado não reabre ciclo" test "$(cat "$hydrogen_reg")" = "$hydrogen_antes"
+
+# Registro agy gravado antes da troca guarda o Argon: a consulta o mostra como
+# qualquer outro, os hooks o atualizam e a retomada regrava com o Hydrogen.
+mkdir -p "$tmp/antigo"
+antigo_reg="$reg/antigo--coordenador.json"
+antigo_id=0123456789abcdef0123456789abcdef
+gravar_antigo() {
+  jq -n --arg p "$tmp/antigo" --arg id "$antigo_id" --arg m "$1" '{sessao:"antigo--coordenador", projeto:$p,
+    provedor:"agy", modelo:$m, ciclo:"aberta", estado:"concluido", atuacao_id:$id, ultima_linha:"turno concluído",
+    desde:"2026-10-30T12:00:00-03:00", atualizado:"2026-10-30T12:05:00-03:00"}' >"$antigo_reg"
+  chmod 600 "$antigo_reg"
+}
+consulta_antigo() {
+  rodar "$repo_jangada/bin/jangada-agentes" --coordenadores-json \
+    | jq -ce '.coordenadores[] | select(.sessao == "antigo--coordenador")'
+}
+gravar_antigo gemini-4-hydrogen-high
+antigo_atual="$(consulta_antigo)"
+gravar_antigo gemini-4-argon-high
+conferir "agy antigo: consulta não recusa o registro com o Argon" test -n "$(consulta_antigo)"
+conferir "agy antigo: consulta sai igual à do registro novo" test "$(consulta_antigo)" = "$antigo_atual"
+conferir "agy antigo: consulta mostra a atuação retomável" \
+  jq -e '.provedor == "agy" and .ciclo == "aberta" and .retomavel == true' <<<"$antigo_atual"
+printf '{}' | rodar env JANGADA_COORDENADOR=antigo--coordenador JANGADA_ATUACAO_ID="$antigo_id" \
+  "$repo_jangada/bin/jangada-hook-agy" trabalhando >/dev/null
+conferir "agy antigo: hook atualiza o registro com o Argon" \
+  jq -e '.estado == "trabalhando" and .modelo == "gemini-4-argon-high"' "$antigo_reg"
+rm -f "$tmp/agy.args"
+rodar "$repo_jangada/bin/jangada-coordenador" --projeto "$tmp/antigo" --provedor agy >"$tmp/saida" 2>&1
+conferir "agy antigo: retoma o registro antigo" test "$?" = 0
+conferir "agy antigo: retomada abre com o Hydrogen" esperar test -s "$tmp/agy.args"
+conferir "agy antigo: retomada passa o modelo exato" \
+  python3 -c 'import sys; assert open(sys.argv[1], "rb").read().split(b"\0")[:2] == [b"--model", b"gemini-4-hydrogen-high"]' "$tmp/agy.args"
+conferir "agy antigo: retomada conserva identidade e regrava o modelo" \
+  jq -e --arg id "$antigo_id" '.atuacao_id == $id and .desde == "2026-10-30T12:00:00-03:00" and .modelo == "gemini-4-hydrogen-high" and .ciclo == "aberta"' "$antigo_reg"
+tm send-keys -t =antigo--coordenador: x
+esperar bash -c '! "$@" has-session -t =antigo--coordenador 2>/dev/null' _ env TMUX_TMPDIR="$sock" tmux -L jangada
+rodar "$repo_jangada/bin/jangada-coordenador" --finalizar antigo--coordenador >/dev/null 2>&1
+conferir "agy antigo: finalização encerra a atuação retomada" test "$(jq -r .ciclo "$antigo_reg")" = encerrada
+rm "$tmp/agy.cota"
 
 if ((falhas)); then
   echo "$falhas falha(s)"
