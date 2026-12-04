@@ -12,8 +12,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import uuid
 
 sys.dont_write_bytecode = True
 LIMITE_STDERR = 64 * 1024
@@ -87,6 +89,30 @@ def drenar(fd, destino):
         while bloco := leitura.read(8192):
             destino.extend(bloco)
             del destino[:-LIMITE_STDERR]
+
+
+def preparar_chamada(raiz, base, temporario, ambiente, modelo):
+    """Comando e ambiente do Codex pelo jangada-isolar, como na revisão do jangada-validar.
+
+    Já isolado, o jangada-isolar executa direto. Fora, monta o bwrap: a casa e
+    o estado do isolamento ficam em BASE, longe do CODEX_HOME temporário, que o
+    isolador cobre com a pasta da sessão e recebe por cima a cópia do login.
+    """
+    casa = pathlib.Path(base) / 'casa'
+    trabalho = pathlib.Path(base) / 'trabalho'
+    for pasta in (casa, trabalho):
+        pasta.mkdir(mode=0o700)
+    ambiente.update(HOME=str(casa), XDG_STATE_HOME=str(casa / '.local/state'),
+                    XDG_CONFIG_HOME=str(casa / '.config'), XDG_CACHE_HOME=str(casa / '.cache'),
+                    XDG_DATA_HOME=str(casa / '.local/share'), CODEX_HOME=str(temporario),
+                    JANGADA_CORE_PATH=str(raiz), JANGADA_SESSAO='delegacao-codex-' + uuid.uuid4().hex)
+    for nome in ('JANGADA_ISOLADO', 'JANGADA_MARCA_ISOLADO', 'JANGADA_ISOLAR_CONCEDIDOS', 'XDG_RUNTIME_DIR'):
+        if nome in os.environ:
+            ambiente[nome] = os.environ[nome]
+    saida = trabalho / 'relatorio.md'
+    comando = [str(raiz / 'bin/jangada-isolar'), '--', str(raiz / 'bin/jangada-codex'), '--revisar', '--',
+               'codex', '--model', modelo, '--output-last-message', str(saida), '--json']
+    return comando, trabalho, saida
 
 
 def executar(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
@@ -166,18 +192,13 @@ def executar_uma(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
         return recusar('erro_execucao')
 
     try:
-        with sinais_codex(), ambiente_codex() as (temporario, ambiente, trava):
-            ambiente['JANGADA_CORE_PATH'] = str(raiz)
-            for nome in ('JANGADA_ISOLADO', 'JANGADA_MARCA_ISOLADO'):
-                if nome in os.environ:
-                    ambiente[nome] = os.environ[nome]
-            saida = pathlib.Path(temporario) / 'relatorio.md'
+        with sinais_codex(), ambiente_codex() as (temporario, ambiente, trava), \
+                tempfile.TemporaryDirectory(prefix='codex-', dir=pasta) as base:
+            comando, trabalho, saida = preparar_chamada(raiz, base, temporario, ambiente, resultado['modelo'])
             with (pathlib.Path(temporario) / 'eventos.jsonl').open('w+b') as eventos:
                 leitura, escrita = os.pipe()
                 try:
-                    processo = subprocess.Popen([str(raiz / 'bin/jangada-codex'), '--revisar', '--', 'codex',
-                                                '--model', resultado['modelo'], '--output-last-message', str(saida),
-                                                '--json'], cwd=temporario, env=ambiente,
+                    processo = subprocess.Popen(comando, cwd=trabalho, env=ambiente,
                                                stdin=subprocess.PIPE, stdout=eventos, stderr=escrita,
                                                start_new_session=False, pass_fds=(trava,))
                 except BaseException:
