@@ -2,7 +2,7 @@
 name: otimizador
 description: Identifica gargalos de desempenho, complexidade algorítmica desnecessária, leituras redundantes e uso excessivo de memória. Devolve lista com caminho:linha. Não edita arquivos.
 subagent: true
-model: flash
+model: inherit
 tools:
   - view_file
   - list_dir

@@ -2,7 +2,7 @@
 name: supervisor
 description: Compara relatório intermediário de baixo risco com as fontes e devolve parecer estruturado, sem editar ou aprovar entrega final.
 subagent: true
-model: flash
+model: inherit
 tools:
   - view_file
   - list_dir

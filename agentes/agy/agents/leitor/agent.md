@@ -2,7 +2,7 @@
 name: leitor
 description: Lê documentos longos (PDF, planilhas, relatórios) sem editar nada e devolve só os trechos pedidos, com página ou célula. Use no lugar de ler o documento inteiro no contexto principal.
 subagent: true
-model: flash
+model: inherit
 tools:
   - view_file
   - list_dir

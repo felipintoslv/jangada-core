@@ -31,8 +31,8 @@ campo() { cabeca "$1" | sed -n "s/^$2: //p"; }
 
 # O catálogo instalado só lê; a escrita existe apenas no papel privado do controlador.
 impl=agentes/agy/agents/implementador/agent.md
-conferir "implementador global: subagente leitor Flash sem MCP" \
-  [ "$(campo "$impl" subagent),$(campo "$impl" model),$(campo "$impl" inheritMcp)" = true,flash,false ]
+conferir "implementador global: subagente leitor sem MCP, modelo herdado" \
+  [ "$(campo "$impl" subagent),$(campo "$impl" model),$(campo "$impl" inheritMcp)" = true,inherit,false ]
 conferir "implementador global: somente ferramenta de leitura" \
   [ "$(cabeca "$impl" | sed -n 's/^  - //p' | paste -sd,)" = view_file ]
 PYTHONDONTWRITEBYTECODE=1 python3 - "$repo_jangada" >"$tmp/implementador.md" <<'PY'
@@ -41,8 +41,8 @@ sys.path.insert(0, sys.argv[1] + '/delegacao')
 from implementacao import PAPEL_PRIVADO
 print(PAPEL_PRIVADO)
 PY
-conferir "implementador privado: executor Flash sem MCP" \
-  [ "$(campo "$tmp/implementador.md" subagent),$(campo "$tmp/implementador.md" model),$(campo "$tmp/implementador.md" inheritMcp)" = false,flash,false ]
+conferir "implementador privado: executor sem MCP, modelo herdado" \
+  [ "$(campo "$tmp/implementador.md" subagent),$(campo "$tmp/implementador.md" model),$(campo "$tmp/implementador.md" inheritMcp)" = false,inherit,false ]
 conferir "implementador privado: somente ferramentas de arquivo, sem comandos ou subagentes" \
   [ "$(cabeca "$tmp/implementador.md" | sed -n 's/^  - //p' | sort | paste -sd,)" = multi_replace_file_content,replace_file_content,view_file,write_to_file ]
 
@@ -57,8 +57,8 @@ for p in "${papeis[@]}"; do
   conferir "$p: corpo começa por título H1" bash -c '[[ "$(sed -n "/./{p;q}" <<<"$1")" == "# "* ]]' _ "$(corpo "$a")"
   conferir "$p: modelo do Claude" [ "$(campo "$c" model)" = "${modelo_claude[$p]}" ]
   # O agy descarta em silêncio o agente com model fora de flash, pro ou
-  # inherit; o esforço (low, medium, high) vai na chamada.
-  conferir "$p: modelo do agy é flash" [ "$(campo "$a" model)" = flash ]
+  # inherit e ignora o campo na execução: o modelo vem do --model da chamada.
+  conferir "$p: modelo do agy é herdado" [ "$(campo "$a" model)" = inherit ]
   conferir "$p: subagente no agy" [ "$(campo "$a" subagent)" = true ]
   conferir "$p: nenhuma ferramenta de escrita no Claude" \
     bash -c '! grep -qE "^tools:.*\b(Edit|Write|NotebookEdit|Agent)\b" "$1"' _ "$c"
@@ -67,10 +67,17 @@ for p in "${papeis[@]}"; do
   conferir "$p: exige citar a origem" grep -qE 'caminho:linha|URL|p\. N' "$c"
   conferir "$p: não edita" grep -q 'Não crie, edite, mova nem apague arquivos' "$c"
 done
+# Nenhum papel do agy fixa modelo próprio; o --model do apoio vai na chamada.
+conferir "agy: todo agente instalado herda o modelo" \
+  bash -c '! grep -h "^model:" agentes/agy/agents/*/agent.md | grep -vx "model: inherit"'
+conferir "agy: cabeçalhos montados pela implementação herdam o modelo" \
+  bash -c 'grep -q "^model: inherit$" delegacao/implementacao.py && ! grep -E "model: (flash|pro)|model: gemini" delegacao/implementacao.py'
+conferir "agy: o delegar manda o --model junto do --agent" \
+  grep -q -- '--agent "$papel" --model "$modelo"' bin/jangada-delegar
 designer_agy=agentes/agy/agents/designer/agent.md
 conferir "designer: existe somente no agy" test -r "$designer_agy" -a ! -e agentes/claude/agents/designer.md
 conferir "designer: nome e modelo do agy" \
-  [ "$(campo "$designer_agy" name),$(campo "$designer_agy" model),$(campo "$designer_agy" subagent)" = designer,flash,true ]
+  [ "$(campo "$designer_agy" name),$(campo "$designer_agy" model),$(campo "$designer_agy" subagent)" = designer,inherit,true ]
 conferir "designer: ferramentas exatas de leitura no agy" \
   [ "$(cabeca "$designer_agy" | sed -n 's/^  - //p' | sort | paste -sd,)" = find_by_name,grep_search,list_dir,view_file ]
 conferir "designer: não usa run_command no agy" designer_sem_comandos "$designer_agy"

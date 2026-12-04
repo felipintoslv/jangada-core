@@ -2,7 +2,7 @@
 name: redator
 description: Revisa clareza, concisão e conformidade de documentação, comentários e relatórios com as regras do AGENTS.md (sem travessões, sem enchimento). Devolve lista com caminho:linha. Não edita arquivos.
 subagent: true
-model: flash
+model: inherit
 tools:
   - view_file
   - list_dir

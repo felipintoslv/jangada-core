@@ -1146,6 +1146,7 @@ pasta=Path(next(c["pasta"] for c in contas if c["nome"]=="conta2"))
             i = comando.index("/tmp/jangada-pesquisa-agentes")
             papel = (Path(comando[i-1]) / "leitor/agent.md").read_text()
             self.assertIn("tools: []", papel)
+            self.assertIn("\nmodel: inherit\n", papel)
             self.assertIn("inheritMcp: false", papel)
             return subprocess.CompletedProcess(comando, 0)
 
@@ -1299,6 +1300,7 @@ print(json.dumps({"status":"SUCCESS","response":"fronteira conferida sem modelo"
             self.assertIn("  - " + ferramenta, privado_md)
         self.assertIn("subagent: true", global_md)
         self.assertIn("subagent: false", privado_md)
+        self.assertIn("\nmodel: inherit\n", privado_md)
 
     def test_resultado_alterado_nao_aceito(self):
         r = json.loads(self.executar().stdout)

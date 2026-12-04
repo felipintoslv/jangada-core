@@ -2,7 +2,7 @@
 name: auditor
 description: Audita segurança do código (CWEs, injeções, credenciais expostas, caminhos inseguros e permissões) e devolve relatório com caminho:linha e risco. Não edita arquivos.
 subagent: true
-model: flash
+model: inherit
 tools:
   - view_file
   - list_dir

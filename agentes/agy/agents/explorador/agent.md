@@ -2,7 +2,7 @@
 name: explorador
 description: Mapeia código, dados e registros grandes sem editar nada e devolve até ~300 palavras com caminho e linha de cada achado. Use para localizar onde algo está ou como partes do projeto se ligam, no lugar de general-purpose.
 subagent: true
-model: flash
+model: inherit
 tools:
   - view_file
   - list_dir

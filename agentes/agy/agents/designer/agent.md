@@ -2,7 +2,7 @@
 name: designer
 description: Avalia interface e experiência de uso em telas, barras, Central, estilos e textos visíveis. Devolve recomendações objetivas com caminho:linha. Não edita arquivos.
 subagent: true
-model: flash
+model: inherit
 tools:
   - view_file
   - list_dir

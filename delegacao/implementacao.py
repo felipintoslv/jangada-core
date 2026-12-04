@@ -22,7 +22,7 @@ PAPEL_PRIVADO = """---
 name: implementador
 description: Implementa arquivos exatos em cópia confinada pelo controlador.
 subagent: false
-model: flash
+model: inherit
 tools:
   - view_file
   - write_to_file
@@ -625,7 +625,7 @@ def pesquisa(argumentos):
         if args.papel != "pesquisador":
             corpo = papel.split("---", 2)[2]
             papel = ("---\nname: " + args.papel + "\ndescription: Lê somente o texto fornecido no pedido.\n"
-                     "subagent: false\nmodel: flash\ntools: []\ninheritMcp: false\n---\n" + corpo)
+                     "subagent: false\nmodel: inherit\ntools: []\ninheritMcp: false\n---\n" + corpo)
         gravar(runtime, "agentes/" + args.papel + "/agent.md", papel.encode(), novo=True)
         gravar(runtime, "agents.json", codificar({"entries": [{"path": "/tmp/jangada-pesquisa-agentes"}]}), novo=True)
         hooks = {}

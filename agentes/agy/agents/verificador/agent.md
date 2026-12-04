@@ -2,7 +2,7 @@
 name: verificador
 description: Antes do jangada-validar, roda testes e lint do projeto, confere as regras do AGENTS.md e procura arquivos esquecidos fora do diff; devolve lista de problemas ou "nada a apontar". Não edita nem revisa o mérito.
 subagent: true
-model: flash
+model: inherit
 tools:
   - view_file
   - list_dir

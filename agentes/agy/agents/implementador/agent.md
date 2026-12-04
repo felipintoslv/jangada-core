@@ -2,7 +2,7 @@
 name: implementador
 description: Consulta o contrato do implementador. Escrita é exclusiva da cópia privada criada pelo controlador.
 subagent: true
-model: flash
+model: inherit
 tools:
   - view_file
 inheritMcp: false

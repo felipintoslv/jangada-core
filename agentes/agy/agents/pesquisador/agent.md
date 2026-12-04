@@ -2,7 +2,7 @@
 name: pesquisador
 description: Busca na web documentação, normas e dados públicos e lê o corpo baixado e devolve fonte, data e trecho de cada achado. Use para pesquisa externa no lugar de general-purpose.
 subagent: true
-model: flash
+model: inherit
 tools:
   - search_web
   - read_url_content

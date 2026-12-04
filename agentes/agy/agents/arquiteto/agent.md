@@ -2,7 +2,7 @@
 name: arquiteto
 description: Analisa estrutura de módulos, contratos de API, fluxo de dependências e impacto de mudanças arquiteturais. Devolve resumo objetivo com caminho:linha. Não edita arquivos.
 subagent: true
-model: flash
+model: inherit
 tools:
   - view_file
   - list_dir
