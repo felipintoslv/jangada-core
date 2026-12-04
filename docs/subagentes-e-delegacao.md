@@ -1118,6 +1118,14 @@ perfil de sessão compatível. Os perfis não ampliam as permissões da sessão.
 O destino opcional `codex-economico` exige também `--permitir-codex`,
 `permitir_codex: true` no plano e modelo econômico explicitamente configurado.
 Consulte [as restrições do executor Codex](codex.md#executor-econômico).
+`JANGADA_CODEX_ECONOMICO_MODELO` vem vazio na configuração padrão: com ele
+preenchido, o `jangada-isolar` concede o login do Codex a toda sessão que
+delega, e um valor padrão espalharia essa credencial por todas elas.
+Na falha, a recusa `erro_execucao` mostra entre parênteses o
+motivo: a mensagem do evento `error` ou `turn.failed` do Codex ou, sem ela,
+a última linha útil do `stderr`, lido até 64 KiB, sem sequências de controle
+e cortado em 300 caracteres. O motivo é texto de fora: só é gravado e
+mostrado.
 Nenhum perfil chama Claude como trabalhador externo. Os registros
 de cada tentativa ficam no resultado da tarefa e no histórico persistente.
 

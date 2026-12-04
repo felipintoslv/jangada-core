@@ -774,6 +774,11 @@ subagente tem `.db` próprio.
     modelo da lista está no catálogo (`agy models`) ou todas responderam que o
     modelo não é reconhecido; o `motivo` diz, por conta, os modelos que
     faltam. Só é o motivo final quando foi o primeiro registrado.
+    No `codex-economico`, `erro_execucao` e `cota_desconhecida` trazem no
+    `motivo`, entre parênteses, o resumo da falha (mensagem do evento do
+    Codex ou última linha útil do `stderr`, até 300 caracteres, sem
+    sequências de controle), a partir de 04/12/2026. É texto de fora,
+    só gravado e mostrado.
   - `verificacao`: `nao_exigida`, `reprovada`, `referencias_validas` ou
     `referencias_e_requisitos_validos`, com explicações e referências por requisito.
     Extração tipada usa `estrutura_e_referencias_validas`: campos, tipos,

@@ -468,7 +468,8 @@ if [[ "$destino" == codex-economico ]]; then
     recusar "o executor Codex não devolveu resultado estruturado" erro_execucao
   fi
   if ! jq -e 'type == "object" and (.chamadas == 0 or .chamadas == 1)
-      and (.motivo_codigo | type == "string") and (.relatorio | type == "string")' \
+      and (.motivo_codigo | type == "string") and (.relatorio | type == "string")
+      and ((.motivo // "") | type == "string")' \
       "$temporario_codex/resultado.json" >/dev/null; then
     chamadas_executor=null
     recusar "resultado do Codex inválido" erro_execucao
@@ -478,7 +479,8 @@ if [[ "$destino" == codex-economico ]]; then
   tokens_codex_entrada="$(jq -r '.tokens_entrada // empty' "$temporario_codex/resultado.json")"
   tokens_codex_saida="$(jq -r '.tokens_saida // empty' "$temporario_codex/resultado.json")"
   motivo_codigo="$(jq -r '.motivo_codigo' "$temporario_codex/resultado.json")"
-  [[ -z "$motivo_codigo" ]] || recusar "Codex econômico recusou ou falhou: $motivo_codigo" "$motivo_codigo"
+  motivo_codex="$(jq -r '.motivo // ""' "$temporario_codex/resultado.json")"
+  [[ -z "$motivo_codigo" ]] || recusar "Codex econômico recusou ou falhou: $motivo_codigo${motivo_codex:+ ($motivo_codex)}" "$motivo_codigo"
   texto="$(jq -r '.relatorio' "$temporario_codex/resultado.json")"
   verificar_saida
   palavras="$(wc -w <<<"$texto" | tr -d ' ')"
