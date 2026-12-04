@@ -16,6 +16,10 @@ import threading
 import time
 
 sys.dont_write_bytecode = True
+LIMITE_STDERR = 64 * 1024
+LIMITE_MOTIVO = 300
+ESCAPES = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-_]?')
+CONTROLES = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]')
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'orquestracao'))
 from cota_codex import ambiente_codex, consultar, percentual, sinais_codex
 
@@ -55,6 +59,36 @@ def vigiar_orquestrador():
             os.close(fd)
 
 
+def resumir_motivo(texto):
+    # Texto de fora (stderr ou evento do Codex): só é gravado e mostrado.
+    if isinstance(texto, bytes):
+        texto = texto.decode('utf-8', 'replace')
+    if not isinstance(texto, str):
+        return ''
+    texto = ESCAPES.sub('', texto).replace('\r', '\n').replace('\t', ' ')
+    linhas = [' '.join(CONTROLES.sub('', linha).split()) for linha in texto.split('\n')]
+    uteis = [linha for linha in linhas if linha]
+    if not uteis:
+        return ''
+    ultima = uteis[-1]
+    return ultima if len(ultima) <= LIMITE_MOTIVO else ultima[:LIMITE_MOTIVO - 3] + '...'
+
+
+def motivo_evento(evento):
+    if evento.get('type') == 'error':
+        return resumir_motivo(evento.get('message'))
+    erro = evento.get('error')
+    return resumir_motivo(erro.get('message') if isinstance(erro, dict) else erro)
+
+
+def drenar(fd, destino):
+    # Guarda só o fim do stderr: saída gigante não trava nem cresce sem teto.
+    with os.fdopen(fd, 'rb') as leitura:
+        while bloco := leitura.read(8192):
+            destino.extend(bloco)
+            del destino[:-LIMITE_STDERR]
+
+
 def executar(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
     with sinais_codex(), vigiar_orquestrador():
         return executar_uma(raiz, pasta, pedido, fontes, tempo, papel)
@@ -63,7 +97,7 @@ def executar(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
 def executar_uma(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
     chave_modelo = 'JANGADA_CODEX_PRINCIPAL_MODELO' if papel == 'principal' else 'JANGADA_CODEX_ECONOMICO_MODELO'
     resultado = {'chamadas': 0, 'motivo_codigo': '', 'modelo': os.environ.get(chave_modelo, ''),
-                 'cota_antes': None, 'tokens_entrada': None, 'tokens_saida': None, 'relatorio': ''}
+                 'cota_antes': None, 'tokens_entrada': None, 'tokens_saida': None, 'relatorio': '', 'motivo': ''}
 
     def recusar(codigo):
         resultado['motivo_codigo'] = codigo
@@ -104,7 +138,8 @@ def executar_uma(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
         resultado['cota_antes'] = cota
         if cota == 0 or cota < minimo:
             return recusar('cota_insuficiente')
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as erro:
+        resultado['motivo'] = resumir_motivo(f'{type(erro).__name__}: {erro}')
         return recusar('cota_desconhecida')
     instrucao = ('Você produz uma análise documental principal do Jangada. '
                  'Não aprove a entrega nem execute ações externas. Declare ambiguidades relevantes. '
@@ -121,6 +156,15 @@ def executar_uma(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
     if restante <= 0:
         return recusar('limite_tempo')
     processo = None
+    erros = bytearray()
+    leitor = None
+
+    def falhar(motivo='', reserva=''):
+        if leitor is not None:
+            leitor.join(timeout=5)
+        resultado['motivo'] = motivo or resumir_motivo(bytes(erros)) or reserva
+        return recusar('erro_execucao')
+
     try:
         with sinais_codex(), ambiente_codex() as (temporario, ambiente, trava):
             ambiente['JANGADA_CORE_PATH'] = str(raiz)
@@ -129,11 +173,20 @@ def executar_uma(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
                     ambiente[nome] = os.environ[nome]
             saida = pathlib.Path(temporario) / 'relatorio.md'
             with (pathlib.Path(temporario) / 'eventos.jsonl').open('w+b') as eventos:
-                processo = subprocess.Popen([str(raiz / 'bin/jangada-codex'), '--revisar', '--', 'codex',
-                                            '--model', resultado['modelo'], '--output-last-message', str(saida),
-                                            '--json'], cwd=temporario, env=ambiente,
-                                           stdin=subprocess.PIPE, stdout=eventos, stderr=subprocess.DEVNULL,
-                                           start_new_session=False, pass_fds=(trava,))
+                leitura, escrita = os.pipe()
+                try:
+                    processo = subprocess.Popen([str(raiz / 'bin/jangada-codex'), '--revisar', '--', 'codex',
+                                                '--model', resultado['modelo'], '--output-last-message', str(saida),
+                                                '--json'], cwd=temporario, env=ambiente,
+                                               stdin=subprocess.PIPE, stdout=eventos, stderr=escrita,
+                                               start_new_session=False, pass_fds=(trava,))
+                except BaseException:
+                    os.close(leitura)
+                    raise
+                finally:
+                    os.close(escrita)
+                leitor = threading.Thread(target=drenar, args=(leitura, erros), daemon=True)
+                leitor.start()
                 resultado['chamadas'] = 1
                 try:
                     processo.communicate(prompt.encode(), timeout=restante)
@@ -141,10 +194,16 @@ def executar_uma(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
                     with contextlib.suppress(ProcessLookupError):
                         processo.kill()
                     processo.wait(timeout=5)
-                if processo.returncode != 0:
-                    return recusar('erro_execucao')
                 eventos.seek(0)
                 bruto = eventos.read(1024 * 1024 + 1)
+                if processo.returncode != 0:
+                    motivo = ''
+                    for linha in bruto[:1024 * 1024].splitlines():
+                        with contextlib.suppress(ValueError):
+                            evento = json.loads(linha)
+                            if isinstance(evento, dict) and evento.get('type') in {'error', 'turn.failed'}:
+                                motivo = motivo_evento(evento) or motivo
+                    return falhar(motivo)
                 if len(bruto) > 1024 * 1024:
                     return recusar('saida_invalida')
                 completos = []
@@ -155,7 +214,7 @@ def executar_uma(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
                     if evento.get('type') == 'turn.completed':
                         completos.append(evento)
                     elif evento.get('type') in {'error', 'turn.failed'}:
-                        return recusar('erro_execucao')
+                        return falhar(motivo_evento(evento))
                 if len(completos) != 1 or not saida.is_file() or saida.is_symlink():
                     return recusar('saida_invalida')
                 with saida.open('rb') as arquivo:
@@ -175,8 +234,8 @@ def executar_uma(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
         return recusar('limite_tempo')
     except json.JSONDecodeError:
         return recusar('saida_invalida')
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
-        return recusar('erro_execucao')
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as erro:
+        return falhar(reserva=resumir_motivo(f'{type(erro).__name__}: {erro}'))
     return resultado
 
 

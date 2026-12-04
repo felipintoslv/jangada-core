@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -108,6 +109,24 @@ if modo == 'demorado':
     time.sleep(60)
 if modo == 'erro':
     sys.exit(1)
+if modo == 'erro-stderr':
+    sys.stderr.write('aviso inicial\\n\\x1b[31mERROR:\\x1b[0m modelo\\x07 indisponível\\tno plano ' + 'y' * 400 + '\\r\\n\\n')
+    sys.exit(1)
+if modo == 'stderr-gigante':
+    for _ in range(80):
+        sys.stderr.write('ruído ' * 10000 + '\\n')
+    sys.stderr.write('fim do erro\\n')
+    sys.exit(1)
+if modo == 'stderr-sem-linha':
+    sys.stderr.write('z' * 300000)
+    sys.exit(1)
+if modo in ('turn-failed', 'turn-failed-saida-1', 'evento-erro'):
+    sys.stderr.write('linha de stderr que não deve vencer o evento\\n')
+    if modo == 'evento-erro':
+        print(json.dumps({'type': 'error', 'message': 'conexão recusada'}))
+    else:
+        print(json.dumps({'type': 'turn.failed', 'error': {'message': '\\x1b[1mO modelo não está disponível no plano\\x1b[0m'}}))
+    sys.exit(1 if modo == 'turn-failed-saida-1' else 0)
 saida = pathlib.Path(args[args.index('--output-last-message') + 1])
 texto = 'A regra possui conteúdo documentado na fonte fornecida. ' + dados['fontes'][0]['fonte'] + ':1'
 if modo == 'mudou':
@@ -148,11 +167,68 @@ if modo == 'duplicado':
         with patch.dict(os.environ, SEGREDO_TESTE='nao-transmitir'):
             resultado = self.executar()
         self.assertEqual(resultado['motivo_codigo'], '')
+        self.assertEqual(resultado['motivo'], '')
         self.assertEqual(resultado['chamadas'], 1)
         self.assertEqual(resultado['tokens_saida'], 12)
         self.assertEqual(resultado['cota_antes'], 80)
+        self.assertIn('documentado', resultado['relatorio'])
         dados = json.loads(self.audit.read_text())['prompt']
         self.assertEqual(dados['fontes'], [{'fonte': str(self.fonte), 'linhas': '1: Regra documentada na primeira linha.'}])
+
+    def test_stderr_do_codex_vira_motivo_limpo_e_cortado(self):
+        self.stub_worker('erro-stderr')
+        resultado = self.executar()
+        self.assertEqual(resultado['motivo_codigo'], 'erro_execucao')
+        motivo = resultado['motivo']
+        self.assertEqual(len(motivo), WORKER.LIMITE_MOTIVO)
+        self.assertTrue(motivo.startswith('ERROR: modelo indisponível no plano yyy'), motivo)
+        self.assertTrue(motivo.endswith('...'))
+        self.assertNotRegex(motivo, r'[\x00-\x1f\x7f]')
+
+    def test_stderr_gigante_e_cortado_no_teto_sem_travar(self):
+        for modo, esperado in (('stderr-gigante', 'fim do erro'),
+                               ('stderr-sem-linha', 'z' * (WORKER.LIMITE_MOTIVO - 3) + '...')):
+            with self.subTest(modo=modo):
+                self.stub_worker(modo)
+                inicio = time.monotonic()
+                resultado = self.executar(30)
+                self.assertLess(time.monotonic() - inicio, 20)
+                self.assertEqual(resultado['motivo_codigo'], 'erro_execucao')
+                self.assertEqual(resultado['motivo'], esperado)
+        erros = bytearray()
+        leitura, escrita = os.pipe()
+
+        def escrever():
+            with os.fdopen(escrita, 'wb') as arquivo:
+                arquivo.write(b'a' * (WORKER.LIMITE_STDERR + 10) + b'b' * 5)
+
+        escritor = threading.Thread(target=escrever)
+        escritor.start()
+        WORKER.drenar(leitura, erros)
+        escritor.join(timeout=5)
+        self.assertEqual(len(erros), WORKER.LIMITE_STDERR)
+        self.assertTrue(erros.endswith(b'b' * 5))
+
+    def test_evento_de_falha_do_codex_da_o_motivo(self):
+        for modo, esperado in (('turn-failed', 'O modelo não está disponível no plano'),
+                               ('turn-failed-saida-1', 'O modelo não está disponível no plano'),
+                               ('evento-erro', 'conexão recusada')):
+            with self.subTest(modo=modo):
+                self.stub_worker(modo)
+                resultado = self.executar()
+                self.assertEqual(resultado['motivo_codigo'], 'erro_execucao')
+                self.assertEqual(resultado['motivo'], esperado)
+
+    def test_delegar_mostra_e_registra_o_motivo_do_codex(self):
+        self.stub_worker('turn-failed')
+        resposta = self.delegar(['--permitir-remoto', '--permitir-codex'], candidato=True)
+        self.assertEqual(resposta.returncode, 4, resposta.stderr)
+        self.assertIn('erro_execucao (O modelo não está disponível no plano)', resposta.stderr)
+        registros = [json.loads(linha) for linha in
+                     (self.pasta / 'state/jangada/delegacoes.jsonl').read_text().splitlines()]
+        tentativa = registros[0]['tentativas'][0]
+        self.assertEqual(tentativa['motivo_codigo'], 'erro_execucao')
+        self.assertIn('O modelo não está disponível no plano', tentativa['motivo'])
 
     def preparar_principal(self, **campos):
         from estado import Estado
