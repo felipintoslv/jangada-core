@@ -33,7 +33,8 @@ provedor fora das listas.
   os perfis que usam o comando dele aparecem em `--perfis`. A Central lê as
   duas listas. Só vale com `TIPO=cli`; em outro tipo o arquivo é recusado.
 - `coordenador`: permite o adaptador agy no `jangada-coordenador`, com modelo
-  fixo Argon High e conferência própria de cota. Exige `TIPO=cli`. Não concede
+  fixo `gemini-4-hydrogen-high` (desde 03/12/2026) e conferência própria de
+  cota no grupo `gemini`. Exige `TIPO=cli`. Não concede
   `principal` nem comprova o aceite de permissões e coexistência. Claude e Codex
   mantêm compatibilidade com registros antigos que declaram somente `principal`.
 - `revisor`: o nome é aceito em `--revisor` e em `JANGADA_VALIDAR_REVISOR`.
@@ -44,7 +45,7 @@ provedor fora das listas.
 | Provedor | Tipo | Funções | Observação |
 |---|---|---|---|
 | `claude` | `cli` | principal, revisor | Protocolo por `--append-system-prompt`; revisa com `sonnet`; primeira reserva |
-| `agy` | `cli` | coordenador, revisor, delegacao | Adaptador Argon testado com o cliente real em 30/10/2026, sem observação de pedido de permissão; delegação padrão; segunda reserva da revisão |
+| `agy` | `cli` | coordenador, revisor, delegacao | Adaptador testado com o Argon e o cliente real em 30/10/2026, sem observação de pedido de permissão; desde 03/12/2026 usa o Hydrogen, ainda sem homologação real; delegação padrão; segunda reserva da revisão |
 | `codex` | `cli` | principal, revisor | Protocolo pelo `jangada-codex`; terceira reserva |
 | `ollama` | `ollama` | delegacao | Delegação somente por escolha explícita |
 
@@ -62,7 +63,7 @@ Endereço e modelo do Ollama seguem em `JANGADA_OLLAMA_URL` e
   delegação continuam com as listas próprias.
 - Provedores acessados por chave de API não são aceitos.
 
-Argon e Flash pelo agy pertencem ao mesmo provedor. Argon não comprova
-independência ao revisar Flash. No piloto, solicite revisor forte explícito de
+Hydrogen, Neon e Flash pelo agy pertencem ao mesmo provedor. O coordenador
+Hydrogen não comprova independência ao revisar um autor agy. No piloto, solicite revisor forte explícito de
 outro provedor: Claude `opus` ou Codex `gpt-6.1-sol`, sem troca silenciosa.
 Os bloqueios e a matriz de ensaio estão no [ciclo da tarefa](ciclo-da-tarefa.md#coordenador).

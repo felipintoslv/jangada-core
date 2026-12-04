@@ -89,8 +89,8 @@ Passe comandos ao dono um por bloco e diga o que esperar antes do seguinte.
 
 ## Estado entre conversas
 
-Um coordenador por projeto; modelo forte: Claude `opus`, Codex `gpt-6-astra`, agy `gemini-4-argon-high`. Agy coordenador não libera autoria.
-Argon exige cota Argon de pelo menos 20%. Testado com o cliente real em 30/10/2026, inclusive delegando a agy; o pedido de permissão não aparece como `aguardando`. Não segure trava agy enquanto espera filho.
+Um coordenador por projeto; modelo forte: Claude `opus`, Codex `gpt-6-astra`, agy `gemini-4-hydrogen-high`. Agy coordenador não libera autoria.
+Hydrogen exige pelo menos 20% em `gemini-weekly` e `gemini-5h` ativas (grupo `gemini`). Adaptador testado com o Argon e o cliente real em 30/10/2026, inclusive delegando a agy; com o Hydrogen, ainda sem homologação real; o pedido de permissão não aparece como `aguardando`. Não segure trava agy enquanto espera filho.
 Atuação aberta persiste após resposta, interrupção, saída e reinício; não importe históricos globais.
 Retome pelo comando de abertura ou Retomar da Central: mesma identidade, mesmo ciclo aberto. Agy na Central depende da MOD-05.
 Exclua `.jangada/` em `.git/info/exclude`, sem editar `.gitignore`.

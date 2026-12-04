@@ -754,9 +754,16 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   implementador precisa ser pipe: o isolamento recusa arquivo comum. Ao
   testar a árvore com `pstree`, use `-l`; sem ele a linha é cortada e o agy
   some do texto.
-- O `/usage` distingue `gemini-argon-*` da cota Flash. O coordenador confere
-  somente Argon; desde a MOD-03 o delegador também separa os grupos (antes
-  misturava todo prefixo `gemini-` e recusava Flash pela cota Argon).
+- Desde 03/12/2026 o coordenador agy usa `gemini-4-hydrogen-high` e confere
+  as janelas ativas `gemini-weekly` e `gemini-5h` (ids exatos, pelo menos 20%,
+  `disabled: true` não conta); `3p` e outros grupos não decidem. Registro agy
+  com `modelo: gemini-4-argon-high` continua válido na leitura e a retomada
+  regrava o Hydrogen. A homologação real com o Hydrogen ainda não foi feita.
+- **Troca de catálogo do agy quebra o coordenador em silêncio**: em 02/12/2026
+  o `gemini-4-argon-high` saiu do `agy models` e o grupo `gemini-argon-wtu`
+  saiu do `/usage`. O coordenador agy, com modelo e grupo fixos, passou a
+  recusar toda abertura na conferência do catálogo. Ao ver essa recusa,
+  confira `agy models` e o `/usage` antes de suspeitar do adaptador.
 - Hooks agy roteiam atuação por `JANGADA_COORDENADOR` e `JANGADA_ATUACAO_ID`,
   sem criar registro nem reutilizar conversa global. Chamadas auxiliares usam
   `JANGADA_HOOK_DESLIGADO=1`; papel de apoio não atualiza coordenador. Stop só

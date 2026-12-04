@@ -41,7 +41,7 @@ mas registra a aprovação como `sujo`, sem avançar o ponto da próxima entrega
 A skill `coordenador` define o papel da sessão que conversa com o dono,
 explora problemas e alternativas, transforma decisões autorizadas em tarefas,
 acompanha e confere a entrega antes de integrar; explorar não autoriza implementar.
-O coordenador pode ser Claude, Codex ou agy com Argon. A skill vale para qualquer
+O coordenador pode ser Claude, Codex ou agy com Hydrogen. A skill vale para qualquer
 projeto e roda numa sessão comum, fora do isolamento, aberta na pasta do
 projeto. No Codex, abrir tarefa, ler o estado, verificar e integrar passam
 pela aprovação do dono na tela. O texto fica em
@@ -61,27 +61,37 @@ do autor e do revisor, e ele não muda nenhuma permissão.
 
 O `jangada-coordenador --projeto PASTA --provedor claude|codex|agy` mantém um
 coordenador por projeto. Novas sessões usam explicitamente o modelo forte:
-Claude `opus`, Codex `gpt-6-astra`, agy `gemini-4-argon-high`.
+Claude `opus`, Codex `gpt-6-astra`, agy `gemini-4-hydrogen-high`.
 A escolha econômica de autor e revisor não altera o coordenador. O comando
 não substitui silenciosamente o modelo. Claude e Codex não consultam a rede
 na abertura. O adaptador agy consulta catálogo e cota antes de criar sessão.
 
-No agy, `--modelo` só aceita `gemini-4-argon-high`; qualquer outro nome recusa.
+No agy, `--modelo` só aceita `gemini-4-hydrogen-high`; qualquer outro nome recusa.
 O catálogo precisa informar esse identificador no início da linha, sozinho ou
 seguido de tabulação e nome legível (formato do agy 1.4.11). Saída desconhecida
-ou consulta sem sucesso recusa antes de alterar a atuação. `/usage` precisa
-informar cota válida de pelo menos 20% em todas as janelas `gemini-argon-*`;
-a cota Flash não entra nessa decisão. Cota desconhecida, inválida ou insuficiente
-recusa sem créditos nem outro modelo. Isso confere disponibilidade declarada,
+ou consulta sem sucesso recusa antes de alterar a atuação. O Hydrogen usa o
+grupo `gemini` do `/usage`, o mesmo do apoio: as janelas ativas `gemini-weekly`
+e `gemini-5h` precisam ter cota válida, de 0 a 1, de pelo menos 20%. Janela com
+`disabled: true` não conta, como no `jangada-delegar`; o grupo `3p` e os demais
+não entram. Sem nenhuma janela ativa do grupo, a cota é desconhecida. Cota
+desconhecida, inválida ou insuficiente recusa sem créditos nem outro modelo. Isso confere disponibilidade declarada,
 não comprova a execução do modelo. Erro posterior do cliente permanece no painel.
 A função `coordenador` do registro é separada de `principal`; adicionar agy
 não libera autor agy no `jangada-agente`.
 
 A skill e o texto inicial são os mesmos para os três provedores. O agy recebe
-`--model gemini-4-argon-high --prompt-interactive TEXTO`, sem retomar conversa
+`--model gemini-4-hydrogen-high --prompt-interactive TEXTO`, sem retomar conversa
 global nem retirar confirmações do cliente. Instalação e troca da sessão atual
 continuam ações do dono. A atualização do produto só prepara a ligação da skill
 e os hooks; não altera a instalação durante os testes.
+
+Desde 03/12/2026 o coordenador agy usa `gemini-4-hydrogen-high`: em 02/12/2026
+o `gemini-4-argon-high` saiu do catálogo do agy e o grupo `gemini-argon-wtu`
+saiu do `/usage`, e a conferência recusava toda abertura. A homologação real
+com o Hydrogen ainda não foi feita; o coordenador a faz depois da instalação.
+Os registros de 23/10 e 30/10/2026 abaixo tratam do Argon. Registro agy antigo,
+com `modelo` igual a `gemini-4-argon-high`, continua válido na leitura e é
+regravado com o Hydrogen na retomada.
 
 **Aceite real da MOD-02, situação em 23/10/2026:** os ensaios usam clientes falsos, tmux privado
 e estado separado. Em 23/10/2026 a consulta delimitada de `/usage` confirmou
