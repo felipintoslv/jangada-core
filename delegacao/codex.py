@@ -197,6 +197,9 @@ def executar_uma(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
             comando, trabalho, saida = preparar_chamada(raiz, base, temporario, ambiente, resultado['modelo'])
             with (pathlib.Path(temporario) / 'eventos.jsonl').open('w+b') as eventos:
                 leitura, escrita = os.pipe()
+                # Fora do isolamento, o jangada-isolar fecha os descritores extras antes
+                # do bwrap e a trava fica só com este processo: se ele morrer antes do
+                # Codex, a recolha seguinte pode apagar a cópia do login em uso.
                 try:
                     processo = subprocess.Popen(comando, cwd=trabalho, env=ambiente,
                                                stdin=subprocess.PIPE, stdout=eventos, stderr=escrita,
