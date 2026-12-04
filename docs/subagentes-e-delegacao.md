@@ -30,10 +30,13 @@ O mapa das pastas está na seção Estrutura do [README](../README.md).
 | verificador | testes, lint e regras antes do `jangada-validar` | sonnet |
 | auditor | segurança: injeção, credenciais, permissões | sonnet |
 | arquiteto | módulos, contratos e impacto de mudança | sonnet |
-| designer | hierarquia visual, consistência, acessibilidade e passos de uso | somente agy (flash) |
+| designer | hierarquia visual, consistência, acessibilidade e passos de uso | somente agy |
 | otimizador | gargalos, leituras redundantes, memória | sonnet |
 | redator | clareza e regras de texto do `AGENTS.md` | haiku |
 | supervisor | fidelidade de relatório intermediário às fontes | haiku |
+
+Os agentes do agy declaram `model: inherit`: o modelo vem do `--model` da
+chamada, nunca do cabeçalho do agente.
 
 No agy, `--modelo gemini-4-neon-high` fixa o executor econômico por tarefa,
 sem alternativa automática. Sem essa opção, permanece a lista de compatibilidade

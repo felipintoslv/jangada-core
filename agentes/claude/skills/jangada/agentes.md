@@ -922,10 +922,19 @@ Testes de 27/09/2026, agy 1.2.12:
 - `model:` aceita só `flash`, `pro` ou `inherit`. Com o nome completo
   (`gemini-4-neon-high`) o agente some sem aviso. O esforço vai na
   chamada: `agy -p ... --agent PAPEL --model gemini-4-neon-high`.
-- **`--agent` com nome desconhecido não falha**: cai no agente padrão, com
+- **Prova de 04/12/2026, agy 1.5.24**, com o modelo lido no `"model"` do
+  passo `PLANNER_RESPONSE` em `brain/CONVERSA/.system_generated/logs/transcript_full.jsonl`:
+  o campo `model:` é ignorado na execução. Com `flash`, `pro`, `inherit` ou
+  sem o campo, roda o `--model` da chamada e, sem ele, o padrão da conta.
+  Com o nome completo no campo, o agente ainda some. O `flash` saiu do
+  catálogo em 02/12/2026; desde 04/12/2026 os agentes do jangada e os
+  cabeçalhos montados em `delegacao/implementacao.py` declaram `inherit`.
+- **`--agent` com nome desconhecido não falhava no 1.2.12**: caía no agente padrão, com
   todas as ferramentas. Só o log diz (`Agent "x" not found, falling back to
   default`). Confira com `agy agents` antes da chamada, como fazem o
   `jangada-delegar` e o `jangada-validar`: falha fechada, não aberta.
+  No agy 1.5.24 (04/12/2026) ele falha: `unknown agent "x" (available: ...)`.
+  A conferência continua, porque outra versão pode voltar ao agente padrão.
 - `tools:` restringe de fato; `manage_task` e `send_message` vêm sempre.
 - No `-p`, `run_command` é negado sem regra em `permissions.allow`
   (`denied_actions` no JSON e `response` vazio).
