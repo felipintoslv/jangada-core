@@ -676,7 +676,7 @@ class Cotas(unittest.TestCase):
         self.assertEqual({g['motivo'] for g in grupos(documento, 'agy', 'b').values()}, {'conta_sem_confianca'})
         self.assertNotIn('gemini-argon-wtu', grupos(documento, 'agy', 'b'))
 
-    def test_catalogo_sem_argon_mostra_o_grupo_so_pelo_usage(self):
+    def test_catalogo_com_e_sem_argon_mostra_o_grupo_antigo_so_pelo_usage(self):
         casa = self.casa(confia=False)
         area = casa.estado / 'contas'
         area.mkdir(parents=True)
@@ -721,7 +721,7 @@ class Cotas(unittest.TestCase):
                         resposta = subprocess.run(
                             [str(core / 'bin/jangada-router'), 'cotas'], cwd=RAIZ, capture_output=True, text=True,
                             timeout=120, env=casa.env(JANGADA_CORE_PATH=str(core),
-                                                      JANGADA_DELEGAR_MODELOS='gemini-4-neon-high gemini-4-argon-x'))
+                                                      JANGADA_DELEGAR_MODELOS='gemini-4-neon-high'))
                         self.assertEqual(resposta.returncode, 0, resposta.stderr)
                         documentos.append([e for e in lido(casa)['provedores'] if e['provedor'] == 'agy'])
                     self.assertEqual([e['conta'] for e in documentos[0]], ['principal'])
@@ -768,13 +768,35 @@ class Cotas(unittest.TestCase):
     def test_sem_catalogo_o_percentual_do_json_e_o_da_base(self):
         casa = self.casa()
         arquivo = casa.cache_agy()
-        resposta = casa.router('cotas', JANGADA_DELEGAR_MODELOS='gemini-4-neon-high claude-sonnet-5-5-high gemini-4-argon-x')
+        resposta = casa.router('cotas', JANGADA_DELEGAR_MODELOS='gemini-4-neon-high claude-sonnet-5-5-high')
         self.assertEqual(resposta.returncode, 0, resposta.stderr)
         documento = lido(casa)
         self.assertEqual([e['conta'] for e in documento['provedores'] if e['provedor'] == 'agy'], ['principal'])
-        for modelo, grupo in (('gemini-4-neon-high', 'gemini'), ('claude-sonnet-5-5-high', '3p'),
-                              ('gemini-4-argon-x', 'gemini-argon-wtu')):
+        for modelo, grupo in (('gemini-4-neon-high', 'gemini'), ('claude-sonnet-5-5-high', '3p')):
             self.assertEqual(grupos(documento)[grupo]['percentual'], float(cota_da_base(modelo, arquivo)))
+
+    def test_argon_le_o_grupo_gemini_e_o_grupo_antigo_nao_decide(self):
+        self.assertEqual(cotas.grupo_do_modelo('gemini-4-argon-high'), 'gemini')
+        with patch.dict(os.environ, {'JANGADA_DELEGAR_MODELOS': 'gemini-4-argon-high claude-sonnet-5-5-high'}):
+            self.assertEqual(cotas.grupos_esperados(), ['gemini', '3p'])
+        sem_argon = json.loads(json.dumps(AGY_USO))
+        sem_argon['command']['data']['groups'].pop()
+        documentos = []
+        for dados in (AGY_USO, sem_argon):
+            with self.subTest(grupo_antigo=dados is AGY_USO):
+                casa = self.casa()
+                casa.cache_agy(dados)
+                resposta = casa.router('cotas', JANGADA_DELEGAR_MODELOS='gemini-4-argon-x')
+                self.assertEqual(resposta.returncode, 0, resposta.stderr)
+                documentos.append(grupos(lido(casa)))
+        com, sem = documentos
+        # O grupo antigo aparece só quando o /usage o traz, depois dos esperados, como desconhecido.
+        self.assertEqual(list(com), ['gemini', '3p', 'gemini-argon-wtu'])
+        self.assertEqual(com['gemini-argon-wtu']['percentual'], 33.3)
+        self.assertEqual(list(sem), ['gemini', '3p'])
+        for grupo in ('gemini', '3p'):
+            self.assertEqual((com[grupo]['percentual'], com[grupo]['janelas'], com[grupo]['motivo']),
+                             (sem[grupo]['percentual'], sem[grupo]['janelas'], sem[grupo]['motivo']))
 
     def test_status_preserva_base_e_doctor_corrige_aviso_do_agy(self):
         status, doctor = gerar_base(RAIZ)

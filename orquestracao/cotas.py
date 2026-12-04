@@ -45,7 +45,7 @@ BALDE = re.compile(r'(.+)-(5h|weekly)')
 NOME_CONTA = re.compile(r'[A-Za-z0-9_-]+')
 DATA = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d')
 
-# Sai uma linha "nome<TAB>argon<TAB>confia" por conta, com as mesmas funções que o
+# Sai uma linha "nome<TAB>argon<TAB>confia<TAB>pasta" por conta, com as mesmas funções que o
 # jangada-delegar usa para listar contas e conferir a confiança da pasta.
 LISTAR_CONTAS = r'''
 source "$1" || exit 1
@@ -129,8 +129,6 @@ def validade_cache():
 
 
 def grupo_do_modelo(modelo):
-    if modelo.startswith('gemini-4-argon-'):
-        return 'gemini-argon-wtu'
     if modelo.startswith('gemini-'):
         return 'gemini'
     if modelo.startswith(('claude-', 'gpt-')):
@@ -138,13 +136,13 @@ def grupo_do_modelo(modelo):
     return None
 
 
-def grupos_esperados(argon):
+def grupos_esperados():
     modelos = os.environ.get('JANGADA_DELEGAR_MODELOS',
                              'gemini-4-neon-high gemini-4-hydrogen-high claude-sonnet-5-5-high').split()
     resultado = []
     for modelo in modelos:
         grupo = grupo_do_modelo(modelo)
-        if grupo and (argon or grupo != 'gemini-argon-wtu') and grupo not in resultado:
+        if grupo and grupo not in resultado:
             resultado.append(grupo)
     return resultado
 
@@ -385,9 +383,7 @@ def consultar_agy(core, conta, catalogo):
 
 
 def medir_agy(core, conta, catalogo, atualizar, cache, agora, candidatas):
-    # Com catálogo, o grupo Argon só aparece se o /usage da conta o trouxer; a
-    # conta implícita mantém o grupo esperado de antes.
-    esperados = grupos_esperados(not catalogo)
+    esperados = grupos_esperados()
     if not conta['confia']:
         return [grupo_nulo(g, 'conta_sem_confianca') for g in esperados]
     validade = validade_cache()
