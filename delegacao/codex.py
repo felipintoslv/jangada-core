@@ -24,7 +24,7 @@ LIMITE_MOTIVO = 300
 ESCAPES = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-_]?')
 CONTROLES = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069]')
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'orquestracao'))
-from cota_codex import ambiente_codex, consultar, percentual, sinais_codex
+from cota_codex import PREFIXO, ambiente_codex, base_credenciais, consultar, percentual, sinais_codex
 
 
 @contextlib.contextmanager
@@ -109,26 +109,61 @@ def morrer_com_o_pai(pai):
     return preparar
 
 
+# Segura a trava compartilhada da cópia do login até o Codex sair. Roda dentro
+# do jangada-isolar, que fecha os descritores herdados antes do bwrap.
+SEGURAR_TRAVA = (
+    'import fcntl, os, sys\n'
+    'fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW)\n'
+    'fcntl.flock(fd, fcntl.LOCK_SH)\n'
+    'os.set_inheritable(fd, True)\n'
+    'os.execv(sys.argv[2], sys.argv[2:])\n')
+
+
+@contextlib.contextmanager
+def pasta_da_chamada(temporario):
+    """Pasta da casa e do estado do isolamento, ao lado da cópia do login.
+
+    Fica no mesmo sistema de arquivos da cópia para receber ligações físicas da
+    trava e tem o nome das cópias: depois de um SIGKILL, a recolha a apaga
+    quando nenhuma trava compartilhada estiver viva.
+    """
+    base = pathlib.Path(tempfile.mkdtemp(prefix=f'{PREFIXO}{os.getpid()}-', dir=base_credenciais()))
+    try:
+        os.link(pathlib.Path(temporario) / 'trava', base / 'trava')
+        yield base
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def preparar_chamada(raiz, base, temporario, ambiente, modelo):
     """Comando e ambiente do Codex pelo jangada-isolar, como na revisão do jangada-validar.
 
     Já isolado, o jangada-isolar executa direto. Fora, monta o bwrap: a casa e
     o estado do isolamento ficam em BASE, longe do CODEX_HOME temporário, que o
     isolador cobre com a pasta da sessão e recebe por cima a cópia do login.
+    Essa pasta da sessão recebe uma ligação física da trava: dentro do bwrap,
+    CODEX_HOME/trava é o mesmo arquivo que a recolha confere.
     """
     casa = pathlib.Path(base) / 'casa'
     trabalho = pathlib.Path(base) / 'trabalho'
     for pasta in (casa, trabalho):
         pasta.mkdir(mode=0o700)
+    sessao = 'delegacao-codex-' + uuid.uuid4().hex
+    dados_codex = casa / '.local/state/jangada/codex' / sessao
+    dados_codex.mkdir(mode=0o700, parents=True)
+    trava = pathlib.Path(temporario) / 'trava'
+    os.link(trava, dados_codex / 'trava')
     ambiente.update(HOME=str(casa), XDG_STATE_HOME=str(casa / '.local/state'),
                     XDG_CONFIG_HOME=str(casa / '.config'), XDG_CACHE_HOME=str(casa / '.cache'),
                     XDG_DATA_HOME=str(casa / '.local/share'), CODEX_HOME=str(temporario),
-                    JANGADA_CORE_PATH=str(raiz), JANGADA_SESSAO='delegacao-codex-' + uuid.uuid4().hex)
+                    JANGADA_CORE_PATH=str(raiz), JANGADA_SESSAO=sessao)
     for nome in ('JANGADA_ISOLADO', 'JANGADA_MARCA_ISOLADO', 'JANGADA_ISOLAR_CONCEDIDOS', 'XDG_RUNTIME_DIR'):
         if nome in os.environ:
             ambiente[nome] = os.environ[nome]
     saida = trabalho / 'relatorio.md'
-    comando = [str(raiz / 'bin/jangada-isolar'), '--', str(raiz / 'bin/jangada-codex'), '--revisar', '--',
+    comando = [str(raiz / 'bin/jangada-isolar'), '--provedor', 'codex', '--',
+               sys.executable, '-I', '-c', SEGURAR_TRAVA, str(trava),
+               str(raiz / 'bin/jangada-codex'), '--revisar', '--',
                'codex', '--model', modelo, '--output-last-message', str(saida), '--json']
     return comando, trabalho, saida
 
@@ -211,13 +246,12 @@ def executar_uma(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
 
     try:
         with sinais_codex(), ambiente_codex() as (temporario, ambiente, trava), \
-                tempfile.TemporaryDirectory(prefix='codex-', dir=pasta) as base:
+                pasta_da_chamada(temporario) as base:
             comando, trabalho, saida = preparar_chamada(raiz, base, temporario, ambiente, resultado['modelo'])
             with (pathlib.Path(temporario) / 'eventos.jsonl').open('w+b') as eventos:
                 leitura, escrita = os.pipe()
                 # Fora do isolamento, o jangada-isolar fecha os descritores extras antes
-                # do bwrap e a trava fica só com este processo. A cópia do login fica
-                # protegida porque o Codex morre junto com ele (morrer_com_o_pai).
+                # do bwrap; dentro, SEGURAR_TRAVA pega outra trava compartilhada.
                 try:
                     processo = subprocess.Popen(comando, cwd=trabalho, env=ambiente,
                                                stdin=subprocess.PIPE, stdout=eventos, stderr=escrita,
