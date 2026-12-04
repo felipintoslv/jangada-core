@@ -1121,7 +1121,12 @@ Consulte [as restrições do executor Codex](codex.md#executor-econômico).
 `JANGADA_CODEX_ECONOMICO_MODELO` vem vazio na configuração padrão: com ele
 preenchido, o `jangada-isolar` concede o login do Codex a toda sessão que
 delega, e um valor padrão espalharia essa credencial por todas elas.
-Na falha, a recusa `erro_execucao` mostra entre parênteses o
+O executor chama o Codex pelo `jangada-isolar`, como a revisão do
+`jangada-validar`. Numa sessão isolada, roda direto se ela recebeu o login
+do Codex; fora do isolamento (o coordenador), monta o bwrap com a sessão
+`delegacao-codex-<id>`, a casa e o estado do isolamento numa pasta
+temporária da delegação e o `CODEX_HOME` com a cópia do login sem token de
+renovação. Na falha, a recusa `erro_execucao` mostra entre parênteses o
 motivo: a mensagem do evento `error` ou `turn.failed` do Codex ou, sem ela,
 a última linha útil do `stderr`, lido até 64 KiB, sem sequências de controle
 e cortado em 300 caracteres. O motivo é texto de fora: só é gravado e

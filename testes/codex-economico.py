@@ -73,6 +73,16 @@ class Economico(unittest.TestCase):
         self.addCleanup(self.ambiente.stop)
         self.stub_cota(20)
         self.stub_worker()
+        self.isolar_registro = self.pasta / 'isolar.json'
+        self.programa(self.raiz / 'bin/jangada-isolar', '''import json, os, pathlib, sys
+# Isolador falso, como já dentro da sessão: confere a chamada e executa direto.
+args = sys.argv[1:]
+assert args[0] == '--' and pathlib.Path(args[1]).name == 'jangada-codex'
+pathlib.Path(''' + repr(str(self.pasta / 'isolar.json')) + ''').write_text(json.dumps({'args': args, 'cwd': os.getcwd(),
+    'ambiente': {k: os.environ.get(k) for k in ('HOME', 'CODEX_HOME', 'XDG_STATE_HOME', 'JANGADA_SESSAO',
+                                                'XDG_RUNTIME_DIR', 'JANGADA_ISOLAR_CONCEDIDOS')}}))
+os.execv(args[1], args[1:])
+''')
 
     def programa(self, caminho, corpo):
         caminho.write_text('#!' + sys.executable + '\n' + corpo)
@@ -95,7 +105,8 @@ sys.stdin.read()
 args = sys.argv[1:]
 assert args[:3] == ['--revisar', '--', 'codex']
 assert args[args.index('--model') + 1] == ''' + repr(modelo) + '''
-assert os.environ['HOME'] == os.environ['CODEX_HOME']
+assert os.environ['HOME'] != os.environ['CODEX_HOME']
+assert not pathlib.Path(os.environ['HOME']).resolve().is_relative_to(pathlib.Path(os.environ['CODEX_HOME']).resolve())
 assert 'SEGREDO_TESTE' not in os.environ
 assert json.loads((pathlib.Path(os.environ['CODEX_HOME']) / 'auth.json').read_text())['tokens']['refresh_token'] == ''
 entrada = sys.stdin.read()
@@ -174,6 +185,54 @@ if modo == 'duplicado':
         self.assertIn('documentado', resultado['relatorio'])
         dados = json.loads(self.audit.read_text())['prompt']
         self.assertEqual(dados['fontes'], [{'fonte': str(self.fonte), 'linhas': '1: Regra documentada na primeira linha.'}])
+        isolar = json.loads(self.isolar_registro.read_text())
+        self.assertEqual(isolar['args'][:4], ['--', str(self.raiz / 'bin/jangada-codex'), '--revisar', '--'])
+        self.assertRegex(isolar['ambiente']['JANGADA_SESSAO'], r'^delegacao-codex-[0-9a-f]{32}$')
+        self.assertEqual(isolar['ambiente']['XDG_RUNTIME_DIR'], str(self.runtime))
+        self.assertFalse(pathlib.Path(isolar['ambiente']['CODEX_HOME']).exists())
+        self.assertEqual(list(self.pasta.glob('codex-*')), [])
+
+    def test_linha_de_comando_do_caminho_de_fora(self):
+        # Confere a montagem sem rodar o bwrap: casa e estado do isolamento
+        # fora do CODEX_HOME temporário, sessão válida e saída na pasta atual.
+        with WORKER.ambiente_codex() as (temporario, ambiente, _trava):
+            base = self.pasta / 'base'
+            base.mkdir()
+            with patch.dict(os.environ, JANGADA_ISOLAR_CONCEDIDOS='claude codex'):
+                comando, trabalho, saida = WORKER.preparar_chamada(self.raiz, base, temporario, ambiente, 'modelo-x')
+            self.assertEqual(comando, [str(self.raiz / 'bin/jangada-isolar'), '--', str(self.raiz / 'bin/jangada-codex'),
+                                       '--revisar', '--', 'codex', '--model', 'modelo-x',
+                                       '--output-last-message', str(saida), '--json'])
+            self.assertEqual(saida.parent, trabalho)
+            self.assertTrue(trabalho.is_dir() and trabalho.is_relative_to(base))
+            self.assertEqual(ambiente['CODEX_HOME'], temporario)
+            self.assertFalse(pathlib.Path(temporario).is_relative_to(base))
+            for nome in ('HOME', 'XDG_STATE_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_DATA_HOME'):
+                self.assertTrue(pathlib.Path(ambiente[nome]).is_relative_to(base / 'casa'), nome)
+            self.assertRegex(ambiente['JANGADA_SESSAO'], r'^delegacao-codex-[0-9a-f]{32}$')
+            self.assertEqual(ambiente['XDG_RUNTIME_DIR'], str(self.runtime))
+            self.assertEqual(ambiente['JANGADA_ISOLAR_CONCEDIDOS'], 'claude codex')
+            self.assertEqual(ambiente['JANGADA_CORE_PATH'], str(self.raiz))
+            self.assertEqual(json.loads((pathlib.Path(temporario) / 'auth.json').read_text())['tokens']['refresh_token'], '')
+
+    def test_isolador_real_monta_login_temporario_fora_da_sessao(self):
+        # Fora do isolamento, o --mostrar imprime o bwrap sem executá-lo. Numa
+        # sessão de agente a preparação recusa e o caso fica pulado.
+        with WORKER.ambiente_codex() as (temporario, ambiente, _trava):
+            base = self.pasta / 'base'
+            base.mkdir()
+            comando, trabalho, _saida = WORKER.preparar_chamada(self.raiz, base, temporario, ambiente, 'modelo-x')
+            comando[0:1] = [str(RAIZ / 'bin/jangada-isolar'), '--mostrar']
+            for nome in ('JANGADA_ISOLADO', 'JANGADA_MARCA_ISOLADO', 'JANGADA_ISOLAR_CONCEDIDOS'):
+                ambiente.pop(nome, None)
+            resposta = subprocess.run(comando, cwd=trabalho, env=ambiente, capture_output=True, text=True, timeout=60)
+            self.assertEqual(resposta.returncode, 0, resposta.stderr)
+            args = resposta.stdout.splitlines()
+            estado = pathlib.Path(ambiente['XDG_STATE_HOME']) / 'jangada/codex' / ambiente['JANGADA_SESSAO']
+            pares = list(zip(args, args[1:], args[2:]))
+            self.assertIn(('--bind', str(estado.resolve()), temporario), pares)
+            self.assertIn(('--ro-bind', temporario + '/auth.json', temporario + '/auth.json'), pares)
+            self.assertIn(('--bind', str(trabalho), str(trabalho)), pares)
 
     def test_stderr_do_codex_vira_motivo_limpo_e_cortado(self):
         self.stub_worker('erro-stderr')
