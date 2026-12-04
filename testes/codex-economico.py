@@ -3,6 +3,7 @@
 
 import ambiente
 import base64
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -81,12 +82,12 @@ class Economico(unittest.TestCase):
 # Isolador falso só para o executor Codex: registra a chamada e executa direto,
 # como já dentro da sessão. Os demais comandos (o agy) vão ao isolador real.
 args = sys.argv[1:]
-if args[:1] != ['--'] or len(args) < 2 or pathlib.Path(args[1]).name != 'jangada-codex':
+if args[:3] != ['--provedor', 'codex', '--']:
     os.execv(''' + repr(str(real)) + ''', [''' + repr(str(real)) + '''] + args)
 pathlib.Path(''' + repr(str(self.pasta / 'isolar.json')) + ''').write_text(json.dumps({'args': args, 'cwd': os.getcwd(),
     'ambiente': {k: os.environ.get(k) for k in ('HOME', 'CODEX_HOME', 'XDG_STATE_HOME', 'JANGADA_SESSAO',
                                                 'XDG_RUNTIME_DIR', 'JANGADA_ISOLAR_CONCEDIDOS')}}))
-os.execv(args[1], args[1:])
+os.execv(args[3], args[3:])
 ''')
 
     def programa(self, caminho, corpo):
@@ -109,6 +110,14 @@ sys.stdin.read()
         self.programa(self.raiz / 'bin/jangada-codex', '''import ctypes, hashlib, json, os, pathlib, sqlite3, sys, time
 sinal_morte = ctypes.c_int()
 ctypes.CDLL(None).prctl(2, ctypes.byref(sinal_morte), 0, 0, 0)
+alvo = os.stat(pathlib.Path(os.environ['CODEX_HOME']) / 'trava')
+travas = 0
+for fd in os.listdir('/proc/self/fd'):
+    try:
+        info = os.stat(int(fd))
+    except OSError:
+        continue
+    travas += (info.st_dev, info.st_ino) == (alvo.st_dev, alvo.st_ino)
 args = sys.argv[1:]
 assert args[:3] == ['--revisar', '--', 'codex']
 assert args[args.index('--model') + 1] == ''' + repr(modelo) + '''
@@ -122,7 +131,7 @@ pid_worker = os.getppid()
 pid_shell = int((pathlib.Path('/proc') / str(pid_worker) / 'stat').read_text().split(') ')[1].split()[1])
 pathlib.Path(''' + repr(str(self.audit)) + ''').write_text(json.dumps({'args': args, 'prompt': dados, 'instrucao': entrada.splitlines()[0],
     'pid': os.getpid(), 'casa': os.environ['CODEX_HOME'], 'worker': pid_worker, 'bash': pid_shell,
-    'sinal_morte': sinal_morte.value}))
+    'sinal_morte': sinal_morte.value, 'travas': travas}))
 modo = ''' + repr(modo) + '''
 if modo == 'demorado':
     time.sleep(60)
@@ -193,25 +202,36 @@ if modo == 'duplicado':
         self.assertIn('documentado', resultado['relatorio'])
         dados = json.loads(self.audit.read_text())['prompt']
         self.assertEqual(dados['fontes'], [{'fonte': str(self.fonte), 'linhas': '1: Regra documentada na primeira linha.'}])
-        self.assertEqual(json.loads(self.audit.read_text())['sinal_morte'], signal.SIGTERM)
+        auditoria = json.loads(self.audit.read_text())
+        self.assertEqual(auditoria['sinal_morte'], signal.SIGTERM)
+        # A trava passada pelo executor e a que o embrulho pegou dentro do isolador.
+        self.assertEqual(auditoria['travas'], 2)
         isolar = json.loads(self.isolar_registro.read_text())
-        self.assertEqual(isolar['args'][:4], ['--', str(self.raiz / 'bin/jangada-codex'), '--revisar', '--'])
+        self.assertEqual(isolar['args'][:5], ['--provedor', 'codex', '--', sys.executable, '-I'])
+        self.assertEqual(isolar['args'][8:11], [str(self.raiz / 'bin/jangada-codex'), '--revisar', '--'])
         self.assertRegex(isolar['ambiente']['JANGADA_SESSAO'], r'^delegacao-codex-[0-9a-f]{32}$')
         self.assertEqual(isolar['ambiente']['XDG_RUNTIME_DIR'], str(self.runtime))
         self.assertFalse(pathlib.Path(isolar['ambiente']['CODEX_HOME']).exists())
-        self.assertEqual(list(self.pasta.glob('codex-*')), [])
+        self.assertEqual(list((self.runtime / 'jangada-credenciais').glob('.cota-codex-*')), [])
 
     def test_linha_de_comando_do_caminho_de_fora(self):
         # Confere a montagem sem rodar o bwrap: casa e estado do isolamento
         # fora do CODEX_HOME temporário, sessão válida e saída na pasta atual.
-        with WORKER.ambiente_codex() as (temporario, ambiente, _trava):
-            base = self.pasta / 'base'
-            base.mkdir()
+        with WORKER.ambiente_codex() as (temporario, ambiente, _trava), WORKER.pasta_da_chamada(temporario) as base:
             with patch.dict(os.environ, JANGADA_ISOLAR_CONCEDIDOS='claude codex'):
                 comando, trabalho, saida = WORKER.preparar_chamada(self.raiz, base, temporario, ambiente, 'modelo-x')
-            self.assertEqual(comando, [str(self.raiz / 'bin/jangada-isolar'), '--', str(self.raiz / 'bin/jangada-codex'),
-                                       '--revisar', '--', 'codex', '--model', 'modelo-x',
-                                       '--output-last-message', str(saida), '--json'])
+            trava = pathlib.Path(temporario) / 'trava'
+            self.assertEqual(comando, [str(self.raiz / 'bin/jangada-isolar'), '--provedor', 'codex', '--',
+                                       sys.executable, '-I', '-c', WORKER.SEGURAR_TRAVA, str(trava),
+                                       str(self.raiz / 'bin/jangada-codex'), '--revisar', '--', 'codex',
+                                       '--model', 'modelo-x', '--output-last-message', str(saida), '--json'])
+            # Base ao lado da cópia, com o nome que a recolha conhece, e a trava
+            # ligada nela e na pasta que o isolador monta como CODEX_HOME.
+            self.assertEqual(base.parent, self.runtime / 'jangada-credenciais')
+            self.assertRegex(base.name, r'^\.cota-codex-[0-9]+-[A-Za-z0-9_]+$')
+            dados = pathlib.Path(ambiente['XDG_STATE_HOME']) / 'jangada/codex' / ambiente['JANGADA_SESSAO']
+            for ligada in (base / 'trava', dados / 'trava'):
+                self.assertTrue(ligada.samefile(trava), ligada)
             self.assertEqual(saida.parent, trabalho)
             self.assertTrue(trabalho.is_dir() and trabalho.is_relative_to(base))
             self.assertEqual(ambiente['CODEX_HOME'], temporario)
@@ -227,9 +247,7 @@ if modo == 'duplicado':
     def test_isolador_real_monta_login_temporario_fora_da_sessao(self):
         # Fora do isolamento, o --mostrar imprime o bwrap sem executá-lo. Numa
         # sessão de agente a preparação recusa e o caso fica pulado.
-        with WORKER.ambiente_codex() as (temporario, ambiente, _trava):
-            base = self.pasta / 'base'
-            base.mkdir()
+        with WORKER.ambiente_codex() as (temporario, ambiente, _trava), WORKER.pasta_da_chamada(temporario) as base:
             comando, trabalho, _saida = WORKER.preparar_chamada(self.raiz, base, temporario, ambiente, 'modelo-x')
             comando[0:1] = [str(RAIZ / 'bin/jangada-isolar'), '--mostrar']
             for nome in ('JANGADA_ISOLADO', 'JANGADA_MARCA_ISOLADO', 'JANGADA_ISOLAR_CONCEDIDOS'):
@@ -243,14 +261,16 @@ if modo == 'duplicado':
             self.assertIn(('--ro-bind', temporario + '/auth.json', temporario + '/auth.json'), pares)
             self.assertIn(('--bind', str(trabalho), str(trabalho)), pares)
 
-    def test_executor_morto_encerra_o_codex_pelo_isolador_real(self):
-        # Fora do isolamento, o isolador real fecha a trava antes do bwrap: a
-        # cópia do login fica protegida porque o Codex morre com o executor.
+    def test_executor_morto_nao_libera_a_copia_com_o_codex_vivo(self):
+        # Isolador real e cópia mais velha que a idade mínima: depois do SIGKILL
+        # no executor, só a trava que o Codex segura dentro do bwrap protege a
+        # cópia. O isolar fica parado (SIGSTOP) para o TERM que ele recebe com a
+        # morte do executor só chegar depois da recolha.
         import isolamento
         if isolamento.sem_autoridade():
-            isolamento.pular('executor morto encerra o Codex pelo isolador real (exige o controlador de fora)')
+            isolamento.pular('cópia do login preservada com o Codex vivo (exige o controlador de fora)')
             self.skipTest('exige o controlador de fora')
-        from cota_codex import base_credenciais, recuperar_residuos
+        from cota_codex import IDADE_MINIMA_RESIDUO, base_credenciais, recuperar_residuos
         real = self.raiz / 'bin/jangada-isolar-real'
         real.replace(self.raiz / 'bin/jangada-isolar')
         falso = self.raiz / 'bin/jangada-codex'
@@ -262,34 +282,67 @@ if modo == 'duplicado':
         executor = subprocess.Popen([sys.executable, str(self.raiz / 'delegacao/codex.py'), '--pasta', str(self.pasta),
                                      '--tempo', '120', str(self.fonte)], env=ambiente, stdin=subprocess.PIPE,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(lambda: executor.poll() is None and executor.kill())
+        isolar = []
+
+        def limpar():
+            for pid in isolar:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGCONT)
+            if executor.poll() is None:
+                executor.kill()
+                executor.wait(timeout=5)
+        self.addCleanup(limpar)
         executor.stdin.write(b'Leia a regra')
         executor.stdin.close()
 
-        def codex_vivo():
+        def processos():
             for proc in pathlib.Path('/proc').glob('[0-9]*'):
                 partes = self.linha_de_comando(proc).split(b'\x00')
-                if len(partes) > 1 and partes[1] == os.fsencode(str(falso)):
-                    return proc
-            return None
+                try:
+                    pai = int((proc / 'stat').read_text().rsplit(') ', 1)[1].split()[1])
+                except (OSError, IndexError, ValueError):
+                    continue
+                yield int(proc.name), pai, partes
+
+        def codex_vivo():
+            return any(len(partes) > 1 and partes[1] == os.fsencode(str(falso)) for _pid, _pai, partes in processos())
 
         limite = time.monotonic() + 20
-        while (proc := codex_vivo()) is None and time.monotonic() < limite:
+        while not codex_vivo() and time.monotonic() < limite:
             self.assertIsNone(executor.poll())
             time.sleep(0.05)
-        self.assertIsNotNone(proc)
+        self.assertTrue(codex_vivo())
+        isolar.extend(pid for pid, pai, partes in processos() if pai == executor.pid
+                      and os.fsencode(str(self.raiz / 'bin/jangada-isolar')) in partes)
+        self.assertEqual(len(isolar), 1)
         base = base_credenciais()
-        copias = [c for c in base.glob('.cota-codex-*') if (c / 'auth.json').exists()]
+        pastas = sorted(base.glob('.cota-codex-*'))
+        copias = [c for c in pastas if (c / 'auth.json').exists()]
         self.assertEqual(len(copias), 1)
+        self.assertEqual(len(pastas), 2)
+        os.kill(isolar[0], signal.SIGSTOP)
         executor.send_signal(signal.SIGKILL)
         executor.wait(timeout=5)
-        if codex_vivo() is not None:
-            recuperar_residuos(base)
-            self.assertTrue((copias[0] / 'auth.json').exists())
+        velho = time.time() - IDADE_MINIMA_RESIDUO - 60
+        for pasta in pastas:
+            os.utime(pasta, (velho, velho))
+        self.assertTrue(codex_vivo())
+        self.assertEqual(recuperar_residuos(base), [])
+        self.assertTrue((copias[0] / 'auth.json').exists())
+        self.assertTrue(codex_vivo())
+        os.kill(isolar[0], signal.SIGCONT)
         limite = time.monotonic() + 5
-        while codex_vivo() is not None and time.monotonic() < limite:
+        while codex_vivo() and time.monotonic() < limite:
             time.sleep(0.05)
-        self.assertIsNone(codex_vivo())
+        self.assertFalse(codex_vivo())
+        limite = time.monotonic() + 5
+        while any(p.exists() for p in pastas) and time.monotonic() < limite:
+            for pasta in pastas:
+                with contextlib.suppress(FileNotFoundError):
+                    os.utime(pasta, (velho, velho))
+            recuperar_residuos(base)
+            time.sleep(0.05)
+        self.assertEqual([p for p in pastas if p.exists()], [])
 
     def test_stderr_do_codex_vira_motivo_limpo_e_cortado(self):
         self.stub_worker('erro-stderr')

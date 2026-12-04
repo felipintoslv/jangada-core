@@ -75,8 +75,9 @@ def sinais_codex():
 
 # A cópia do login fica numa pasta própria de XDG_RUNTIME_DIR, que só o
 # usuário lê e que o jangada-isolar troca por uma vazia em cada isolamento.
-# Cada cópia tem a trava do dono enquanto ele vive. Morto por SIGKILL, o dono
-# não apaga nada: a próxima consulta recolhe as pastas sem trava.
+# Cada cópia tem a trava do dono enquanto ele vive, compartilhada: o Codex do
+# executor econômico segura outra pelo mesmo arquivo. Morto por SIGKILL, o dono
+# não apaga nada: a próxima consulta recolhe as pastas sem trava viva.
 PREFIXO = '.cota-codex-'
 IDADE_MINIMA_RESIDUO = 60
 _RESIDUO = re.compile(r'\.cota-codex-[0-9]+-[A-Za-z0-9_]+')
@@ -165,7 +166,7 @@ def ambiente_codex():
         # viva enquanto ele roda, mesmo que este processo morra antes.
         trava = os.open(os.path.join(temporario, 'trava'),
                         os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        fcntl.flock(trava, fcntl.LOCK_EX)
+        fcntl.flock(trava, fcntl.LOCK_SH)
         destino = pathlib.Path(temporario) / 'auth.json'
         with os.fdopen(os.open(destino, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as arquivo:
             arquivo.write(autenticacao)
