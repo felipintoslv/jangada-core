@@ -74,10 +74,14 @@ class Economico(unittest.TestCase):
         self.stub_cota(20)
         self.stub_worker()
         self.isolar_registro = self.pasta / 'isolar.json'
+        real = self.raiz / 'bin/jangada-isolar-real'
+        (self.raiz / 'bin/jangada-isolar').rename(real)
         self.programa(self.raiz / 'bin/jangada-isolar', '''import json, os, pathlib, sys
-# Isolador falso, como já dentro da sessão: confere a chamada e executa direto.
+# Isolador falso só para o executor Codex: registra a chamada e executa direto,
+# como já dentro da sessão. Os demais comandos (o agy) vão ao isolador real.
 args = sys.argv[1:]
-assert args[0] == '--' and pathlib.Path(args[1]).name == 'jangada-codex'
+if args[:1] != ['--'] or len(args) < 2 or pathlib.Path(args[1]).name != 'jangada-codex':
+    os.execv(''' + repr(str(real)) + ''', [''' + repr(str(real)) + '''] + args)
 pathlib.Path(''' + repr(str(self.pasta / 'isolar.json')) + ''').write_text(json.dumps({'args': args, 'cwd': os.getcwd(),
     'ambiente': {k: os.environ.get(k) for k in ('HOME', 'CODEX_HOME', 'XDG_STATE_HOME', 'JANGADA_SESSAO',
                                                 'XDG_RUNTIME_DIR', 'JANGADA_ISOLAR_CONCEDIDOS')}}))
