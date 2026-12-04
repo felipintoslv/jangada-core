@@ -2,6 +2,7 @@
 
 import argparse
 import contextlib
+import ctypes
 import json
 import math
 import os
@@ -89,6 +90,23 @@ def drenar(fd, destino):
         while bloco := leitura.read(8192):
             destino.extend(bloco)
             del destino[:-LIMITE_STDERR]
+
+
+PR_SET_PDEATHSIG = 1
+_PRCTL = ctypes.CDLL(None, use_errno=True).prctl
+
+
+def morrer_com_o_pai(pai):
+    """Roda no filho entre o fork e o exec: o TERM chega quando o executor morre.
+
+    Fora do isolamento, o jangada-isolar repassa o TERM ao bwrap, cujo
+    --die-with-parent encerra o namespace de PID com o Codex dentro. Já
+    isolado, o jangada-isolar executa direto e o TERM chega ao próprio Codex.
+    """
+    def preparar():
+        if _PRCTL(PR_SET_PDEATHSIG, signal.SIGTERM, 0, 0, 0) != 0 or os.getppid() != pai:
+            os.kill(os.getpid(), signal.SIGKILL)
+    return preparar
 
 
 def preparar_chamada(raiz, base, temporario, ambiente, modelo):
@@ -198,12 +216,13 @@ def executar_uma(raiz, pasta, pedido, fontes, tempo, papel='leitor'):
             with (pathlib.Path(temporario) / 'eventos.jsonl').open('w+b') as eventos:
                 leitura, escrita = os.pipe()
                 # Fora do isolamento, o jangada-isolar fecha os descritores extras antes
-                # do bwrap e a trava fica só com este processo: se ele morrer antes do
-                # Codex, a recolha seguinte pode apagar a cópia do login em uso.
+                # do bwrap e a trava fica só com este processo. A cópia do login fica
+                # protegida porque o Codex morre junto com ele (morrer_com_o_pai).
                 try:
                     processo = subprocess.Popen(comando, cwd=trabalho, env=ambiente,
                                                stdin=subprocess.PIPE, stdout=eventos, stderr=escrita,
-                                               start_new_session=False, pass_fds=(trava,))
+                                               start_new_session=False, pass_fds=(trava,),
+                                               preexec_fn=morrer_com_o_pai(os.getpid()))
                 except BaseException:
                     os.close(leitura)
                     raise

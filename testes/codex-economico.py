@@ -10,6 +10,7 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -105,7 +106,9 @@ sys.stdin.read()
 ''')
 
     def stub_worker(self, modo='ok', modelo='modelo-economico-teste'):
-        self.programa(self.raiz / 'bin/jangada-codex', '''import hashlib, json, os, pathlib, sqlite3, sys, time
+        self.programa(self.raiz / 'bin/jangada-codex', '''import ctypes, hashlib, json, os, pathlib, sqlite3, sys, time
+sinal_morte = ctypes.c_int()
+ctypes.CDLL(None).prctl(2, ctypes.byref(sinal_morte), 0, 0, 0)
 args = sys.argv[1:]
 assert args[:3] == ['--revisar', '--', 'codex']
 assert args[args.index('--model') + 1] == ''' + repr(modelo) + '''
@@ -118,7 +121,8 @@ dados = json.loads(entrada.splitlines()[-1])
 pid_worker = os.getppid()
 pid_shell = int((pathlib.Path('/proc') / str(pid_worker) / 'stat').read_text().split(') ')[1].split()[1])
 pathlib.Path(''' + repr(str(self.audit)) + ''').write_text(json.dumps({'args': args, 'prompt': dados, 'instrucao': entrada.splitlines()[0],
-    'pid': os.getpid(), 'casa': os.environ['CODEX_HOME'], 'worker': pid_worker, 'bash': pid_shell}))
+    'pid': os.getpid(), 'casa': os.environ['CODEX_HOME'], 'worker': pid_worker, 'bash': pid_shell,
+    'sinal_morte': sinal_morte.value}))
 modo = ''' + repr(modo) + '''
 if modo == 'demorado':
     time.sleep(60)
@@ -189,6 +193,7 @@ if modo == 'duplicado':
         self.assertIn('documentado', resultado['relatorio'])
         dados = json.loads(self.audit.read_text())['prompt']
         self.assertEqual(dados['fontes'], [{'fonte': str(self.fonte), 'linhas': '1: Regra documentada na primeira linha.'}])
+        self.assertEqual(json.loads(self.audit.read_text())['sinal_morte'], signal.SIGTERM)
         isolar = json.loads(self.isolar_registro.read_text())
         self.assertEqual(isolar['args'][:4], ['--', str(self.raiz / 'bin/jangada-codex'), '--revisar', '--'])
         self.assertRegex(isolar['ambiente']['JANGADA_SESSAO'], r'^delegacao-codex-[0-9a-f]{32}$')
@@ -237,6 +242,54 @@ if modo == 'duplicado':
             self.assertIn(('--bind', str(estado.resolve()), temporario), pares)
             self.assertIn(('--ro-bind', temporario + '/auth.json', temporario + '/auth.json'), pares)
             self.assertIn(('--bind', str(trabalho), str(trabalho)), pares)
+
+    def test_executor_morto_encerra_o_codex_pelo_isolador_real(self):
+        # Fora do isolamento, o isolador real fecha a trava antes do bwrap: a
+        # cópia do login fica protegida porque o Codex morre com o executor.
+        import isolamento
+        if isolamento.sem_autoridade():
+            isolamento.pular('executor morto encerra o Codex pelo isolador real (exige o controlador de fora)')
+            self.skipTest('exige o controlador de fora')
+        from cota_codex import base_credenciais, recuperar_residuos
+        real = self.raiz / 'bin/jangada-isolar-real'
+        real.replace(self.raiz / 'bin/jangada-isolar')
+        falso = self.raiz / 'bin/jangada-codex'
+        self.programa(falso, 'import sys, time\nsys.stdin.read()\ntime.sleep(120)\n')
+        ambiente = os.environ.copy()
+        ambiente['PATH'] = str(self.raiz / 'bin') + os.pathsep + ambiente['PATH']
+        for nome in ('JANGADA_ISOLADO', 'JANGADA_MARCA_ISOLADO', 'JANGADA_ISOLAR_CONCEDIDOS'):
+            ambiente.pop(nome, None)
+        executor = subprocess.Popen([sys.executable, str(self.raiz / 'delegacao/codex.py'), '--pasta', str(self.pasta),
+                                     '--tempo', '120', str(self.fonte)], env=ambiente, stdin=subprocess.PIPE,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: executor.poll() is None and executor.kill())
+        executor.stdin.write(b'Leia a regra')
+        executor.stdin.close()
+
+        def codex_vivo():
+            for proc in pathlib.Path('/proc').glob('[0-9]*'):
+                partes = self.linha_de_comando(proc).split(b'\x00')
+                if len(partes) > 1 and partes[1] == os.fsencode(str(falso)):
+                    return proc
+            return None
+
+        limite = time.monotonic() + 20
+        while (proc := codex_vivo()) is None and time.monotonic() < limite:
+            self.assertIsNone(executor.poll())
+            time.sleep(0.05)
+        self.assertIsNotNone(proc)
+        base = base_credenciais()
+        copias = [c for c in base.glob('.cota-codex-*') if (c / 'auth.json').exists()]
+        self.assertEqual(len(copias), 1)
+        executor.send_signal(signal.SIGKILL)
+        executor.wait(timeout=5)
+        if codex_vivo() is not None:
+            recuperar_residuos(base)
+            self.assertTrue((copias[0] / 'auth.json').exists())
+        limite = time.monotonic() + 5
+        while codex_vivo() is not None and time.monotonic() < limite:
+            time.sleep(0.05)
+        self.assertIsNone(codex_vivo())
 
     def test_stderr_do_codex_vira_motivo_limpo_e_cortado(self):
         self.stub_worker('erro-stderr')
