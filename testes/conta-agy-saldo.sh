@@ -59,9 +59,13 @@ cotas() {
     {versao: 1, gerado: $d, provedores: [conta("conta1"; $a), conta("conta2"; $b)]}' >"$estado/cotas.json"
 }
 # delegacao CONTA PERCENTUAL DATA [MODELO]: uma linha do delegacoes.jsonl.
+# delegacao CONTA COTA DATA [MODELO [GRUPO]]: com GRUPO, grava cotas_modelos
+# como o jangada-delegar, com o grupo medido para a conta.
 delegacao() {
-  jq -nc --arg c "$1" --arg p "$2" --arg d "$3" --arg m "${4:-gemini-4-neon-high}" \
-    '{data: $d, destino: "agy", conta: $c, modelo: $m, cota_depois: ($p | tonumber)}' >>"$estado/delegacoes.jsonl"
+  jq -nc --arg c "$1" --arg p "$2" --arg d "$3" --arg m "${4:-gemini-4-neon-high}" --arg g "${5:-}" \
+    '{data: $d, destino: "agy", conta: $c, modelo: $m, cota_depois: ($p | tonumber)}
+     + (if $g == "" then {} else {cotas_modelos: [{modelo: $m, conta: $c, grupo: $g, percentual: ($p | tonumber)}]} end)' \
+    >>"$estado/delegacoes.jsonl"
 }
 limpar_medidas() { rm -f "$estado/cotas.json" "$estado/delegacoes.jsonl"; }
 
@@ -134,6 +138,23 @@ delegacao conta2 8 sem-data
 printf 'lixo\n' >>"$estado/delegacoes.jsonl"
 conferir "outros grupos, datas futuras e linhas inválidas não contam como medida" \
   test "$(resultado "$raiz")" = 'conta1||'
+
+# Argon: só conta a delegação que mediu o grupo gemini para a própria conta.
+limpar_medidas
+delegacao conta1 40 2026-11-20T09:00:00-03:00 gemini-4-argon-high gemini-argon-wtu
+delegacao conta2 30 2026-11-20T09:00:00-03:00 gemini-4-neon-high
+conferir "Argon antigo, do grupo gemini-argon-wtu, não conta como medida" \
+  test "$(resultado "$raiz")" = 'conta2|30|12:00'
+delegacao conta1 60 2026-12-03T10:00:00-03:00 gemini-4-argon-high gemini
+conferir "Argon novo, que mediu o grupo gemini, conta como medida" \
+  test "$(resultado "$raiz")" = 'conta1|60|13:00'
+limpar_medidas
+delegacao conta2 30 2026-11-20T09:00:00-03:00 gemini-4-neon-high
+jq -nc '{data: "2026-12-03T10:00:00-03:00", destino: "agy", conta: "conta1", modelo: "gemini-4-argon-high",
+  cota_depois: 60, cotas_modelos: [{modelo: "gemini-4-argon-high", conta: "conta2", grupo: "gemini", percentual: 60}]}' \
+  >>"$estado/delegacoes.jsonl"
+conferir "Argon com o grupo gemini medido em outra conta não conta" \
+  test "$(resultado "$raiz")" = 'conta2|30|12:00'
 
 # Histórico maior que 16 MiB: a única medida da conta2 vem antes de toda a
 # janela final, e uma linha acima de 1 MiB no meio é pulada sem derrubar a leitura.

@@ -301,20 +301,20 @@ conferir "caso 3c: chama o Sonnet do agy" grep -qx -- claude-sonnet-5-5-high "$t
 conferir "caso 3c: registra o modelo usado e a cota do grupo dele" \
   jqok -se 'last | .modelo == "claude-sonnet-5-5-high" and .cota_antes == 80 and .recusa == false' "$reg"
 
-# Argon tem orçamento separado de Flash/Pro, inclusive quando falta um grupo.
-for caso in flash_livre argon_livre flash_ausente argon_ausente flash_invalido argon_invalido flash_sem_argon argon_sem_flash argon_proprio_invalido; do
-  flash=0.8; argon=0.9; esperado=0; cota_esperada=80
+# O grupo antigo gemini-argon-wtu, se o /usage ainda o trouxer, não decide
+# nada; gemini-4-argon-* usa o grupo gemini como os outros gemini-*.
+for caso in flash_livre flash_ausente flash_invalido argon_invalido flash_sem_argon argon_le_gemini argon_so_grupo_antigo argon_gemini_zerado; do
+  flash=0.8; argon=0.9; esperado=0; cota_esperada=80; motivo=cota_desconhecida
   MODELOS=gemini-4-neon-high
   case "$caso" in
     flash_livre) argon=0 ;;
-    argon_livre) flash=0; MODELOS=gemini-4-argon-high; cota_esperada=90 ;;
     flash_ausente) flash=null; esperado=4 ;;
-    argon_ausente) argon=null; MODELOS=gemini-4-argon-high; esperado=4 ;;
     flash_invalido) flash='"inválida"'; esperado=4 ;;
     argon_invalido) argon='"inválida"' ;;
     flash_sem_argon) argon=null ;;
-    argon_sem_flash) flash=null; MODELOS=gemini-4-argon-high; cota_esperada=90 ;;
-    argon_proprio_invalido) argon='"inválida"'; MODELOS=gemini-4-argon-high; esperado=4 ;;
+    argon_le_gemini) MODELOS=gemini-4-argon-high ;;
+    argon_so_grupo_antigo) flash=null; MODELOS=gemini-4-argon-high; esperado=4 ;;
+    argon_gemini_zerado) flash=0; MODELOS=gemini-4-argon-high; esperado=4; motivo=cota_insuficiente ;;
   esac
   USAGE_JSON="$(jq -nc --argjson f "$flash" --argjson a "$argon" '
     {command:{data:{groups:[
@@ -329,16 +329,16 @@ for caso in flash_livre argon_livre flash_ausente argon_ausente flash_invalido a
     conferir "grupos $caso: modelo e cota próprios" jqok -e \
       --arg m "$MODELOS" --argjson c "$cota_esperada" '.modelo == $m and .cota_antes == $c' "$tmp/saida"
   else
-    conferir "grupos $caso: cota desconhecida sem chamada" jqok -e \
-      '.motivo_codigo == "cota_desconhecida" and .chamadas_executor == 0' "$tmp/saida"
+    conferir "grupos $caso: $motivo sem chamada" jqok -e --arg m "$motivo" \
+      '.motivo_codigo == $m and .chamadas_executor == 0' "$tmp/saida"
     conferir "grupos $caso: não usa cota alheia" test ! -e "$tmp/falso/agy.args"
   fi
 done
-unset MODELOS USAGE_JSON
+unset MODELOS USAGE_JSON motivo
 rm -f "$tmp/home/.cache/jangada/agy-usage.json"
 
-# Várias contas: o Argon de cada uma vem do /usage dela (grupo
-# gemini-argon-wtu), e o campo argon do catálogo não decide nada.
+# Várias contas: nem o campo argon do catálogo nem o grupo antigo
+# gemini-argon-wtu no /usage decidem a conta.
 contas_dir="$tmp/home/.local/state/jangada/contas"
 for c in conta1 conta2; do
   mkdir -p "$contas_dir/$c"
@@ -369,66 +369,26 @@ limpar_contas() {
 uso_conta conta1 0.5 0.6
 uso_conta conta2 0.9
 
-limpar_contas; catalogo_contas false true
-ISOLADO=1 MODELOS=gemini-4-argon-high delegar --permitir-remoto explorador "mapeie" --json
-conferir "contas Argon: conta com o grupo e argon:false é escolhida" jqok -e \
-  '.codigo_saida == 0 and .conta == "conta1" and .modelo == "gemini-4-argon-high" and .cota_antes == 60' "$tmp/saida"
-conferir "contas Argon: conta sem o grupo e argon:true fica fora da medida" jqok -e \
-  '[.cotas_modelos[].conta] == ["conta1"]' "$tmp/saida"
-
-limpar_contas
-ISOLADO=1 MODELOS=gemini-4-argon-high delegar --permitir-remoto explorador "mapeie" --conta conta2 --json
-conferir "contas Argon: conta sem o grupo e argon:true não é escolhida" jqok -e \
-  '.codigo_saida == 4 and .motivo_codigo == "capacidade_incompativel" and .chamadas_executor == 0' "$tmp/saida"
-conferir "contas Argon: recusa cita o grupo do /usage" grep -q 'gemini-argon-wtu' "$tmp/erro"
-conferir "contas Argon: sem chamada ao agy" test ! -e "$tmp/falso/agy.args"
-
-# Consulta da conta1 falha com cache vencido que trazia o grupo: falha fechada.
 limpar_contas; catalogo_contas true false
-mkdir -p "$tmp/home/.cache/jangada"
-cp "$tmp/falso/usage-conta1.json" "$tmp/home/.cache/jangada/agy-usage-conta1.json"
-touch -d '-1 hour' "$tmp/home/.cache/jangada/agy-usage-conta1.json"
-: >"$tmp/falso/usage-conta1.falha"
-uso_conta conta2 0.9 0.4
 ISOLADO=1 MODELOS=gemini-4-argon-high delegar --permitir-remoto explorador "mapeie" --json
-conferir "contas Argon: /usage com falha deixa a conta fora" jqok -e \
-  '.codigo_saida == 0 and .conta == "conta2" and .cota_antes == 40 and ([.cotas_modelos[].conta] == ["conta2"])' "$tmp/saida"
-conferir "contas Argon: a conta com falha foi consultada" grep -qx conta1 "$tmp/falso/usage.contas"
-rm -f "$tmp/falso/usage-conta2.json"
-limpar_contas; : >"$tmp/falso/usage-conta1.falha"; uso_conta conta2 0.9
-ISOLADO=1 MODELOS=gemini-4-argon-high delegar --permitir-remoto explorador "mapeie" --json
-conferir "contas Argon: sem conta com o grupo recusa por capacidade" jqok -e \
-  '.codigo_saida == 4 and .motivo_codigo == "capacidade_incompativel" and .chamadas_executor == 0' "$tmp/saida"
-conferir "contas Argon: a recusa diz que nenhuma conta tem o grupo" \
-  grep -q 'nenhuma conta trouxe o grupo gemini-argon-wtu' "$tmp/erro"
+conferir "contas: Argon escolhe pelo saldo gemini, sem o grupo antigo nem o campo argon" jqok -e \
+  '.codigo_saida == 0 and .conta == "conta2" and .modelo == "gemini-4-argon-high" and .cota_antes == 90
+   and ([.cotas_modelos[] | [.conta, .grupo, .percentual]] == [["conta1", "gemini", 50], ["conta2", "gemini", 90]])' \
+  "$tmp/saida"
+limpar_contas
+ISOLADO=1 MODELOS=gemini-4-argon-high delegar --permitir-remoto explorador "mapeie" --conta conta1 --json
+conferir "contas: --conta com o grupo antigo no /usage usa o saldo gemini dela" jqok -e \
+  '.codigo_saida == 0 and .conta == "conta1" and .cota_antes == 50' "$tmp/saida"
 
-# Bucket Argon sem saldo numérico não conta como Argon: a conta fica fora. O
-# cache fresco não passa pela validação da leitura nova do /usage.
-catalogo_contas true false
-for saldo in ausente null '"0.6"'; do
-  limpar_contas; uso_conta conta2 0.9
-  mkdir -p "$tmp/home/.cache/jangada"
-  jq -c --arg s "$saldo" '.command.data.groups += [{buckets: [{id: "gemini-argon-wtu-weekly"}
-      + (if $s == "ausente" then {} else {remaining_fraction: ($s | fromjson)} end)]}]' \
-    "$tmp/falso/usage-conta2.json" >"$tmp/home/.cache/jangada/agy-usage-conta1.json"
-  ISOLADO=1 MODELOS=gemini-4-argon-high delegar --permitir-remoto explorador "mapeie" --json
-  conferir "contas Argon: saldo $saldo no grupo recusa por capacidade" jqok -e \
-    '.codigo_saida == 4 and .motivo_codigo == "capacidade_incompativel" and .chamadas_executor == 0
-     and ([.cotas_modelos[]?.conta] | index("conta1") == null)' "$tmp/saida"
-  conferir "contas Argon: saldo $saldo no grupo, a conta veio do cache" \
-    bash -c '! grep -qx conta1 "$1" 2>/dev/null' _ "$tmp/falso/usage.contas"
-done
-
-# Catálogo: argon opcional; quando presente, booleano.
+# Catálogo: argon opcional e ignorado; quando presente, booleano.
+conferir "catálogo com argon booleano é lido, com a terceira coluna" test \
+  "$(jangada_contas_agy_em "$tmp" | cut -f1,3)" = $'conta1\ttrue\nconta2\tfalse'
 catalogo_contas - -
 conferir "catálogo sem argon é aceito, com a terceira coluna vazia" test \
   "$(jangada_contas_agy_em "$tmp" | cut -f1,3)" = $'conta1\t\nconta2\t'
 catalogo_contas '"sim"' -
 conferir "catálogo com argon não booleano é recusado" catalogo_recusado "$tmp"
-limpar_contas; uso_conta conta2 0.9; uso_conta conta1 0.5 0.6
 catalogo_contas - -
-ISOLADO=1 MODELOS=gemini-4-argon-high delegar --permitir-remoto explorador "mapeie" --json
-conferir "catálogo sem argon: o Argon vem do /usage" jqok -e '.codigo_saida == 0 and .conta == "conta1"' "$tmp/saida"
 
 # Flash: a escolha é a do jangada-delegar de aa86739 no mesmo cenário. A base
 # carrega o jangada-config da própria pasta; vai o atual, que lê o catálogo.
@@ -545,13 +505,38 @@ conferir "catálogo: not recognized em todas as combinações recusa" jqok -e \
 conferir "catálogo: not recognized lista o que falta por conta" grep -qF \
   'conta1: gemini-4-neon-high gemini-4-hydrogen-high; conta2: gemini-4-neon-high gemini-4-hydrogen-high' "$tmp/erro"
 
-# O Argon fica como antes: sem consulta ao catálogo.
+# Argon segue o catálogo como os outros modelos: fora dele, recusa e registro.
 limpar_contas; limpar_catalogo; uso_conta conta1 0.5 0.6; uso_conta conta2 0.9
 catalogo_modelos models-conta1.txt gemini-4-neon-high
+catalogo_modelos models-conta2.txt gemini-4-neon-high gemini-4-hydrogen-high
 ISOLADO=1 MODELOS=gemini-4-argon-high delegar --permitir-remoto explorador "mapeie" --json
-conferir "catálogo: Argon com contas não consulta o agy models" jqok -e \
-  '.codigo_saida == 0 and .conta == "conta1" and .modelo == "gemini-4-argon-high"' "$tmp/saida"
-conferir "catálogo: Argon com contas, nenhuma consulta" test ! -e "$tmp/falso/models.chamadas"
+conferir "catálogo: Argon fora do catálogo das contas recusa" jqok -e \
+  '.codigo_saida == 4 and .motivo_codigo == "modelo_fora_do_catalogo" and .chamadas_executor == 0' "$tmp/saida"
+conferir "catálogo: Argon consulta o catálogo uma vez por conta" \
+  test "$(consultas_models conta1),$(consultas_models conta2)" = 1,1
+conferir "catálogo: Argon fora, a recusa diz o que falta por conta" grep -qF \
+  'faltam: conta1: gemini-4-argon-high; conta2: gemini-4-argon-high' "$tmp/erro"
+conferir "catálogo: Argon fora, sem chamada" test ! -e "$tmp/falso/agy.args"
+conferir "catálogo: Argon fora, a recusa fica gravada no registro" jqok -se \
+  'last | .recusa and .codigo_saida == 4 and .motivo_codigo == "modelo_fora_do_catalogo"
+    and .modelo == "gemini-4-argon-high" and (.motivo | contains("conta2: gemini-4-argon-high"))' "$reg"
+conferir "catálogo: Argon fora não cita o grupo antigo" bash -c '! grep -q gemini-argon-wtu "$1"' _ "$tmp/erro"
+
+# Argon no catálogo de uma conta só: essa conta, pelo saldo gemini.
+limpar_contas; limpar_catalogo; uso_conta conta1 0.5 0.6; uso_conta conta2 0.9
+catalogo_modelos models-conta1.txt gemini-4-neon-high gemini-4-argon-high
+catalogo_modelos models-conta2.txt gemini-4-neon-high
+ISOLADO=1 MODELOS=gemini-4-argon-high delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo: Argon só na conta1 escolhe a conta1 pelo saldo gemini" jqok -e \
+  '.codigo_saida == 0 and .conta == "conta1" and .modelo == "gemini-4-argon-high" and .cota_antes == 50' "$tmp/saida"
+
+# "not recognized" do Argon passa à outra conta, como os outros modelos.
+limpar_contas; limpar_catalogo; uso_conta conta1 0.9 0.6; uso_conta conta2 0.5
+ISOLADO=1 NAO_RECONHECIDO=conta1:gemini-4-argon-high MODELOS=gemini-4-argon-high \
+  delegar --permitir-remoto explorador "mapeie" --json
+conferir "catálogo: not recognized do Argon passa à outra conta" jqok -e \
+  '.codigo_saida == 0 and .conta == "conta2" and .modelo == "gemini-4-argon-high" and .chamadas_executor == 2' "$tmp/saida"
+conferir "catálogo: not recognized do Argon avisa a troca" grep -q 'gemini-4-argon-high fora do catálogo da conta conta1' "$tmp/erro"
 limpar_catalogo
 rm -f "$contas_dir/agy.json"
 limpar_contas
@@ -666,11 +651,15 @@ conferir "catálogo padrão: lista só o modelo que falta" grep -qF 'faltam: pri
 limpar_catalogo
 catalogo_modelos models.txt gemini-4-neon-high
 ISOLADO=1 MODELOS=gemini-4-argon-high USAGE_JSON="$(jq -nc '{command:{data:{groups:[
+    {buckets:[{id:"gemini-weekly",remaining_fraction:0.9},{id:"gemini-5h",remaining_fraction:0.9}]},
     {buckets:[{id:"gemini-argon-wtu-weekly",remaining_fraction:0.9},{id:"gemini-argon-wtu-5h",remaining_fraction:0.9}]}]}}}')" \
   delegar --permitir-remoto explorador "mapeie" --json
-conferir "catálogo padrão: Argon não consulta o agy models" jqok -e \
-  '.codigo_saida == 0 and .modelo == "gemini-4-argon-high"' "$tmp/saida"
-conferir "catálogo padrão: Argon, nenhuma consulta" test ! -e "$tmp/falso/models.chamadas"
+conferir "catálogo padrão: Argon fora do catálogo recusa" jqok -e \
+  '.codigo_saida == 4 and .motivo_codigo == "modelo_fora_do_catalogo" and .chamadas_executor == 0' "$tmp/saida"
+conferir "catálogo padrão: Argon consulta o agy models" test "$(consultas_models principal)" = 1
+conferir "catálogo padrão: Argon fora, a recusa fica gravada no registro" jqok -se \
+  'last | .recusa and .motivo_codigo == "modelo_fora_do_catalogo" and .conta == "principal"
+    and .modelo == "gemini-4-argon-high" and (.motivo | contains("principal: gemini-4-argon-high"))' "$reg"
 
 # Os nomes de JANGADA_DELEGAR_MODELOS seguem o formato do --modelo.
 for lista in 'gemini-4-neon-high $(touch x)' 'Gemini-4-neon-high' $'gemini-4-neon-high\ngemini-4-hydrogen-high' \

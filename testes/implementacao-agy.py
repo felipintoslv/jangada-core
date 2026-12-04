@@ -237,7 +237,7 @@ print(json.dumps({"status":"SUCCESS","response":"dados.txt:1 fonte.txt:1 identid
         self.assertNotIn("AUTORIZACAO_RECUSADA", p.stderr, p.stderr)
         return p
 
-    def test_contas_escolha_saldo_argon_e_registro(self):
+    def test_contas_escolha_saldo_e_registro(self):
         contas, _ = self.contas()
         resultado = json.loads(self.delegar_conta().stdout)
         self.assertEqual(resultado["conta"], "conta2")
@@ -245,15 +245,13 @@ print(json.dumps({"status":"SUCCESS","response":"dados.txt:1 fonte.txt:1 identid
         for c in contas:
             n = len((Path(c["uso"]) / "consultas").read_text().splitlines())
             self.assertEqual(n, 2 if c["nome"] == "conta2" else 1)
+        # O grupo antigo gemini-argon-wtu da conta1 e o campo argon não decidem:
+        # gemini-4-argon-* escolhe pelo saldo gemini, como os outros gemini-*.
         resultado = json.loads(self.chamar("explorador", "Leia", "--destino", "agy", "--permitir-remoto",
             "--modelo", "gemini-4-argon-high", "--json").stdout)
-        self.assertEqual(resultado["conta"], "conta1")
-        self.assertEqual(resultado["cota_antes"], 60)
-        self.assertTrue(all(m.get("conta") == "conta1" for m in resultado["cotas_modelos"]))
-        bloqueada = self.chamar("explorador", "Leia", "--destino", "agy", "--permitir-remoto",
-            "--modelo", "gemini-4-argon-high", "--conta", "conta2", "--json", sucesso=False)
-        self.assertEqual(json.loads(bloqueada.stdout)["chamadas_executor"], 0)
-        self.assertIn("nenhuma conta habilitada", bloqueada.stderr)
+        self.assertEqual(resultado["conta"], "conta2")
+        self.assertEqual(resultado["cota_antes"], 80)
+        self.assertEqual({m.get("grupo") for m in resultado["cotas_modelos"]}, {"gemini"})
 
     def test_escolha_exclui_conta_sem_confianca_antes_da_cota(self):
         contas, _ = self.contas((0.4, 0.95))
