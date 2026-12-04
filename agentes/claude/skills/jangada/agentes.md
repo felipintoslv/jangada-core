@@ -951,6 +951,13 @@ Testes de 27/09/2026, agy 1.2.12:
   manual `argon` do `contas/agy.json` foi trocado e destrocado no mesmo dia, e
   conta sem o grupo chegava a ser escolhida com saldo vazio. Desde então o
   `jangada-delegar` ignora o campo e exige leitura válida e atual com o grupo.
+- **Argon fora do catálogo**: em 02/12/2026 o agy tirou `gemini-4-argon-*` do
+  `agy models` e o grupo `gemini-argon-wtu` do `/usage`. Em 04/12/2026 os
+  caminhos especiais saíram: o Argon passa pela conferência do catálogo, cai
+  no grupo `gemini` e não tem mais recusa própria. O campo `argon` do
+  catálogo de contas continua aceito e ignorado. A escolha de conta descarta o
+  `cota_depois` das delegações Argon antigas, que mediram outro grupo, pelo
+  grupo gravado em `cotas_modelos`; a data não decide.
 - Falha ao iniciar `agy agents` não comprova ausência de um papel.
   No sandbox do Codex, soquete local proibido e logs somente leitura fizeram
   a consulta sair com código 1, sem catálogo. Capture código e erro antes

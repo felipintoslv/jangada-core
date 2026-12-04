@@ -334,8 +334,9 @@ flowchart TD
   confiança.
 - A cota vem de `agy -p "/usage"`, guardada por `JANGADA_DELEGAR_CACHE`
   minutos (5), com no máximo uma consulta por execução. O agy separa os
-  grupos Flash/Pro (`gemini-weekly` e `gemini-5h`), Argon
-  (`gemini-argon-wtu-weekly`) e Claude/GPT (`3p-weekly` e `3p-5h`).
+  grupos Gemini (`gemini-weekly` e `gemini-5h`), de todo modelo `gemini-*`,
+  e Claude/GPT (`3p-weekly` e `3p-5h`). O grupo antigo `gemini-argon-wtu`,
+  se o `/usage` ainda o trouxer, não decide nada.
   A seleção usa o grupo real do modelo e vale a menor
   fração entre os que não vêm com `disabled`. Se a atualização falhar, não
   usa o valor expirado.
@@ -380,8 +381,8 @@ flowchart TD
   Se o agy sair com erro e a saída de erro trouxer "is not recognized as a
   known model" com o nome pedido, a combinação conta como fora do catálogo.
   Sem nenhuma combinação, recusa com `modelo_fora_do_catalogo` e diz, por
-  conta, os modelos da lista que faltam. Os modelos `gemini-4-argon-*` não
-  passam pela conferência.
+  conta, os modelos da lista que faltam. Os modelos `gemini-4-argon-*`, que
+  saíram do catálogo do agy em 02/12/2026, passam pela mesma conferência.
 - O tempo limite é `JANGADA_DELEGAR_TEMPO` segundos (300).
 - Ação negada recusa o resultado, inclusive quando há resposta textual.
   Não se altera configuração pessoal para contornar o bloqueio.
@@ -410,18 +411,12 @@ essas duas áreas já estão na regra 1. A pasta `contas` não pode ser link, e
 com catálogo a escrita de confiança só vai ao `settings.json` da conta escolhida.
 O arquivo é lido como dados. O dono o configura fora da sessão isolada.
 O campo `argon` de cada conta é opcional e ignorado: catálogo antigo com ele
-continua válido, desde que o valor seja booleano. Quem diz se a conta tem Argon
-é o `/usage` dela, que só traz o grupo `gemini-argon-wtu` nas contas com acesso.
+continua válido, desde que o valor seja booleano.
 
 `jangada-delegar PAPEL "pedido" --conta NOME` fixa uma conta. Sem a opção,
 o comando preserva a prioridade dos modelos e escolhe, para cada família,
 a conta habilitada que confia na pasta e tem maior saldo real. A confiança
-é conferida antes de consultar cota. Para `gemini-4-argon-*`, a conta só é
-elegível com leitura do `/usage` válida e atual (consulta nova ou cache dentro
-do prazo) que traga algum balde `gemini-argon-wtu*`. Consulta que falhou,
-cache vencido sem nova leitura ou grupo ausente deixam a conta de fora, e o
-saldo mínimo continua o de `JANGADA_DELEGAR_COTA_MIN`. Sem nenhuma conta com o
-grupo, a recusa sai com `capacidade_incompativel`.
+é conferida antes de consultar cota.
 Medida ausente fica atrás de qualquer saldo conhecido, inclusive zero;
 continua desconhecida e não autoriza chamar o modelo. Empates preservam a
 ordem do catálogo. Cada conta tem cache de cota próprio. O registro inclui
@@ -431,7 +426,9 @@ ordem do catálogo. Cada conta tem cache de cota próprio. O registro inclui
 nesta ordem: `--conta-agy NOME`, `JANGADA_AGY_CONTA` do ambiente, ou a conta
 que confia na pasta da tarefa e tem o maior saldo conhecido do grupo `gemini`.
 O saldo conhecido é a medida mais recente da conta entre o `cotas.json` e o
-`cota_depois` das linhas de `delegacoes.jsonl` com modelo `gemini` (sem Argon),
+`cota_depois` das linhas de `delegacoes.jsonl` com modelo `gemini-*` (a de
+`gemini-4-argon-*` só quando `cotas_modelos` registra o grupo `gemini` para a
+conta: as anteriores a 04/12/2026 mediram o grupo `gemini-argon-wtu`),
 mesmo vencida: ela só ordena as contas, e quem autoriza chamar o modelo
 continua sendo o `jangada-delegar`. Conta sem medida fica atrás de qualquer
 saldo conhecido; empate, ou nenhuma medida, mantém a ordem do catálogo. Se
@@ -491,7 +488,7 @@ exige que a raiz já seja confiável naquela conta.
 `jangada-migrar` oferece copiar `conta1` e `conta2` do estado do Catamarã.
 Copia a subpasta `antigravity-cli` de cada conta. Exige confirmação em terminal
 e pergunta quais contas têm Argon; a resposta vai para o campo `argon`, que
-não decide mais nada. Sem terminal ou com recusa, apenas informa
+é ignorado. Sem terminal ou com recusa, apenas informa
 e permite as migrações seguintes; em simulação, apenas informa.
 Para importar depois, o dono executa em terminal:
 

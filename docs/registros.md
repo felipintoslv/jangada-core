@@ -919,11 +919,12 @@ bordas para conferir assinaturas não entra nessas contagens.
       `cota-claude.json` traz `nao_medido_por_este_provedor`, como antes de
       11/11/2026. Catálogo de contas inválido traz `consulta_falhou`, sem conta
       inventada.
-    - `grupos`: um objeto por grupo de consumo (`gemini`, `3p`, `gemini-argon-wtu`
-      no agy, `codex` no Codex, `claude` no Claude quando há observação da
-      barra de status). No agy entram os grupos dos modelos de
-      `JANGADA_DELEGAR_MODELOS` (com catálogo, o Argon só quando o `/usage` da
-      conta traz o grupo) e os que o `/usage` trouxer.
+    - `grupos`: um objeto por grupo de consumo (`gemini` e `3p` no agy, `codex`
+      no Codex, `claude` no Claude quando há observação da barra de status).
+      No agy entram os grupos dos modelos de `JANGADA_DELEGAR_MODELOS` e os que
+      o `/usage` trouxer. Desde 04/12/2026 `gemini-4-argon-*` conta no grupo
+      `gemini`; o `gemini-argon-wtu`, se o `/usage` ainda o trouxer, aparece
+      depois dos esperados, como qualquer grupo desconhecido.
       - `grupo`: identificador, só `a-z`, `0-9` e `-`.
       - `percentual`: cota restante de 0 a 100, duas casas, a menor entre as
         janelas ativas do grupo (a mesma conta do `cota_do_grupo` do
@@ -958,8 +959,7 @@ bordas para conferir assinaturas não entra nessas contagens.
         quando `percentual` é `null` e existe medida válida de antes; em grupo
         medido e em `conta_sem_confianca` o campo não existe. É sempre a medida
         escolhida pela regra abaixo, nunca uma mais antiga. Serve só para
-        exibição: a escolha da conta, a liberação do Argon e o `jangada-delegar`
-        não o leem.
+        exibição: a escolha da conta e o `jangada-delegar` não o leem.
 - **Escolha da medida:** para cada provedor, conta e grupo, juntam-se as
   candidatas e fica uma só, a de `medido_em` mais recente. Só depois se aplica
   a validade dela.
