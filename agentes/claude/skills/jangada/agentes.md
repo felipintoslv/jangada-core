@@ -184,6 +184,23 @@ confiança dos hooks para fazer a barra funcionar.
 O Codex sempre exige isolamento, inclusive com `--sem-isolar` e
 `JANGADA_AGENTE_ISOLAR=0`. A chamada direta ao adaptador é recusada.
 
+Quatro pegadinhas do Codex econômico (`delegacao/codex.py`):
+
+- Quem chama o Codex de fora do isolamento (executor econômico,
+  coordenador) passa pelo `jangada-isolar`, como o `jangada-validar`; a
+  chamada direta ao `jangada-codex` sai com recusa antes do modelo.
+- Trava (`flock`) pega fora do isolamento não é vista dentro do bwrap, e a
+  recolha não via o Codex vivo e podia apagar a cópia do login. A pasta da
+  delegação fica ao lado da cópia, com ligação física da trava nela e na
+  pasta montada como `CODEX_HOME`; dentro do bwrap, `SEGURAR_TRAVA` pega a
+  trava compartilhada antes do `jangada-codex`.
+- Morto o executor, o Codex seguia vivo. O filho usa `PR_SET_PDEATHSIG`
+  (TERM): o `jangada-isolar` repassa ao bwrap e o `--die-with-parent`
+  encerra o Codex.
+- Nos testes, o isolador falso repassa ao real as chamadas que não são do
+  Codex: fora do isolamento, o autor e o supervisor agy também passam por
+  ele, e sem o repasse saem com `AssertionError`.
+
 Dentro do bubblewrap, dados próprios em `$JANGADA_ESTADO/codex/SESSAO`
 ocupam a pasta do Codex. O login e as configurações do host ficam somente
 leitura. A pasta original não pode ficar gravável: seus hooks, regras e
