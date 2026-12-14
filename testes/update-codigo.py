@@ -158,7 +158,7 @@ class Atualizacao(unittest.TestCase):
         resultado = self.atualizar()
         self.assertNotEqual(resultado.returncode, 0)
         self.assertIn('skills do agy não renovadas', resultado.stdout)
-        self.assertFalse((self.raiz / 'home/skills').exists())
+        self.assertFalse((self.raiz / 'home/.gemini/config/skills/exemplo').exists())
 
     def test_recusa_sem_confirmacao(self):
         self.conferir_recusa(self.atualizar(''))

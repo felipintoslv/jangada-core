@@ -22,7 +22,7 @@ fi
 # As mesmas skills são copiadas para ~/.gemini/config/skills.
 if tem_comando agy || [[ -d "$HOME/.gemini" ]]; then
   mesclar_hooks_agy
-  ligar_skill_agy
+  ligar_skill_agy || aviso "skills do agy não copiadas; confira os avisos"
   mesclar_agentes_agy
 fi
 

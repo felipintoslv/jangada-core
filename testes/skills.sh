@@ -162,6 +162,9 @@ fonte="$tmp/core"
 skills="$fonte/agentes/claude/skills"
 mkdir -p "$skills/exemplo/sub" "$skills/coordenador" "$fonte/install" "$tmp/alvo/agentes/claude/skills/exemplo"
 cp "$repo_jangada/install/skills-agy.py" "$fonte/install/"
+mkdir -p "$skills/exemplo/__pycache__" "$skills/exemplo/sub/__pycache__"
+echo cache >"$skills/exemplo/__pycache__/modulo.pyc"
+echo cache >"$skills/exemplo/sub/cache.pyc"
 echo inicial >"$skills/exemplo/SKILL.md"
 echo auxiliar >"$skills/exemplo/sub/auxiliar"
 echo removivel >"$skills/exemplo/removivel"
@@ -179,6 +182,11 @@ conferir "cópia: destino do link permanece intacto" grep -qx intocado "$tmp/alv
 conferir "cópia: subpastas e modos preservados" test "$(stat -c %a "$raiz/exemplo/sub/auxiliar")" = 751
 conferir "cópia: modo das subpastas preservado" test "$(stat -c %a "$raiz/exemplo/sub")" = 750
 conferir "cópia: arquivo auxiliar preservado" cmp "$raiz/exemplo/sub/auxiliar" "$skills/exemplo/sub/auxiliar"
+conferir "cache: origem sem __pycache__ na cópia" test ! -e "$raiz/exemplo/__pycache__"
+conferir "cache: origem sem arquivos pyc na cópia" test ! -e "$raiz/exemplo/sub/cache.pyc"
+mkdir -p "$raiz/exemplo/sub/__pycache__"
+echo compilado >"$raiz/exemplo/sub/__pycache__/local.pyc"
+echo compilado >"$raiz/exemplo/local.pyc"
 antes="$(retrato "$casa")"
 instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
 conferir "cópia: repetição preserva todo o HOME" test "$(retrato "$casa")" = "$antes"
@@ -253,13 +261,24 @@ rm "$limpo/python3"
 cat >"$limpo/python3" <<'FALSO_PYTHON'
 #!/usr/bin/env bash
 exec "$PYTHON_REAL" -c '
-import os, runpy, sys
+import os, runpy, shutil, sys
+copiar = shutil.copytree
+def copia(de, para, *args, **kwargs):
+    if os.environ.get("INTERROMPER_GUARDA") and os.path.basename(de) == "anterior":
+        raise KeyboardInterrupt
+    if os.environ.get("FALHAR_GUARDA") and os.path.basename(de) == "anterior":
+        raise OSError("falha injetada na guarda")
+    return copiar(de, para, *args, **kwargs)
+shutil.copytree = copia
 renomear = os.rename
 def troca(de, para):
     if os.environ.get("INTERROMPER") == "antes":
         os._exit(88)
     if os.environ.get("FALHAR_NOVA") and os.path.basename(de) == "nova":
         raise OSError("falha injetada no segundo rename")
+    if os.environ.get("EDITAR_NA_TROCA") and os.path.basename(para) == "anterior":
+        with open(os.path.join(de, "SKILL.md"), "w") as arquivo:
+            arquivo.write("edicao-entre-leitura-e-rename")
     resultado = renomear(de, para)
     if os.environ.get("INTERROMPER") == "entre":
         os._exit(89)
@@ -270,6 +289,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 ' "$@"
 FALSO_PYTHON
 chmod +x "$limpo/python3"
+cp "$limpo/python3" "$tmp/python-injetado"
 antes="$(retrato "$raiz/exemplo")"
 instalar PYTHON_REAL="$python_real" INTERROMPER=antes JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
 conferir "interrupção: sai antes do rename" test "$?" = 88
@@ -277,17 +297,52 @@ conferir "interrupção: skill anterior fica inteira" test "$(retrato "$raiz/exe
 instalar PYTHON_REAL="$python_real" FALHAR_NOVA=1 JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
 conferir "falha: segundo rename devolve erro" test "$?" -ne 0
 conferir "falha: restaura a skill anterior" test "$(retrato "$raiz/exemplo")" = "$antes"
+instalar PYTHON_REAL="$python_real" EDITAR_NA_TROCA=1 JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "corrida: edição entre leitura e rename guardada" bash -c 'find "$1" -path "*.bak/SKILL.md" -exec grep -lx edicao-entre-leitura-e-rename {} + | grep -q .' _ "$casa/.local/state/jangada/skills-agy"
+conferir "corrida: origem nova publicada" cmp "$raiz/exemplo/SKILL.md" "$skills/exemplo/SKILL.md"
+echo edicao-sem-guarda >"$raiz/exemplo/SKILL.md"
+instalar PYTHON_REAL="$python_real" FALHAR_GUARDA=1 JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "falha na guarda: devolve erro" test "$?" -ne 0
+conferir "falha na guarda: restaura a edição" grep -qx edicao-sem-guarda "$raiz/exemplo/SKILL.md"
+instalar PYTHON_REAL="$python_real" INTERROMPER_GUARDA=1 JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "Ctrl+C na guarda: propaga a interrupção" test "$?" -ne 0
+conferir "Ctrl+C na guarda: restaura a edição" grep -qx edicao-sem-guarda "$raiz/exemplo/SKILL.md"
 echo editada-antes-da-interrupcao >"$raiz/exemplo/SKILL.md"
 instalar PYTHON_REAL="$python_real" INTERROMPER=entre JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
 conferir "interrupção: sai entre os renames" test "$?" = 89
 conferir "interrupção: deixa a skill ausente" test ! -e "$raiz/exemplo"
-conferir "interrupção: edição guardada fora das skills" bash -c 'find "$1" -path "*.bak/SKILL.md" -exec grep -lx editada-antes-da-interrupcao {} + | grep -q .' _ "$casa/.local/state/jangada/skills-agy"
+conferir "interrupção: edição inteira no temporário" bash -c 'find "$1" -path "*/anterior/SKILL.md" -exec grep -lx editada-antes-da-interrupcao {} + | grep -q .' _ "$casa/.gemini/config"
 rm "$limpo/python3"
 ln -s "$python_real" "$limpo/python3"
 instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
 conferir "interrupção: repetição conclui sem erro" test "$?" = 0
 conferir "interrupção: repetição recria a skill inteira" cmp "$raiz/exemplo/SKILL.md" "$skills/exemplo/SKILL.md"
 conferir "interrupção: versões anteriores ficam fora das skills" test "$(nomes "$raiz")" = coordenador,exemplo
+conferir "interrupção: nova execução limpa config" test "$(nomes "$casa/.gemini/config")" = skills
+conferir "interrupção: nova execução guarda a edição no estado" bash -c 'find "$1" -path "*.bak/SKILL.md" -exec grep -lx editada-antes-da-interrupcao {} + | grep -q .' _ "$casa/.local/state/jangada/skills-agy"
+# Sobra sem registro não é prova de conteúdo descartável.
+for registro in ausente invalido; do
+  sobra="$casa/.gemini/config/.jangada-skill-$registro"
+  mkdir -p "$sobra/anterior"
+  echo "edicao-$registro" >"$sobra/anterior/SKILL.md"
+  [[ "$registro" == ausente ]] || echo '{}' >"$sobra/anterior/.jangada-skill.json"
+  instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+  conferir "sobra $registro: edição guardada" bash -c 'find "$1" -path "*.bak/SKILL.md" -exec grep -lx "$2" {} + | grep -q .' _ "$casa/.local/state/jangada/skills-agy" "edicao-$registro"
+  conferir "sobra $registro: temporário removido" test ! -e "$sobra"
+done
+sobra="$casa/.gemini/config/.jangada-skill-falha"
+mkdir -p "$sobra/anterior"
+echo edicao-retida >"$sobra/anterior/SKILL.md"
+rm "$limpo/python3"
+# Reutiliza o invólucro anterior para falhar somente na guarda da sobra.
+cp "$tmp/python-injetado" "$limpo/python3"
+instalar PYTHON_REAL="$python_real" FALHAR_GUARDA=1 JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "sobra: falha ao guardar devolve erro" test "$?" -ne 0
+conferir "sobra: falha ao guardar mantém a edição" grep -qx edicao-retida "$sobra/anterior/SKILL.md"
+rm "$limpo/python3"
+ln -s "$python_real" "$limpo/python3"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "sobra: recuperação posterior limpa config" test "$(nomes "$casa/.gemini/config")" = skills
 # Registro em link e arquivo alheio também não autorizam substituir a pasta.
 rm "$raiz/exemplo/.jangada-skill.json"
 echo registro-alheio >"$tmp/registro-alheio"
@@ -323,6 +378,25 @@ conferir "destino: .gemini continua sendo link" test -L "$casa/.gemini"
 conferir "destino: cópia na pasta resolvida" cmp "$tmp/gemini-externo/config/skills/exemplo/SKILL.md" "$skills/exemplo/SKILL.md"
 conferir "destino: cópia individual continua sem link" test ! -L "$casa/.gemini/config/skills/exemplo"
 conferir "destino: trava somente no estado" test "$(nomes "$tmp/gemini-externo/config")" = skills
+
+# Um link na raiz skills não autoriza atualizar nem retirar seu destino.
+casa="$tmp/home-skills-link"
+mkdir -p "$casa/.gemini/config" "$tmp/skills-alheias/exemplo"
+echo skill-alheia >"$tmp/skills-alheias/exemplo/SKILL.md"
+ln -s "$tmp/skills-alheias" "$casa/.gemini/config/skills"
+antes="$(retrato "$tmp/skills-alheias")"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "raiz skills: link sai com zero e aviso" test "$?" = 0
+conferir "raiz skills: link permanece" test -L "$casa/.gemini/config/skills"
+conferir "raiz skills: alvo intocado" test "$(retrato "$tmp/skills-alheias")" = "$antes"
+conferir "raiz skills: aviso identifica o link" grep -q 'pasta skills em link; mantida' "$tmp/saida.log"
+conferir "raiz skills: não cria estado" test ! -e "$casa/.local/state"
+mkdir -p "$casa/.codex"
+instalar -- 'set -e; mesclar_hooks_agy() { :; }; ligar_skill_agy() { return 1; }; mesclar_agentes_agy() { echo agy >"$HOME/agentes-ok"; }; ligar_skill_codex() { echo codex >"$HOME/codex-ok"; }; source install/50-agentes.sh'
+conferir "etapa 50: falha das skills não interrompe" test "$?" = 0
+conferir "etapa 50: registra agentes do agy" grep -qx agy "$casa/agentes-ok"
+conferir "etapa 50: liga skill do Codex" grep -qx codex "$casa/codex-ok"
+conferir "etapa 50: avisa sobre skills do agy" grep -q 'skills do agy não copiadas' "$tmp/saida.log"
 
 # Migração nova: primeira troca, repetição, simulação e ausência do agy.
 migracao="$repo_jangada/migrations/202612141200-copiar-skills-do-agy.sh"

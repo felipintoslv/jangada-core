@@ -20,6 +20,8 @@ def arvore(pasta, fonte=False):
     def percorrer(atual, relativo=''):
         itens[relativo] = ['d', stat.S_IMODE(atual.stat().st_mode)]
         for entrada in sorted(atual.iterdir()):
+            if entrada.name == '__pycache__' or entrada.name.endswith('.pyc'):
+                continue
             if not relativo and entrada.name == REGISTRO:
                 if fonte:
                     raise ValueError('origem usa o nome reservado do registro')
@@ -73,6 +75,19 @@ def carregar(pasta):
     return itens
 
 
+def guardar_se_editada(pasta, estado):
+    if pasta.is_symlink():
+        return
+    try:
+        if carregar(pasta) == arvore(pasta):
+            return
+    except (OSError, ValueError, RecursionError):
+        pass
+    backup = Path(tempfile.mkdtemp(prefix='anterior-' + time.strftime('%Y%m%d-%H%M%S-'), suffix='.bak', dir=estado))
+    shutil.copytree(pasta, backup, symlinks=True, dirs_exist_ok=True)
+    print('!! skill editada; cópia de segurança: ' + str(backup), file=sys.stderr)
+
+
 def sincronizar(origem, destino, estado, simular):
     esperado = arvore(origem, fonte=True)
     editada, existe = False, destino.exists() or destino.is_symlink()
@@ -99,19 +114,16 @@ def sincronizar(origem, destino, estado, simular):
         return
     with tempfile.TemporaryDirectory(prefix='.jangada-skill-', dir=destino.parent.parent) as temporario:
         nova, anterior = Path(temporario) / 'nova', Path(temporario) / 'anterior'
-        shutil.copytree(origem, nova, symlinks=True)
+        shutil.copytree(origem, nova, symlinks=True, ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
         itens = arvore(nova, fonte=True)
         (nova / REGISTRO).write_text(json.dumps({'versao': 1, 'arquivos': itens}, sort_keys=True))
-        if editada:
-            estado.mkdir(parents=True, exist_ok=True)
-            backup = Path(tempfile.mkdtemp(prefix=origem.name + '-' + time.strftime('%Y%m%d-%H%M%S-'), suffix='.bak', dir=estado))
-            shutil.copytree(destino, backup, symlinks=True, dirs_exist_ok=True)
-            print('!! skill editada; cópia de segurança: ' + str(backup), file=sys.stderr)
         if existe:
             os.rename(destino, anterior)
         try:
+            if existe:
+                guardar_se_editada(anterior, estado)
             os.rename(nova, destino)
-        except OSError:
+        except BaseException:
             if existe:
                 os.rename(anterior, destino)
             raise
@@ -120,7 +132,10 @@ def sincronizar(origem, destino, estado, simular):
 
 def main():
     origens, destino, estado = (Path(p) for p in sys.argv[1:4])
-    destino = Path(os.path.realpath(destino))
+    destino = Path(os.path.realpath(destino.parent)) / destino.name
+    if destino.is_symlink():
+        print('!! pasta skills em link; mantida: ' + str(destino), file=sys.stderr)
+        return 0
     simular = sys.argv[4] == '1'
     if not simular:
         destino.mkdir(parents=True, exist_ok=True)
@@ -133,6 +148,18 @@ def main():
 
 def copiar(origens, destino, estado, simular):
     erros = 0
+    if not simular:
+        for sobra in sorted(destino.parent.glob('.jangada-skill-*')):
+            if sobra.is_symlink() or not sobra.is_dir():
+                continue
+            try:
+                anterior = sobra / 'anterior'
+                if anterior.exists() or anterior.is_symlink():
+                    guardar_se_editada(anterior, estado)
+                shutil.rmtree(sobra)
+            except (OSError, ValueError, RecursionError) as exc:
+                erros += 1
+                print('!! sobra preservada: ' + str(sobra) + ': ' + str(exc), file=sys.stderr)
     for origem in sorted(origens.iterdir()):
         if not (origem / 'SKILL.md').is_file():
             continue
