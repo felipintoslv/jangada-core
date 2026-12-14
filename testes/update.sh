@@ -57,8 +57,8 @@ export PATH="$falsos:$PATH"
 # instalada é um clone dela, como na máquina.
 origem="$tmp/origem"; instalado="$tmp/instalado"
 mkdir -p "$origem/migrations"
-cp -r "$repo_jangada/bin" "$origem/"
-cp -r "$repo_jangada/agentes" "$repo_jangada/install" "$origem/"
+cp -R "$repo_jangada/bin" "$origem/"
+cp -R "$repo_jangada/agentes" "$repo_jangada/install" "$origem/"
 echo "migrações" >"$origem/migrations/README.md"
 git -C "$origem" init --quiet -b main
 git -C "$origem" add -A
@@ -255,7 +255,7 @@ echo "== migrações"
 
 migracoes="$tmp/migracoes-vazias"; mkdir -p "$migracoes/bin" "$migracoes/migrations"
 cp "$repo_jangada"/bin/jangada-config "$repo_jangada"/bin/jangada-migrar "$migracoes/bin/"
-cp -r "$repo_jangada/agentes" "$migracoes/"
+cp -R "$repo_jangada/agentes" "$migracoes/"
 (cd "$tmp" && JANGADA_CORE_PATH="$migracoes" "$migracoes/bin/jangada-migrar") >"$tmp/saida" 2>&1; rc=$?
 conferir "pasta sem scripts: sai com 0 ($rc)" test "$rc" -eq 0
 conferir "pasta sem scripts: nenhuma aplicada" grep -q 'migrações aplicadas: 0' "$tmp/saida"

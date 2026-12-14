@@ -32,7 +32,7 @@ problemas() {
   falso="$(mktemp -d -p "$tmp")"
   for f in "$raiz"/bin/*; do
     nome="${f##*/}"
-    nomes | grep -qxF -- "$nome" || echo "fora da lista: bin/$nome"
+    nomes | grep -xF -- "$nome" >/dev/null || echo "fora da lista: bin/$nome"
     [[ "$nome" == jangada-* && -f "$f" && -x "$f" ]] || continue
     printf '#!/bin/sh\necho "%s $*"\n' "$nome" >"$falso/$nome"
     chmod +x "$falso/$nome"

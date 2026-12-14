@@ -1024,7 +1024,7 @@ verificar_local() {
     case "$arq" in
       *.sh) eh_script_shell=1 ;;
       *)
-        if head -n1 "$dir/$arq" 2>/dev/null | grep -Eq '^#!(.*/|.*env[[:space:]]+)(ba|da|k)?sh([[:space:]]|$)'; then
+        if head -n1 "$dir/$arq" 2>/dev/null | grep -E '^#!(.*/|.*env[[:space:]]+)(ba|da|k)?sh([[:space:]]|$)' >/dev/null; then
           eh_script_shell=1
         fi
         ;;
@@ -1439,7 +1439,9 @@ revisar_agy() {
   # revisor (agentes/agy/agents/revisor), só com ferramentas de leitura, e em
   # --sandbox. Com --agent de nome desconhecido o agy cairia no agente padrão,
   # com todas as ferramentas, então a falta do revisor para a validação.
-  if ! env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 timeout 60 agy agents </dev/null 2>/dev/null | grep -qx revisor; then
+  local agentes_disponiveis
+  if ! agentes_disponiveis="$(env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 timeout 60 agy agents </dev/null 2>/dev/null)" \
+       || ! grep -qx revisor <<<"$agentes_disponiveis"; then
     echo "jangada-validar: o agy não achou o agente revisor (rode ./install.sh 50)" >&2
     rm -f "$log_temporario"
     return 1

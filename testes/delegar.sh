@@ -1887,7 +1887,7 @@ restam_do_falso() {
   # Fora de uma sessão há processos de outros usuários: o grep sai com 2 por
   # não poder lê-los, e só o resultado do último comando interessa.
   (set +o pipefail
-   grep -lsaF "FALSO_DIR=$tmp/falso" /proc/[0-9]*/environ | xargs -r grep -lsaF "FALSO_IGNORAR_TERM=$1" | grep -q .)
+   grep -lsaF "FALSO_DIR=$tmp/falso" /proc/[0-9]*/environ | xargs -r grep -lsaF "FALSO_IGNORAR_TERM=$1" | grep . >/dev/null)
 }
 nao() { ! "$@"; }
 FALSO_DIR="$tmp/falso" FALSO_IGNORAR_TERM=sonda sleep 5 &
@@ -1912,7 +1912,7 @@ vivos_do_falso() {
   local f
   for f in $(set +o pipefail; grep -lsaF "FALSO_DIR=$tmp/falso" /proc/[0-9]*/environ \
                | xargs -r grep -lsaF "FALSO_ESPERA=$1"); do
-    tr '\0' ' ' <"${f%/environ}/cmdline" 2>/dev/null | grep -qF bin/jangada-delegar || return 0
+    tr '\0' ' ' <"${f%/environ}/cmdline" 2>/dev/null | grep -F bin/jangada-delegar >/dev/null || return 0
   done
   return 1
 }

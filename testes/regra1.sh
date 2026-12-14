@@ -121,7 +121,7 @@ conferir "caso 1: todo caminho de fora está nas exceções ou nas leituras${for
 
 # Caso 2: uma escrita nova fora das listas reprova.
 mkdir -p "$tmp/copia"
-cp -r AGENTS.md bin install install.sh "$tmp/copia/"
+cp -R AGENTS.md bin install install.sh "$tmp/copia/"
 printf '#!/bin/sh\necho x >"$HOME/.novo/arquivo"\n' >"$tmp/copia/bin/jangada-novo"
 fora="$(varrer "$tmp/copia")"
 conferir "caso 2: escrita nova em ~/.novo é apontada" grep -q '^~/.novo/arquivo (bin/jangada-novo:2)$' <<<"$fora"

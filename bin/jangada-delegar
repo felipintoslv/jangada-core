@@ -618,7 +618,7 @@ if [[ "$destino" == local ]]; then
   for i in "${!arquivos[@]}"; do
     a="${arquivos[$i]}"
     conteudo=""
-    if [[ "$a" == *.pdf ]] || file -b --mime-type "$a" 2>/dev/null | grep -q 'application/pdf'; then
+    if [[ "$a" == *.pdf ]] || file -b --mime-type "$a" 2>/dev/null | grep -F 'application/pdf' >/dev/null; then
       if [[ -n "${faixa_ini[$i]}" ]]; then
         recusar "faixa de linhas não vale para PDF: $a" fonte_inacessivel
       fi
@@ -1333,7 +1333,7 @@ if [[ -n "${pasta_dados:-}" && -d "$pasta_dados" && ! -L "$pasta_dados" ]]; then
   [[ -n "${JANGADA_AGY_LOG:-}" ]] || log_agy="$pasta_dados/log"
 fi
 if [[ -d "$log_agy" ]] && find "$log_agy" -name 'cli-*.log' -newer "$marca" -print0 2>/dev/null \
-     | xargs -0r grep -l "Agent \"$papel\" not found" 2>/dev/null | grep -q .; then
+     | xargs -0r grep -l "Agent \"$papel\" not found" 2>/dev/null | grep . >/dev/null; then
   recusar "o agy não achou o agente $papel (rode ./install.sh 50)" capacidade_incompativel
 fi
 conversa="$(jq -r '.conversation_id // ""' <<<"$resposta" 2>/dev/null || true)"

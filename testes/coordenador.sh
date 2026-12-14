@@ -469,7 +469,7 @@ esperar() {
   return 1
 }
 mensagem_no_painel() {
-  tm capture-pane -p -S - -t "=$1:" | grep -Fq "$2"
+  tm capture-pane -p -S - -t "=$1:" | grep -F "$2" >/dev/null
 }
 ambiente_do_painel() {
   local pid

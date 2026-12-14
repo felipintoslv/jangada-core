@@ -70,7 +70,7 @@ isolar() {
     JANGADA_CORE_PATH="$repo_jangada" JANGADA_MARCA_ISOLADO="$marca_teste" JANGADA_ISOLAR_PROVEDORES=claude:agy "${@:2}")
 }
 mostrar() { isolar "$tmp/wt" "$@" "$repo_jangada/bin/jangada-isolar" --mostrar -- true >"$tmp/args"; }
-seguidos() { grep -A2 -xF -- "$1" "$tmp/args" | paste -sd' ' | grep -qF -- "$1 $2 $3"; }
+seguidos() { grep -A2 -xF -- "$1" "$tmp/args" | paste -sd' ' | grep -F -- "$1 $2 $3" >/dev/null; }
 
 # Caso 1: a chamada ao bwrap.
 mostrar
@@ -142,10 +142,10 @@ conferir "caso 1: pasta ausente não entra" bash -c '! grep -qxF "$1" "$2"' _ "$
 conferir "caso 1: bin do agy em camada temporária ou somente leitura" bash -c \
   'grep -A1 -xF -- --tmp-overlay "$2" | grep -qxF "$1" || grep -A1 -xF -- --ro-bind "$2" | grep -qxF "$1"' \
   _ "$casa/.gemini/antigravity-cli/bin" "$tmp/args"
-grep -A1 -xF -- --tmp-overlay "$tmp/args" | grep -qxF "$casa/.gemini/antigravity-cli/bin" && sobreposicao=1 || sobreposicao=0
+grep -A1 -xF -- --tmp-overlay "$tmp/args" | grep -xF "$casa/.gemini/antigravity-cli/bin" >/dev/null && sobreposicao=1 || sobreposicao=0
 
 # Ambiente mínimo: só as variáveis da lista passam.
-retirada() { grep -A1 -xF -- --unsetenv "$tmp/args" | grep -qxF "$1"; }
+retirada() { grep -A1 -xF -- --unsetenv "$tmp/args" | grep -xF "$1" >/dev/null; }
 mostrar LESS=x
 conferir "caso 1: sem a opção, o ambiente é mínimo e a variável comum sai" retirada LESS
 mostrar JANGADA_ISOLAR_AMBIENTE=herdado LESS=x JANGADA_TOKEN_TESTE=x MISE_GITHUB_TOKEN=x HF_TOKEN=x 2>"$tmp/aviso"
@@ -1362,7 +1362,7 @@ EOF
     descendentes() { local p; for p in $(pgrep -P "$1"); do echo "$p"; descendentes "$p"; done; }
     alvo=''
     for p in "$pid_morto" $(descendentes "$pid_morto"); do
-      if tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null | grep -q 'bin/jangada-isolar -- sleep 20 $'; then
+      if tr '\0' ' ' <"/proc/$p/cmdline" 2>/dev/null | grep 'bin/jangada-isolar -- sleep 20 $' >/dev/null; then
         alvo="$p"; break
       fi
     done
