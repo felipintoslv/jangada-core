@@ -23,17 +23,25 @@ class Atualizacao(unittest.TestCase):
         (self.raiz / 'temporario').mkdir()
         self.registro = self.raiz / 'sistema-chamado'
         self.env = {k: v for k, v in os.environ.items() if not k.startswith('JANGADA_')}
-        self.env.update(XDG_CONFIG_HOME=str(self.raiz / 'config'),
+        self.env.update(HOME=str(self.raiz / 'home'),
+                        XDG_CONFIG_HOME=str(self.raiz / 'config'),
                         XDG_STATE_HOME=str(self.raiz / 'estado'),
                         JANGADA_CORE_PATH=str(self.instalado),
                         GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1',
                         GIT_AUTHOR_NAME='teste', GIT_AUTHOR_EMAIL='teste@localhost',
                         GIT_COMMITTER_NAME='teste', GIT_COMMITTER_EMAIL='teste@localhost',
                         PATH=str(self.bin) + ':/usr/bin:/bin')
+        (self.raiz / 'home').mkdir()
         self.origem.mkdir()
         (self.origem / 'bin').mkdir()
         for nome in ('jangada-config', 'jangada-update', 'jangada-versao'):
             shutil.copy2(REPO / 'bin' / nome, self.origem / 'bin' / nome)
+        (self.origem / 'install').mkdir()
+        for nome in ('lib.sh', 'skills-agy.py'):
+            shutil.copy2(REPO / 'install' / nome, self.origem / 'install' / nome)
+        self.skill = self.origem / 'agentes/claude/skills/exemplo'
+        self.skill.mkdir(parents=True)
+        (self.skill / 'SKILL.md').write_text('primeira versão')
         self.migrou = self.raiz / 'migrou'
         self.falso(self.origem / 'bin' / 'jangada-migrar', f'#!/bin/sh\ntouch "{self.migrou}"\n')
         # O sistema só entra pelo jangada-sistema-update, ausente do PATH aqui.
@@ -106,6 +114,51 @@ class Atualizacao(unittest.TestCase):
         self.assertEqual(self.git(self.instalado, 'rev-parse', 'HEAD'), self.novo)
         self.assertFalse(self.registro.exists())
         self.assertTrue(self.migrou.exists())
+
+    def test_skills_renovadas_apos_migracoes_em_toda_atualizacao(self):
+        gemini = self.raiz / 'home/.gemini'
+        gemini.mkdir()
+        resultado = self.atualizar()
+        self.assertEqual(resultado.returncode, 0, resultado.stdout + resultado.stderr)
+        copia = gemini / 'config/skills/exemplo/SKILL.md'
+        self.assertEqual(copia.read_text(), 'primeira versão')
+        (self.skill / 'SKILL.md').write_text('segunda versão')
+        self.git(self.origem, 'add', '.')
+        self.git(self.origem, 'commit', '-qm', 'fix(skill): renova fonte')
+        resultado = self.atualizar()
+        self.assertEqual(resultado.returncode, 0, resultado.stdout + resultado.stderr)
+        self.assertEqual(copia.read_text(), 'segunda versão')
+        # Mesmo sem commit ou migração nova, restaura edição com segurança.
+        copia.write_text('edição local')
+        resultado = self.atualizar('')
+        self.assertEqual(resultado.returncode, 0, resultado.stdout + resultado.stderr)
+        self.assertEqual(copia.read_text(), 'segunda versão')
+        self.assertIn('cópia de segurança:', resultado.stderr)
+        self.assertLess(resultado.stdout.index('==> migrações'),
+                        resultado.stdout.index('==> skills do agy'))
+
+    def test_sem_agy_nem_gemini_nao_cria_skills(self):
+        resultado = self.atualizar()
+        self.assertEqual(resultado.returncode, 0, resultado.stdout + resultado.stderr)
+        self.assertFalse((self.raiz / 'home/.gemini').exists())
+        self.assertFalse((self.raiz / 'estado/jangada/skills-agy').exists())
+
+    def test_agy_no_path_copia_sem_chamar_cliente(self):
+        self.falso(self.bin / 'agy', self.proibido())
+        resultado = self.atualizar()
+        self.assertEqual(resultado.returncode, 0, resultado.stdout + resultado.stderr)
+        self.assertTrue((self.raiz / 'home/.gemini/config/skills/exemplo/SKILL.md').exists())
+        self.assertFalse(self.registro.exists())
+
+    def test_falha_das_skills_avisa_e_devolve_erro(self):
+        gemini = self.raiz / 'home/.gemini'
+        gemini.mkdir()
+        self.env['XDG_STATE_HOME'] = str(self.raiz / 'estado-invalido')
+        (self.raiz / 'estado-invalido').write_text('arquivo no lugar do estado')
+        resultado = self.atualizar()
+        self.assertNotEqual(resultado.returncode, 0)
+        self.assertIn('skills do agy não renovadas', resultado.stdout)
+        self.assertFalse((self.raiz / 'home/skills').exists())
 
     def test_recusa_sem_confirmacao(self):
         self.conferir_recusa(self.atualizar(''))

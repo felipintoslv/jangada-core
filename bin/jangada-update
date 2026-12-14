@@ -180,6 +180,17 @@ if ((codigo_ok)) && [[ -r "$JANGADA_CORE_PATH/install/20-comandos.sh" ]]; then
   fi
 fi
 
+# As skills do agy são cópias: renovar também quando não há migração nova.
+if ((codigo_ok)) && { command -v agy >/dev/null 2>&1 || [[ -d "$HOME/.gemini" ]]; }; then
+  echo "==> skills do agy"
+  if ! JANGADA_SIMULAR=0 bash -c 'set -euo pipefail
+      source "$1/install/lib.sh"
+      ligar_skill_agy' _ "$JANGADA_CORE_PATH"; then
+    codigo_ok=0
+    echo "!! skills do agy não renovadas; confira os avisos e rode jangada-update de novo"
+  fi
+fi
+
 rc=0
 ((codigo_ok)) || rc=1
 if ((so_core)); then
