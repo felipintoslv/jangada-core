@@ -19,7 +19,7 @@ else
 fi
 
 # Hooks do Antigravity (agy): estado da sessão na barra, como no Claude Code.
-# As mesmas skills vão para ~/.gemini/config/skills.
+# As mesmas skills são copiadas para ~/.gemini/config/skills.
 if tem_comando agy || [[ -d "$HOME/.gemini" ]]; then
   mesclar_hooks_agy
   ligar_skill_agy

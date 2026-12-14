@@ -215,11 +215,12 @@ ligar_skills() {
 # Skills no Claude Code: ~/.claude/skills/<nome>.
 ligar_skill_claude() { ligar_skills "$HOME/.claude/skills" "Claude Code"; }
 
-# Skills no Antigravity: ~/.gemini/config/skills/<nome>, a raiz global que o
-# agy percorre em toda conversa (a mesma pasta do hooks.json). O agy aceita o
-# link simbólico e o frontmatter do Claude Code como está. Inclui coordenador;
-# essa skill não concede autoria de tarefas ao agy.
-ligar_skill_agy() { ligar_skills "$HOME/.gemini/config/skills" "agy"; }
+# O agy recusa a leitura nativa de links para fora do projeto.
+ligar_skill_agy() {
+  python3 "$JANGADA_CORE_PATH/install/skills-agy.py" \
+    "$JANGADA_CORE_PATH/agentes/claude/skills" "$HOME/.gemini/config/skills" \
+    "$JANGADA_ESTADO/skills-agy" "$JANGADA_SIMULAR"
+}
 
 # Skill coordenador no Codex: skills/coordenador na pasta do Codex (CODEX_HOME
 # ou ~/.codex). O Codex 0.162 segue o link simbólico e lê o mesmo SKILL.md,

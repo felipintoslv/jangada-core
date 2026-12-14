@@ -840,9 +840,15 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   `JANGADA_SESSAO`.
 - Skills do agy: a raiz global é `~/.gemini/config/skills/<nome>/SKILL.md`
   (teste de 26/09/2026). Não é `~/.gemini/antigravity/skills` nem
-  `~/.gemini/antigravity-cli`, como sugerem textos da web. O agy segue link
-  simbólico e aceita o frontmatter do Claude Code (`name`, `description` com
-  `>`). A referência oficial vem no próprio CLI, em
+  `~/.gemini/antigravity-cli`, como sugerem textos da web. Em 13/12/2026,
+  o agy 1.5.30, com gemini-4-hydrogen-high, recusou a leitura nativa de
+  links para fora do projeto: `Matches hardcoded system protection boundary
+  rule`. Ocorreu com destinos na cópia instalada e em `~/Projetos`.
+  Arquivos comuns, inclusive um segundo arquivo da skill, foram lidos.
+  Por isso a instalação e o update copiam a pasta inteira, com registro de
+  somas e versões anteriores em `$JANGADA_ESTADO/skills-agy`, fora das skills.
+  O cabeçalho do Claude Code (`name`, `description` com `>`) é aceito.
+  A referência oficial vem no próprio CLI, em
   `~/.gemini/antigravity-cli/builtin/skills/agy-customizations/docs/`.
 - Antes de cada comando, o agy regrava `~/.gemini/antigravity-cli/bin/agentapi`
   (teste de 28/09/2026). Com a pasta somente leitura, todo comando falha com

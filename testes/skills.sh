@@ -22,7 +22,7 @@ casa="$tmp/home"
 # PATH sem claude, agy nem codex: só as pastas do HOME decidem o que é ligado.
 limpo="$tmp/bin"
 mkdir -p "$limpo" "$casa"
-for c in bash dirname readlink ln mkdir date cp; do
+for c in bash dirname readlink ln mkdir date cp python3; do
   ln -s "$(command -v "$c")" "$limpo/$c"
 done
 
@@ -31,7 +31,7 @@ instalar() {
   local amb=()
   while [[ "$1" != -- ]]; do amb+=("$1"); shift; done
   shift
-  env -u CODEX_HOME HOME="$casa" PATH="$limpo" JANGADA_CORE_PATH="$repo_jangada" JANGADA_SIMULAR=0 \
+  env -u CODEX_HOME HOME="$casa" PATH="$limpo" JANGADA_CORE_PATH="$repo_jangada" JANGADA_SIMULAR=0 XDG_STATE_HOME="$casa/.local/state" \
     "${amb[@]}" bash -c "source install/lib.sh; $1" >"$tmp/saida.log" 2>&1
 }
 nomes() { find "$1" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null | sort | paste -sd,; }
@@ -82,11 +82,13 @@ instalar -- ligar_skill_agy
 conferir "agy: todas, inclusive a coordenador" \
   [ "$(nomes "$casa/.gemini/config/skills")" = "$todas" ]
 
-conferir "agy: coordenador aponta para a mesma skill" \
-  [ "$(readlink "$casa/.gemini/config/skills/coordenador")" = "$origem/coordenador" ]
+conferir "agy: coordenador é uma pasta comum" test ! -L "$casa/.gemini/config/skills/coordenador"
+conferir "agy: conteúdo igual ao original" cmp "$casa/.gemini/config/skills/coordenador/SKILL.md" "$origem/coordenador/SKILL.md"
+antes="$(stat -c '%i %Y %Z' "$casa/.gemini/config/skills/coordenador/SKILL.md")"
 instalar -- ligar_skill_agy
-conferir "agy: repetição preserva o link" grep -q 'skill coordenador do agy já ligada' "$tmp/saida.log"
-ln -sfn /alheio/coordenador "$casa/.gemini/config/skills/coordenador"
+conferir "agy: repetição não grava nada" test "$antes" = "$(stat -c '%i %Y %Z' "$casa/.gemini/config/skills/coordenador/SKILL.md")"
+rm -r "$casa/.gemini/config/skills/coordenador"
+ln -s /alheio/coordenador "$casa/.gemini/config/skills/coordenador"
 instalar -- ligar_skill_agy
 conferir "agy: link alheio preservado" [ "$(readlink "$casa/.gemini/config/skills/coordenador")" = /alheio/coordenador ]
 
@@ -154,6 +156,193 @@ conferir "migração: rodar de novo não altera nada" [ "$(retrato "$casa2")" = 
 rm -rf "$casa2" && mkdir -p "$casa2"
 migrar
 conferir "migração: sem Claude Code não cria nada" [ -z "$(find "$casa2" -mindepth 1 -print -quit)" ]
+
+# Fontes sintéticas: a função nunca toca a origem nem segue o destino antigo.
+fonte="$tmp/core"
+skills="$fonte/agentes/claude/skills"
+mkdir -p "$skills/exemplo/sub" "$skills/coordenador" "$fonte/install" "$tmp/alvo/agentes/claude/skills/exemplo"
+cp "$repo_jangada/install/skills-agy.py" "$fonte/install/"
+echo inicial >"$skills/exemplo/SKILL.md"
+echo auxiliar >"$skills/exemplo/sub/auxiliar"
+echo removivel >"$skills/exemplo/removivel"
+echo coordenador >"$skills/coordenador/SKILL.md"
+chmod 751 "$skills/exemplo/sub/auxiliar"
+chmod 750 "$skills/exemplo/sub"
+casa="$tmp/copia-home"
+mkdir -p "$casa/.gemini/config/skills"
+raiz="$casa/.gemini/config/skills"
+echo intocado >"$tmp/alvo/agentes/claude/skills/exemplo/SKILL.md"
+ln -s "$tmp/alvo/agentes/claude/skills/exemplo" "$raiz/exemplo"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "cópia: link do jangada é substituído" test ! -L "$raiz/exemplo"
+conferir "cópia: destino do link permanece intacto" grep -qx intocado "$tmp/alvo/agentes/claude/skills/exemplo/SKILL.md"
+conferir "cópia: subpastas e modos preservados" test "$(stat -c %a "$raiz/exemplo/sub/auxiliar")" = 751
+conferir "cópia: modo das subpastas preservado" test "$(stat -c %a "$raiz/exemplo/sub")" = 750
+conferir "cópia: arquivo auxiliar preservado" cmp "$raiz/exemplo/sub/auxiliar" "$skills/exemplo/sub/auxiliar"
+antes="$(retrato "$casa")"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "cópia: repetição preserva todo o HOME" test "$(retrato "$casa")" = "$antes"
+echo nova >"$skills/exemplo/SKILL.md"
+rm "$skills/exemplo/removivel"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "cópia: origem nova renova o conteúdo" cmp "$raiz/exemplo/SKILL.md" "$skills/exemplo/SKILL.md"
+conferir "cópia: arquivo retirado sai do destino" test ! -e "$raiz/exemplo/removivel"
+conferir "renovação sem edição: só fica a trava no estado" test "$(nomes "$casa/.local/state/jangada/skills-agy")" = .skills-agy.lock
+conferir "renovação sem edição: temporários removidos" test "$(nomes "$casa/.gemini/config")" = skills
+echo editada >"$raiz/exemplo/SKILL.md"
+ln -s "$tmp/alvo" "$raiz/exemplo/sub/link"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "edição: renova a skill" cmp "$raiz/exemplo/SKILL.md" "$skills/exemplo/SKILL.md"
+conferir "edição: avisa caminho fora das skills" grep -q "cópia de segurança: $casa/.local/state/jangada/skills-agy/" "$tmp/saida.log"
+conferir "edição: conteúdo preservado em cópia de segurança" bash -c 'find "$1" -path "*.bak/SKILL.md" -exec grep -lx editada {} + | grep -q .' _ "$casa/.local/state/jangada/skills-agy"
+conferir "edição: uma só versão anterior é guardada" test "$(find "$casa/.local/state/jangada/skills-agy" -mindepth 1 -maxdepth 1 -type d | wc -l)" = 1
+conferir "edição: link interno não altera o alvo" grep -qx intocado "$tmp/alvo/agentes/claude/skills/exemplo/SKILL.md"
+cp "$raiz/exemplo/.jangada-skill.json" "$tmp/registro-valido.json"
+for caso in caminho soma modo versao tipo raiz; do
+  python3 - "$tmp/registro-valido.json" "$raiz/exemplo/.jangada-skill.json" "$caso" <<'REGISTRO'
+import json, sys
+with open(sys.argv[1]) as arquivo:
+    doc = json.load(arquivo)
+caso = sys.argv[3]
+if caso == "caminho": doc["arquivos"]["../fora"] = doc["arquivos"]["SKILL.md"]
+if caso == "soma": doc["arquivos"]["SKILL.md"][2] = "zz"
+if caso == "modo": doc["arquivos"]["SKILL.md"][1] = True
+if caso == "versao": doc["versao"] = True
+if caso == "tipo": doc["arquivos"]["SKILL.md"][0] = "executar"
+if caso == "raiz": doc["arquivos"][""] = doc["arquivos"]["SKILL.md"]
+with open(sys.argv[2], "w") as arquivo:
+    json.dump(doc, arquivo)
+REGISTRO
+  antes="$(retrato "$raiz/exemplo")"
+  instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+  conferir "registro $caso: recusa sem alterar a pasta" test "$(retrato "$raiz/exemplo")" = "$antes"
+  conferir "registro $caso: trata como alheio" grep -q 'registro inválido; mantida' "$tmp/saida.log"
+done
+for conteudo in ausente '{}' '{"versao":1,"arquivos":{"../fora":["f",420,"abc"]}}' \
+  '{"versao":1,"versao":1,"arquivos":{}}' '$(touch /tmp/nao-executar)'; do
+  if [[ "$conteudo" == ausente ]]; then rm -f "$raiz/exemplo/.jangada-skill.json"
+  else printf '%s' "$conteudo" >"$raiz/exemplo/.jangada-skill.json"; fi
+  antes="$(retrato "$raiz/exemplo")"
+  instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+  conferir "registro $conteudo: pasta alheia preservada" test "$(retrato "$raiz/exemplo")" = "$antes"
+  conferir "registro inválido: avisa" grep -q 'registro inválido; mantida' "$tmp/saida.log"
+done
+rm -r "$raiz/exemplo"
+ln -s /velho/default/claude/skills/exemplo "$raiz/exemplo"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "cópia: link do layout antigo substituído" test ! -L "$raiz/exemplo"
+ln -s "$tmp/alvo" "$skills/exemplo/escape"
+antes="$(retrato "$raiz/exemplo")"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "origem: link externo causa erro" test "$?" -ne 0
+conferir "origem: link externo preserva a cópia anterior" test "$(retrato "$raiz/exemplo")" = "$antes"
+rm "$skills/exemplo/escape"
+ln -s sub/auxiliar "$skills/exemplo/interno"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "origem: link interno também causa erro" test "$?" -ne 0
+rm "$skills/exemplo/interno"
+echo mais-nova >"$skills/exemplo/SKILL.md"
+antes="$(retrato "$casa")"
+instalar JANGADA_SIMULAR=1 JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "simulação: cópia existente e estado intactos" test "$(retrato "$casa")" = "$antes"
+conferir "simulação: informa a skill que renovaria" grep -q "renovaria: $raiz/exemplo" "$tmp/saida.log"
+conferir "simulação: informa a skill que manteria" grep -q "manteria: $raiz/coordenador" "$tmp/saida.log"
+# Intercepta os.rename para testar interrupção e falha sem mudar o instalador.
+python_real="$(command -v python3)"
+rm "$limpo/python3"
+cat >"$limpo/python3" <<'FALSO_PYTHON'
+#!/usr/bin/env bash
+exec "$PYTHON_REAL" -c '
+import os, runpy, sys
+renomear = os.rename
+def troca(de, para):
+    if os.environ.get("INTERROMPER") == "antes":
+        os._exit(88)
+    if os.environ.get("FALHAR_NOVA") and os.path.basename(de) == "nova":
+        raise OSError("falha injetada no segundo rename")
+    resultado = renomear(de, para)
+    if os.environ.get("INTERROMPER") == "entre":
+        os._exit(89)
+    return resultado
+os.rename = troca
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+' "$@"
+FALSO_PYTHON
+chmod +x "$limpo/python3"
+antes="$(retrato "$raiz/exemplo")"
+instalar PYTHON_REAL="$python_real" INTERROMPER=antes JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "interrupção: sai antes do rename" test "$?" = 88
+conferir "interrupção: skill anterior fica inteira" test "$(retrato "$raiz/exemplo")" = "$antes"
+instalar PYTHON_REAL="$python_real" FALHAR_NOVA=1 JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "falha: segundo rename devolve erro" test "$?" -ne 0
+conferir "falha: restaura a skill anterior" test "$(retrato "$raiz/exemplo")" = "$antes"
+echo editada-antes-da-interrupcao >"$raiz/exemplo/SKILL.md"
+instalar PYTHON_REAL="$python_real" INTERROMPER=entre JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "interrupção: sai entre os renames" test "$?" = 89
+conferir "interrupção: deixa a skill ausente" test ! -e "$raiz/exemplo"
+conferir "interrupção: edição guardada fora das skills" bash -c 'find "$1" -path "*.bak/SKILL.md" -exec grep -lx editada-antes-da-interrupcao {} + | grep -q .' _ "$casa/.local/state/jangada/skills-agy"
+rm "$limpo/python3"
+ln -s "$python_real" "$limpo/python3"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "interrupção: repetição conclui sem erro" test "$?" = 0
+conferir "interrupção: repetição recria a skill inteira" cmp "$raiz/exemplo/SKILL.md" "$skills/exemplo/SKILL.md"
+conferir "interrupção: versões anteriores ficam fora das skills" test "$(nomes "$raiz")" = coordenador,exemplo
+# Registro em link e arquivo alheio também não autorizam substituir a pasta.
+rm "$raiz/exemplo/.jangada-skill.json"
+echo registro-alheio >"$tmp/registro-alheio"
+ln -s "$tmp/registro-alheio" "$raiz/exemplo/.jangada-skill.json"
+antes="$(retrato "$raiz/exemplo")"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "registro: link é recusado sem alterar a pasta" test "$(retrato "$raiz/exemplo")" = "$antes"
+conferir "registro: alvo do link preservado" grep -qx registro-alheio "$tmp/registro-alheio"
+rm -r "$raiz/exemplo"
+echo alheio >"$raiz/exemplo"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "destino: arquivo alheio fica intacto" grep -qx alheio "$raiz/exemplo"
+# Uma origem insegura não publica sequer uma primeira cópia parcial.
+rm "$raiz/exemplo"
+ln -s "$tmp/alvo" "$skills/exemplo/escape"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "origem: primeira cópia com link externo falha" test "$?" -ne 0
+conferir "origem: falha antes da primeira cópia não publica skill" test ! -e "$raiz/exemplo"
+rm "$skills/exemplo/escape"
+ln -s sub "$skills/exemplo/pasta-interna"
+echo coordenador-novo >"$skills/coordenador/SKILL.md"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "origem: pasta em link interno causa erro" test "$?" -ne 0
+conferir "origem: erro em uma skill não impede outra" cmp "$raiz/coordenador/SKILL.md" "$skills/coordenador/SKILL.md"
+rm "$skills/exemplo/pasta-interna"
+# A configuração pode morar em outro lugar, indicado por ~/.gemini.
+casa="$tmp/home-gemini-link"
+mkdir -p "$casa" "$tmp/gemini-externo"
+ln -s "$tmp/gemini-externo" "$casa/.gemini"
+instalar JANGADA_CORE_PATH="$fonte" -- ligar_skill_agy
+conferir "destino: .gemini em link é aceito" test "$?" = 0
+conferir "destino: .gemini continua sendo link" test -L "$casa/.gemini"
+conferir "destino: cópia na pasta resolvida" cmp "$tmp/gemini-externo/config/skills/exemplo/SKILL.md" "$skills/exemplo/SKILL.md"
+conferir "destino: cópia individual continua sem link" test ! -L "$casa/.gemini/config/skills/exemplo"
+conferir "destino: trava somente no estado" test "$(nomes "$tmp/gemini-externo/config")" = skills
+
+# Migração nova: primeira troca, repetição, simulação e ausência do agy.
+migracao="$repo_jangada/migrations/202612141200-copiar-skills-do-agy.sh"
+casa2="$tmp/migracao-agy"
+mkdir -p "$casa2/.gemini/config/skills"
+ln -s "$origem/coordenador" "$casa2/.gemini/config/skills/coordenador"
+ln -s "$(command -v python3)" "$bin2/python3"
+antes="$(retrato "$casa2")"
+migrar XDG_STATE_HOME="$casa2/.local/state" JANGADA_SIMULAR=1
+conferir "migração agy: simulação não grava" test "$(retrato "$casa2")" = "$antes"
+migrar XDG_STATE_HOME="$casa2/.local/state"
+conferir "migração agy: primeira troca sai com 0" test "$?" = 0
+conferir "migração agy: troca o link" test ! -L "$casa2/.gemini/config/skills/coordenador"
+antes="$(retrato "$casa2")"
+migrar XDG_STATE_HOME="$casa2/.local/state"
+conferir "migração agy: segunda vez não grava" test "$(retrato "$casa2")" = "$antes"
+casa2="$tmp/migracao-sem-agy"
+mkdir -p "$casa2"
+migrar XDG_STATE_HOME="$casa2/.local/state"
+conferir "migração agy: sem agy nem .gemini não cria nada" test -z "$(find "$casa2" -mindepth 1 -print -quit)"
 
 if ((falhas)); then
   echo "$falhas teste(s) das skills falharam"

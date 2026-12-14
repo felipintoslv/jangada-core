@@ -660,8 +660,9 @@ novo.
 ## Skills do Claude Code, do agy e do Codex
 
 A etapa de agentes liga cada pasta de `agentes/claude/skills` em
-`~/.claude/skills/<nome>` e, se o agy estiver instalado, em
-`~/.gemini/config/skills/<nome>`. Os dois agentes carregam a skill quando a
+`~/.claude/skills/<nome>`. Para o agy, grava cópias comuns em
+`~/.gemini/config/skills/<nome>`, se o comando ou `~/.gemini` existir.
+Os dois agentes carregam a skill quando a
 tarefa combina com a descrição dela, mesmo abertos em outro projeto:
 
 - `jangada`: regras do projeto e pegadinhas já resolvidas (`hyprctl dispatch`
@@ -685,8 +686,32 @@ tarefa combina com a descrição dela, mesmo abertos em outro projeto:
   em `~/.codex/skills/coordenador`. Veja
   [docs/ciclo-da-tarefa.md](ciclo-da-tarefa.md#coordenador).
 
-O agy e o Codex leem o mesmo `SKILL.md`, sem ajuste no frontmatter. Uma pasta
-ou link alheio com o mesmo nome nessas pastas fica como está, com aviso.
+O agy e o Codex leem o mesmo `SKILL.md`, sem ajuste no cabeçalho. Claude Code
+e Codex continuam com links. O agy 1.5.30 recusa links cujo destino sai do
+projeto; suas cópias incluem subpastas e modos dos arquivos. Qualquer link
+na origem faz a skill ser recusada. `~/.gemini` pode ser um link: a pasta
+destino é resolvida antes da cópia.
+
+Cada cópia do agy contém `.jangada-skill.json`, versão 1, com caminhos
+relativos, tipos, modos e somas SHA-256. O registro é validado como dado;
+ausente ou inválido, a pasta é tratada como alheia. Pastas e links alheios
+ficam como estão, com aviso. Links antigos do jangada são substituídos sem
+alterar o destino deles.
+
+O `jangada-update` renova as cópias depois das migrações, em toda atualização.
+A migração `202612141200-copiar-skills-do-agy.sh` faz a primeira troca.
+Cópia igual não é regravada. A renovação remove arquivos retirados da origem.
+Só a versão editada ganha uma cópia de segurança em
+`$JANGADA_ESTADO/skills-agy/NOME-ID.bak`, com aviso do caminho. Versões sem
+edição e links antigos são retirados depois da troca, sem acumular cópias.
+
+A função monta a skill inteira num temporário em `~/.gemini/config`, fora
+da pasta `skills`, para manter o mesmo sistema de arquivos do destino.
+Move a versão antiga para o temporário e põe a nova no lugar por rename;
+se a segunda operação falhar, restaura a antiga. Interrupção entre as duas
+deixa a skill ausente: a execução seguinte a recria. A trava em
+`$JANGADA_ESTADO/skills-agy/.skills-agy.lock` impede execuções simultâneas.
+A simulação informa o que faria com cada skill, sem gravar nada.
 
 ## Perfis e protocolo no uso diário
 
