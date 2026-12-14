@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="620" viewBox="0 0 1200 620" role="img" aria-label="Fronteira de isolamento e modelo de ameaça">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#220A1B"/>
+      <stop offset="100%" stop-color="#180F1B"/>
+    </linearGradient>
+    <linearGradient id="accentBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E08AA8"/>
+      <stop offset="50%" stop-color="#FF7168"/>
+      <stop offset="100%" stop-color="#32E6C4"/>
+    </linearGradient>
+    <marker id="arrowPrimary" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#E08AA8"/>
+    </marker>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#32E6C4"/>
+    </marker>
+    <marker id="arrowGold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FFC857"/>
+    </marker>
+    <marker id="arrowCoral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FF7168"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#96D6A8"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1200" height="620" rx="18" fill="url(#bgGrad)"/>
+  <rect x="1" y="1" width="1198" height="618" rx="17" fill="none" stroke="#8A6680" stroke-opacity="0.45" stroke-width="1.5"/>
+  <rect x="16" y="0" width="1168" height="4" rx="2" fill="url(#accentBar)"/>
+  
+  <g transform="translate(34,26) scale(1.65)" fill="#E08AA8">
+    <path d="M15 2 C8 0 2 5 2 11.5 C2 18 7 23 14 22 C8 19 6 14 6.5 9 C7 6 10 3 15 2 Z"/>
+    <rect x="12.5" y="6" width="1.5" height="11.5"/>
+    <path d="M14 6.5 C15.4 10.8 18.3 13.6 21.2 15.5 H14 Z"/>
+    <rect x="9.5" y="17.5" width="12.5" height="2" rx="0.5"/>
+  </g>
+
+  <text x="86" y="45" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="22" font-weight="700" fill="#EADBC9">Fronteira de isolamento e modelo de ameaça</text>
+  <text x="86" y="67" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13.5" fill="#A3A8BD">O agente é tratado como possivelmente hostil: tudo que ele grava fica contido em bubblewrap</text>
+  <rect x="34" y="96" width="474" height="486" rx="14" fill="#300A24" stroke="#32E6C4" stroke-opacity="0.7" stroke-width="1.6"/>
+  <text x="54" y="124" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="700" letter-spacing="0.8" fill="#32E6C4">FORA DO ISOLAMENTO (AMBIENTE DO DONO)</text>
+  <rect x="54" y="142" width="434" height="122" rx="12" fill="#442035" stroke="#32E6C4" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="54" y="154" width="4" height="98" rx="2" fill="#32E6C4"/>
+  <text x="72" y="170" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">Controle, revisão e integração</text>
+  <text x="72" y="192" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Coordenador do projeto (jangada-coordenador)</text>
+  <text x="72" y="212" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Atendente da revisão (regras lidas da base)</text>
+  <text x="72" y="232" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Integração confirmada pelo dono (agente-fim)</text>
+  <rect x="54" y="282" width="434" height="122" rx="12" fill="#442035" stroke="#96D6A8" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="54" y="294" width="4" height="98" rx="2" fill="#96D6A8"/>
+  <text x="72" y="310" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">Recursos protegidos do sistema</text>
+  <text x="72" y="332" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Repositório principal e pastas de JANGADA_PROJETOS</text>
+  <text x="72" y="352" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Credenciais, chaves SSH e histórico de cliphist</text>
+  <text x="72" y="372" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Outras sessões gráficas (~/.config/hypr, niri)</text>
+  <rect x="54" y="422" width="434" height="136" rx="12" fill="#442035" stroke="#FFC857" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="54" y="434" width="4" height="112" rx="2" fill="#FFC857"/>
+  <text x="72" y="450" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">Estado protegido e auditoria</text>
+  <text x="72" y="472" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Registros oficiais de revisão e indicadores</text>
+  <text x="72" y="492" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">~/.local/state/jangada fora da escrita do agente</text>
+  <text x="72" y="512" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Validação campo a campo de todo dado recebido</text>
+  <text x="72" y="532" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Logs e páginas entram sempre como dado</text>
+  <rect x="556" y="96" width="88" height="486" rx="12" fill="#6B2D4E" fill-opacity="0.55" stroke="#FF7168" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="600" y="264" text-anchor="middle" transform="rotate(-90 600 264)" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13.5" font-weight="700" letter-spacing="1.8" fill="#FF7168">FRONTEIRA BUBBLEWRAP (bwrap)</text>
+  <rect x="692" y="96" width="474" height="486" rx="14" fill="#300A24" stroke="#FF7168" stroke-opacity="0.7" stroke-width="1.6"/>
+  <text x="712" y="124" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13.5" font-weight="700" letter-spacing="0.8" fill="#FF7168">DENTRO DO ISOLAMENTO (SESSÃO DO AGENTE)</text>
+  <rect x="712" y="142" width="434" height="122" rx="12" fill="#442035" stroke="#FF7168" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="712" y="154" width="4" height="98" rx="2" fill="#FF7168"/>
+  <text x="730" y="170" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">Escrita restrita à tarefa</text>
+  <text x="730" y="192" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Pasta da tarefa (ramo agente/*)</text>
+  <text x="730" y="212" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Pasta privada da sessão e temporário próprio</text>
+  <text x="730" y="232" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Não grava em outros projetos nem na instalação</text>
+  <rect x="712" y="282" width="434" height="122" rx="12" fill="#442035" stroke="#E08AA8" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="712" y="294" width="4" height="98" rx="2" fill="#E08AA8"/>
+  <text x="730" y="310" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">Contenção de ambiente e privilégios</text>
+  <text x="730" y="332" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Proxy D-Bus filtrado (menor privilégio)</text>
+  <text x="730" y="352" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Sem acesso ao cliphist nem credenciais alheias</text>
+  <text x="730" y="372" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Casa e ambiente mínimos filtram arquivos da casa</text>
+  <rect x="712" y="422" width="434" height="136" rx="12" fill="#442035" stroke="#C9B6F2" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="712" y="434" width="4" height="112" rx="2" fill="#C9B6F2"/>
+  <text x="730" y="450" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">Comunicação controlada com o lado de fora</text>
+  <text x="730" y="472" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Pede revisão ao atendente via soquete dedicado</text>
+  <text x="730" y="492" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Hooks publicam só estado curto da sessão</text>
+  <text x="730" y="512" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">install.sh recusa cópias graváveis pelo agente</text>
+  <text x="730" y="532" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Nenhuma aprovação nasce dentro do isolamento</text>
+  <line x1="712" y1="488" x2="492" y2="488" stroke="#FFC857" stroke-width="2.4" marker-end="url(#arrowGold)"/>
+  <rect x="530" y="476" width="140" height="24" rx="12" fill="#180F1B" stroke="#FFC857" stroke-width="1.2"/>
+  <text x="600" y="492" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10.5" font-weight="600" fill="#FFC857">soquete atendente</text>
+</svg>

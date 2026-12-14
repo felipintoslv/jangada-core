@@ -15,6 +15,8 @@ compartilhado fica desligado. Veja [Codex](codex.md).
 
 ## Modelo de ameaça
 
+![Fronteira de isolamento e modelo de ameaça](imagens/isolamento-bwrap.svg)
+
 O agente é tratado como possivelmente hostil. Ele lê páginas, issues, logs e
 documentos, e um texto preparado ali (injeção de prompt) faz um agente
 comum agir contra o usuário. Por isso a pergunta que decide cada caso é: o

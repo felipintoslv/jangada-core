@@ -1,5 +1,7 @@
 # Ciclo de uma tarefa com agentes
 
+![Ciclo da tarefa e validação cruzada](imagens/pipeline-tarefa.svg)
+
 Uma tarefa passa por três comandos: `jangada-agente` abre a sessão,
 `jangada-validar` manda a entrega ao revisor configurado e
 `jangada-agente-fim` encerra e limpa. Com `--integrar`, ele avança a base

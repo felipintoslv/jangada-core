@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="560" viewBox="0 0 1240 560" role="img" aria-label="Ciclo da tarefa e validação cruzada">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#220A1B"/>
+      <stop offset="100%" stop-color="#180F1B"/>
+    </linearGradient>
+    <linearGradient id="accentBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E08AA8"/>
+      <stop offset="50%" stop-color="#FF7168"/>
+      <stop offset="100%" stop-color="#32E6C4"/>
+    </linearGradient>
+    <marker id="arrowPrimary" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#E08AA8"/>
+    </marker>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#32E6C4"/>
+    </marker>
+    <marker id="arrowGold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FFC857"/>
+    </marker>
+    <marker id="arrowCoral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FF7168"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#96D6A8"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1240" height="560" rx="18" fill="url(#bgGrad)"/>
+  <rect x="1" y="1" width="1238" height="558" rx="17" fill="none" stroke="#8A6680" stroke-opacity="0.45" stroke-width="1.5"/>
+  <rect x="16" y="0" width="1208" height="4" rx="2" fill="url(#accentBar)"/>
+  
+  <g transform="translate(34,26) scale(1.65)" fill="#E08AA8">
+    <path d="M15 2 C8 0 2 5 2 11.5 C2 18 7 23 14 22 C8 19 6 14 6.5 9 C7 6 10 3 15 2 Z"/>
+    <rect x="12.5" y="6" width="1.5" height="11.5"/>
+    <path d="M14 6.5 C15.4 10.8 18.3 13.6 21.2 15.5 H14 Z"/>
+    <rect x="9.5" y="17.5" width="12.5" height="2" rx="0.5"/>
+  </g>
+
+  <text x="86" y="45" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="22" font-weight="700" fill="#EADBC9">Ciclo da tarefa e validação cruzada</text>
+  <text x="86" y="67" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13.5" fill="#A3A8BD">Do isolamento inicial à integração confirmada pelo dono, com delegação local e revisão independente</text>
+  <rect x="34" y="114" width="200" height="204" rx="12" fill="#442035" stroke="#85BAFF" stroke-opacity="0.8" stroke-width="1.6"/>
+  <rect x="46" y="114" width="176" height="4" rx="2" fill="#85BAFF"/>
+  <text x="50" y="146" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15.5" font-weight="700" fill="#EADBC9">1. Abertura</text>
+  <rect x="48" y="158" width="172" height="24" rx="6" fill="#300A24" stroke="#85BAFF" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="134.0" y="174" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.2" font-weight="600" fill="#85BAFF">jangada-agente</text>
+  <text x="50" y="210" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">Cria clone da tarefa</text>
+  <text x="50" y="234" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">no ramo agente/*</text>
+  <text x="50" y="258" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">Sobe tmux isolado</text>
+  <text x="50" y="282" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">com bubblewrap</text>
+  <line x1="237" y1="216" x2="255" y2="216" stroke="#E08AA8" stroke-width="2.2" marker-end="url(#arrowPrimary)"/>
+  <rect x="260" y="114" width="200" height="204" rx="12" fill="#442035" stroke="#32E6C4" stroke-opacity="0.8" stroke-width="1.6"/>
+  <rect x="272" y="114" width="176" height="4" rx="2" fill="#32E6C4"/>
+  <text x="276" y="146" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15.5" font-weight="700" fill="#EADBC9">2. Execução</text>
+  <rect x="274" y="158" width="172" height="24" rx="6" fill="#300A24" stroke="#32E6C4" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="360.0" y="174" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.2" font-weight="600" fill="#32E6C4">autor + delegar</text>
+  <text x="276" y="210" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">Autor edita só a</text>
+  <text x="276" y="234" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">cópia da tarefa</text>
+  <text x="276" y="258" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">Delega leituras e</text>
+  <text x="276" y="282" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">apoio ao Ollama/agy</text>
+  <line x1="463" y1="216" x2="481" y2="216" stroke="#E08AA8" stroke-width="2.2" marker-end="url(#arrowPrimary)"/>
+  <rect x="486" y="114" width="200" height="204" rx="12" fill="#442035" stroke="#FFC857" stroke-opacity="0.8" stroke-width="1.6"/>
+  <rect x="498" y="114" width="176" height="4" rx="2" fill="#FFC857"/>
+  <text x="502" y="146" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15.5" font-weight="700" fill="#EADBC9">3. Testes</text>
+  <rect x="500" y="158" width="172" height="24" rx="6" fill="#300A24" stroke="#FFC857" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="586.0" y="174" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.2" font-weight="600" fill="#FFC857">verificar.sh</text>
+  <text x="502" y="210" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">Sintaxe, lint e</text>
+  <text x="502" y="234" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">suíte de testes</text>
+  <text x="502" y="258" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">Confere regra 1 e</text>
+  <text x="502" y="282" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">contratos locais</text>
+  <line x1="689" y1="216" x2="707" y2="216" stroke="#E08AA8" stroke-width="2.2" marker-end="url(#arrowPrimary)"/>
+  <rect x="712" y="114" width="200" height="204" rx="12" fill="#442035" stroke="#C9B6F2" stroke-opacity="0.8" stroke-width="1.6"/>
+  <rect x="724" y="114" width="176" height="4" rx="2" fill="#C9B6F2"/>
+  <text x="728" y="146" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15.5" font-weight="700" fill="#EADBC9">4. Revisão</text>
+  <rect x="726" y="158" width="172" height="24" rx="6" fill="#300A24" stroke="#C9B6F2" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="812.0" y="174" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.2" font-weight="600" fill="#C9B6F2">jangada-validar</text>
+  <text x="728" y="210" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">Envia diff a outro</text>
+  <text x="728" y="234" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">modelo fora do bwrap</text>
+  <text x="728" y="258" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">Regras vêm da base</text>
+  <text x="728" y="282" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">Emite parecer</text>
+  <line x1="915" y1="216" x2="1001" y2="216" stroke="#96D6A8" stroke-width="2.2" marker-end="url(#arrowGreen)"/>
+  <rect x="1006" y="114" width="200" height="204" rx="12" fill="#442035" stroke="#96D6A8" stroke-opacity="0.8" stroke-width="1.6"/>
+  <rect x="1018" y="114" width="176" height="4" rx="2" fill="#96D6A8"/>
+  <text x="1022" y="146" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="15.5" font-weight="700" fill="#EADBC9">5. Integração</text>
+  <rect x="1020" y="158" width="172" height="24" rx="6" fill="#300A24" stroke="#96D6A8" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="1106.0" y="174" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.2" font-weight="600" fill="#96D6A8">jangada-agente-fim</text>
+  <text x="1022" y="210" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">Confere aprovação</text>
+  <text x="1022" y="234" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">e SHA sob trava</text>
+  <text x="1022" y="258" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">Dono confirma</text>
+  <text x="1022" y="282" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.5" fill="#A3A8BD">Avança a base (ff)</text>
+  <rect x="917" y="182" width="84" height="22" rx="11" fill="#300A24" stroke="#96D6A8" stroke-width="1.3"/>
+  <text x="959.0" y="197" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="10.5" font-weight="700" fill="#96D6A8">APROVADO</text>
+  <path d="M 812 318 L 812 366 L 360 366 L 360 324" fill="none" stroke="#FF7168" stroke-width="2.2" stroke-dasharray="7 5" marker-end="url(#arrowCoral)"/>
+  <rect x="436" y="352" width="300" height="28" rx="14" fill="#180F1B" stroke="#FF7168" stroke-width="1.3"/>
+  <text x="586.0" y="370" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" font-weight="600" fill="#FF7168">REVISAR: autor corrige e valida de novo</text>
+  <rect x="34" y="412" width="574" height="118" rx="12" fill="#300A24" stroke="#32E6C4" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="34" y="424" width="4" height="94" rx="2" fill="#32E6C4"/>
+  <text x="52" y="440" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">Delegação econômica na etapa 2 (jangada-delegar)</text>
+  <text x="52" y="462" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Leitor e redator vão ao Ollama local; demais apoios vão ao agy</text>
+  <text x="52" y="482" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Preserva a cota dos modelos principais para decisões e revisão</text>
+  <text x="52" y="502" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Registros alimentam jangada-indicadores sem alterar a cópia</text>
+  <rect x="632" y="412" width="574" height="118" rx="12" fill="#300A24" stroke="#FFC857" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="632" y="424" width="4" height="94" rx="2" fill="#FFC857"/>
+  <text x="650" y="440" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">Garantias do ciclo completo</text>
+  <text x="650" y="462" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Quem escreve não aprova a própria entrega (validação cruzada)</text>
+  <text x="650" y="482" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">O dono sempre confirma antes de avançar o ramo principal</text>
+  <text x="650" y="502" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Mesma suíte testes/verificar.sh roda localmente e no GitHub Actions</text>
+</svg>

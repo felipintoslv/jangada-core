@@ -17,6 +17,16 @@ até lá, a última tag publicada é a v1.0.0. A
 limites conhecidos e a verificação; a da [1.0.0](docs/versao-1.0.0.md) guarda o
 histórico do primeiro lançamento estável.
 
+## Visão geral do sistema
+
+![Arquitetura modular do jangada-core](docs/imagens/arquitetura-core.svg)
+
+![Ciclo da tarefa e validação cruzada](docs/imagens/pipeline-tarefa.svg)
+
+![Fronteira de isolamento e modelo de ameaça](docs/imagens/isolamento-bwrap.svg)
+
+![Saída de terminal de jangada-indicadores e jangada-doctor](docs/imagens/terminal-core.svg)
+
 ## Dependências
 
 `bash`, `python3`, `sqlite3`, `bwrap` (bubblewrap), `tmux`, `git` e `jq`. R com

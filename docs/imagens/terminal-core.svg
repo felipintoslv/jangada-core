@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="562" viewBox="0 0 1160 562" role="img" aria-label="Saída de terminal do jangada-core">
+  <rect x="0" y="0" width="1160" height="562" rx="16" fill="#300A24"/>
+  <rect x="1" y="1" width="1158" height="560" rx="15" fill="none" stroke="#8A6680" stroke-opacity="0.65" stroke-width="1.5"/>
+  <path d="M 1 16 Q 1 1 16 1 L 1144 1 Q 1159 1 1159 16 L 1159 44 L 1 44 Z" fill="#442035"/>
+  <line x1="1" y1="44" x2="1159" y2="44" stroke="#8A6680" stroke-opacity="0.5" stroke-width="1"/>
+  <circle cx="26" cy="22" r="6" fill="#FF7168"/>
+  <circle cx="46" cy="22" r="6" fill="#FFC857"/>
+  <circle cx="66" cy="22" r="6" fill="#32E6C4"/>
+
+  <g transform="translate(92,10) scale(1.0)" fill="#E08AA8">
+    <path d="M15 2 C8 0 2 5 2 11.5 C2 18 7 23 14 22 C8 19 6 14 6.5 9 C7 6 10 3 15 2 Z"/>
+    <rect x="12.5" y="6" width="1.5" height="11.5"/>
+    <path d="M14 6.5 C15.4 10.8 18.3 13.6 21.2 15.5 H14 Z"/>
+    <rect x="9.5" y="17.5" width="12.5" height="2" rx="0.5"/>
+  </g>
+  <text x="124" y="27" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="13" font-weight="600" fill="#EADBC9">jangada-core: saída de indicadores e diagnóstico</text>
+  <text x="1136" y="27" text-anchor="end" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#A3A8BD">tmux -L jangada | fundo #300A24</text>
+  <text x="26" y="76" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#E08AA8" xml:space="preserve">$ jangada-indicadores</text>
+  <text x="26" y="97" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#FFC857" xml:space="preserve">Tarefas: 2</text>
+  <text x="26" y="118" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="400" fill="#EADBC9" xml:space="preserve">  total: entrada 135600, saída 21500, cache lido 605000, sem medição 0, rodadas 3, rodadas sessão 1, revisão 238 s</text>
+  <text x="26" y="139" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="400" fill="#EADBC9" xml:space="preserve">  horta-comunitaria--irrigacao: entrada 84200, saída 12600, cache lido 410000, contexto inicial 18400, rodadas 2, rodadas sessão 1, revisão 142 s</text>
+  <text x="26" y="160" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="400" fill="#EADBC9" xml:space="preserve">  oficina-de-bicicletas--estoque: entrada 51400, saída 8900, cache lido 195000, contexto inicial 14200, rodadas 1, rodadas sessão 0, revisão 96 s</text>
+  <text x="26" y="181" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#FFC857" xml:space="preserve">Revisores: 2</text>
+  <text x="26" y="202" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="400" fill="#EADBC9" xml:space="preserve">  total protegida: 23 pareceres, 31 procedentes, 4 rejeitados, taxa 89% (35 casos)</text>
+  <text x="26" y="223" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="400" fill="#EADBC9" xml:space="preserve">  total sessao: 0 pareceres, 0 procedentes, 0 rejeitados, taxa sem casos</text>
+  <text x="26" y="244" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="400" fill="#EADBC9" xml:space="preserve">  codex / gpt-5 [protegida]: 20 procedentes, 2 rejeitados, taxa 91% (22 casos)</text>
+  <text x="26" y="265" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="400" fill="#EADBC9" xml:space="preserve">  agy / gemini [protegida]: 11 procedentes, 2 rejeitados, taxa 85% (13 casos)</text>
+  <text x="26" y="286" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#FFC857" xml:space="preserve">Local e agy: 2; total: 29 chamadas, 27 sucesso(s), 1 recusa(s)</text>
+  <text x="26" y="307" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="400" fill="#EADBC9" xml:space="preserve">  local / leitor [sessao]: 18 chamadas, 17 sucesso(s), 0 recusa(s), mediana 14 s, tokens entrada 32000, saída 4800, local transferido 0</text>
+  <text x="26" y="328" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="400" fill="#EADBC9" xml:space="preserve">  agy / explorador [sessao]: 11 chamadas, 10 sucesso(s), 1 recusa(s), mediana 28 s, tokens entrada sem dado, saída sem dado, local transferido 0</text>
+  <text x="26" y="361" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#E08AA8" xml:space="preserve">$ jangada-doctor  # trecho do diagnóstico</text>
+  <text x="26" y="382" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="700" fill="#FFC857" xml:space="preserve">=== Diagnóstico do jangada-core (doctor) ===</text>
+  <text x="26" y="403" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600" fill="#32E6C4" xml:space="preserve">[OK] programa.bwrap: Encontrado em /usr/bin/bwrap.</text>
+  <text x="26" y="424" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600" fill="#32E6C4" xml:space="preserve">[OK] isolamento.userns: Namespace de usuário sem privilégio disponível.</text>
+  <text x="26" y="445" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="600" fill="#32E6C4" xml:space="preserve">[OK] local.modelo: Modelo local qwen3:4b disponível no Ollama.</text>
+  <text x="26" y="466" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="400" fill="#EADBC9" xml:space="preserve">Resumo: 49 ok, 0 avisos, 0 falhas, 1 não verificáveis.</text>
+  <text x="26" y="487" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="12.5" font-weight="400" fill="#EADBC9" xml:space="preserve">Somente leitura. Código de saída: 0.</text>
+  <line x1="24" y1="524" x2="1136" y2="524" stroke="#8A6680" stroke-opacity="0.35" stroke-width="1"/>
+  <text x="26" y="546" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12" fill="#A3A8BD">Exemplo ilustrativo de saída de jangada-indicadores e jangada-doctor sobre dados sintéticos.</text>
+</svg>

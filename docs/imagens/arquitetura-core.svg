@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="690" viewBox="0 0 1200 690" role="img" aria-label="Jangada Core: arquitetura modular">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#220A1B"/>
+      <stop offset="100%" stop-color="#180F1B"/>
+    </linearGradient>
+    <linearGradient id="accentBar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#E08AA8"/>
+      <stop offset="50%" stop-color="#FF7168"/>
+      <stop offset="100%" stop-color="#32E6C4"/>
+    </linearGradient>
+    <marker id="arrowPrimary" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#E08AA8"/>
+    </marker>
+    <marker id="arrowTeal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#32E6C4"/>
+    </marker>
+    <marker id="arrowGold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FFC857"/>
+    </marker>
+    <marker id="arrowCoral" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FF7168"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#96D6A8"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1200" height="690" rx="18" fill="url(#bgGrad)"/>
+  <rect x="1" y="1" width="1198" height="688" rx="17" fill="none" stroke="#8A6680" stroke-opacity="0.45" stroke-width="1.5"/>
+  <rect x="16" y="0" width="1168" height="4" rx="2" fill="url(#accentBar)"/>
+  
+  <g transform="translate(34,26) scale(1.65)" fill="#E08AA8">
+    <path d="M15 2 C8 0 2 5 2 11.5 C2 18 7 23 14 22 C8 19 6 14 6.5 9 C7 6 10 3 15 2 Z"/>
+    <rect x="12.5" y="6" width="1.5" height="11.5"/>
+    <path d="M14 6.5 C15.4 10.8 18.3 13.6 21.2 15.5 H14 Z"/>
+    <rect x="9.5" y="17.5" width="12.5" height="2" rx="0.5"/>
+  </g>
+
+  <text x="86" y="45" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="22" font-weight="700" fill="#EADBC9">Jangada Core: arquitetura modular</text>
+  <text x="86" y="67" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13.5" fill="#A3A8BD">Orquestração de sessões de agentes em tmux, isolamento em bubblewrap, validação cruzada e delegação</text>
+  <rect x="34" y="92" width="1132" height="104" rx="14" fill="#300A24" stroke="#E08AA8" stroke-opacity="0.6" stroke-width="1.3"/>
+  <text x="54" y="118" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" font-weight="700" letter-spacing="0.8" fill="#E08AA8">INTERFACE DE COMANDOS (bin/ e invólucros em ~/.local/bin)</text>
+  <rect x="54" y="132" width="128" height="25" rx="6" fill="#442035" stroke="#8A6680" stroke-opacity="0.7" stroke-width="1"/>
+  <text x="118.0" y="148.5" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#EADBC9">jangada-agente</text>
+  <rect x="192" y="132" width="166" height="25" rx="6" fill="#442035" stroke="#8A6680" stroke-opacity="0.7" stroke-width="1"/>
+  <text x="275.0" y="148.5" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#EADBC9">jangada-coordenador</text>
+  <rect x="368" y="132" width="136" height="25" rx="6" fill="#442035" stroke="#8A6680" stroke-opacity="0.7" stroke-width="1"/>
+  <text x="436.0" y="148.5" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#EADBC9">jangada-validar</text>
+  <rect x="514" y="132" width="136" height="25" rx="6" fill="#442035" stroke="#8A6680" stroke-opacity="0.7" stroke-width="1"/>
+  <text x="582.0" y="148.5" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#EADBC9">jangada-delegar</text>
+  <rect x="660" y="132" width="158" height="25" rx="6" fill="#442035" stroke="#8A6680" stroke-opacity="0.7" stroke-width="1"/>
+  <text x="739.0" y="148.5" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#EADBC9">jangada-agente-fim</text>
+  <rect x="828" y="132" width="113" height="25" rx="6" fill="#442035" stroke="#8A6680" stroke-opacity="0.7" stroke-width="1"/>
+  <text x="884.5" y="148.5" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#EADBC9">jangada-fila</text>
+  <rect x="951" y="132" width="128" height="25" rx="6" fill="#442035" stroke="#8A6680" stroke-opacity="0.7" stroke-width="1"/>
+  <text x="1015.0" y="148.5" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#EADBC9">jangada-router</text>
+  <rect x="54" y="164" width="166" height="25" rx="6" fill="#442035" stroke="#8A6680" stroke-opacity="0.7" stroke-width="1"/>
+  <text x="137.0" y="180.5" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#EADBC9">jangada-indicadores</text>
+  <rect x="230" y="164" width="128" height="25" rx="6" fill="#442035" stroke="#8A6680" stroke-opacity="0.7" stroke-width="1"/>
+  <text x="294.0" y="180.5" text-anchor="middle" font-family="'JetBrains Mono', 'DejaVu Sans Mono', monospace" font-size="11.5" fill="#EADBC9">jangada-doctor</text>
+  <line x1="168" y1="196" x2="168" y2="226" stroke="#E08AA8" stroke-width="1.8" marker-end="url(#arrowPrimary)"/>
+  <line x1="456" y1="196" x2="456" y2="226" stroke="#E08AA8" stroke-width="1.8" marker-end="url(#arrowPrimary)"/>
+  <line x1="744" y1="196" x2="744" y2="226" stroke="#E08AA8" stroke-width="1.8" marker-end="url(#arrowPrimary)"/>
+  <line x1="1032" y1="196" x2="1032" y2="226" stroke="#E08AA8" stroke-width="1.8" marker-end="url(#arrowPrimary)"/>
+  <rect x="34" y="230" width="268" height="172" rx="12" fill="#442035" stroke="#32E6C4" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="34" y="242" width="4" height="148" rx="2" fill="#32E6C4"/>
+  <text x="52" y="258" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">nucleo/ e agentes/</text>
+  <text x="52" y="280" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Contratos de estado e consultas</text>
+  <text x="52" y="300" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">SQLite em cópia privada</text>
+  <text x="52" y="320" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Hooks para Claude, Codex e agy</text>
+  <text x="52" y="340" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Perfis, protocolos e skills</text>
+  <text x="52" y="360" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Leitura segura de registros</text>
+  <rect x="322" y="230" width="268" height="172" rx="12" fill="#442035" stroke="#85BAFF" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="322" y="242" width="4" height="148" rx="2" fill="#85BAFF"/>
+  <text x="340" y="258" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">orquestracao/</text>
+  <text x="340" y="280" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Abertura e retomada de sessões</text>
+  <text x="340" y="300" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Fila persistente e executor</text>
+  <text x="340" y="320" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Indicadores de custo e revisão</text>
+  <text x="340" y="340" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Diagnóstico (jangada-doctor)</text>
+  <text x="340" y="360" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Acompanhamento e retenção</text>
+  <rect x="610" y="230" width="268" height="172" rx="12" fill="#442035" stroke="#FFC857" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="610" y="242" width="4" height="148" rx="2" fill="#FFC857"/>
+  <text x="628" y="258" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">delegacao/ e provedores/</text>
+  <text x="628" y="280" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Roteamento por papel e cota</text>
+  <text x="628" y="300" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Delegação ao Ollama local</text>
+  <text x="628" y="320" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Delegação ao agy (leitura)</text>
+  <text x="628" y="340" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Registro e saldo de provedores</text>
+  <text x="628" y="360" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Alternância de contas e modelos</text>
+  <rect x="898" y="230" width="268" height="172" rx="12" fill="#442035" stroke="#C9B6F2" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="898" y="242" width="4" height="148" rx="2" fill="#C9B6F2"/>
+  <text x="916" y="258" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">validacao/</text>
+  <text x="916" y="280" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Revisão cruzada entre modelos</text>
+  <text x="916" y="300" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Atendente fora do isolamento</text>
+  <text x="916" y="320" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Regras da base, não da cópia</text>
+  <text x="916" y="340" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Marca de aprovação por commit</text>
+  <text x="916" y="360" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Preservação e recuperação</text>
+  <line x1="168" y1="422" x2="1032" y2="422" stroke="#32E6C4" stroke-width="1.8" stroke-opacity="0.85"/>
+  <line x1="168" y1="402" x2="168" y2="422" stroke="#32E6C4" stroke-width="1.6" stroke-opacity="0.85"/>
+  <line x1="456" y1="402" x2="456" y2="422" stroke="#32E6C4" stroke-width="1.6" stroke-opacity="0.85"/>
+  <line x1="744" y1="402" x2="744" y2="422" stroke="#32E6C4" stroke-width="1.6" stroke-opacity="0.85"/>
+  <line x1="1032" y1="402" x2="1032" y2="422" stroke="#32E6C4" stroke-width="1.6" stroke-opacity="0.85"/>
+  <line x1="215" y1="422" x2="215" y2="444" stroke="#32E6C4" stroke-width="1.8" marker-end="url(#arrowTeal)"/>
+  <line x1="600" y1="422" x2="600" y2="444" stroke="#32E6C4" stroke-width="1.8" marker-end="url(#arrowTeal)"/>
+  <line x1="985" y1="422" x2="985" y2="444" stroke="#32E6C4" stroke-width="1.8" marker-end="url(#arrowTeal)"/>
+  <rect x="34" y="448" width="362" height="134" rx="12" fill="#300A24" stroke="#FF7168" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="34" y="460" width="4" height="110" rx="2" fill="#FF7168"/>
+  <text x="52" y="476" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">Execução isolada por tarefa</text>
+  <text x="52" y="498" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Sessão dedicada em tmux -L jangada</text>
+  <text x="52" y="518" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Isolamento em bubblewrap (bwrap)</text>
+  <text x="52" y="538" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Clone isolado da tarefa no ramo agente/*</text>
+  <text x="52" y="558" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">D-Bus filtrado e ocultação de segredos</text>
+  <rect x="419" y="448" width="362" height="134" rx="12" fill="#300A24" stroke="#FFC857" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="419" y="460" width="4" height="110" rx="2" fill="#FFC857"/>
+  <text x="437" y="476" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">Provedores e modelos</text>
+  <text x="437" y="498" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Executores: Claude Code e Codex</text>
+  <text x="437" y="518" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Revisão cruzada com outro modelo</text>
+  <text x="437" y="538" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Delegação local: Ollama (qwen3:4b)</text>
+  <text x="437" y="558" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Delegação e revisão complementar: agy</text>
+  <rect x="804" y="448" width="362" height="134" rx="12" fill="#300A24" stroke="#96D6A8" stroke-opacity="0.7" stroke-width="1.5"/>
+  <rect x="804" y="460" width="4" height="110" rx="2" fill="#96D6A8"/>
+  <text x="822" y="476" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="14.5" font-weight="700" fill="#EADBC9">Configuração e estado local</text>
+  <text x="822" y="498" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Preferências: ~/.config/jangada</text>
+  <text x="822" y="518" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Registros e SQLite: ~/.local/state/jangada</text>
+  <text x="822" y="538" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Cópias de tarefa: jangada-worktrees</text>
+  <text x="822" y="558" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.4" fill="#A3A8BD">Funciona sozinho: Shell e Central opcionais</text>
+  <rect x="34" y="604" width="1132" height="54" rx="10" fill="#3A152C" stroke="#8A6680" stroke-opacity="0.5" stroke-width="1"/>
+  <text x="56" y="627" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="13" fill="#EADBC9"><tspan font-weight="700" fill="#32E6C4">Independência do Core:</tspan><tspan dx="6">o Core roda em qualquer ambiente Linux com bash, python3, sqlite3, bwrap, tmux, git e jq.</tspan></text>
+  <text x="56" y="646" font-family="Inter, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="12.2" fill="#A3A8BD">Comandos do Shell são consultados somente via PATH com command -v; a ausência deles não gera erro.</text>
+</svg>

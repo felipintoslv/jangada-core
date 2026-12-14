@@ -11,6 +11,8 @@ recusas do local e do agy. Depois vêm as linhas de cada grupo. Das tarefas, só
 as 10 mais recentes, pela data de encerramento ou da última rodada protegida;
 `--todas` lista todas. Valor nulo aparece como "sem dado".
 
+![Saída de terminal de jangada-indicadores e jangada-doctor](imagens/terminal-core.svg)
+
 O objeto JSON tem `versao: 1` e três listas:
 
 - `tarefas`: uma entrada por sessão e execução, com `sessao`, `autor`, `tokens`
