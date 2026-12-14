@@ -811,9 +811,10 @@ class Cotas(unittest.TestCase):
         esperado['saida']['resumo']['ok'] += 1
         # As migrações de aviso do isolamento, do Git separado e dos dados por
         # sessão, de 30/10/2026, são a terceira, a quarta e a quinta pendentes.
+        # A migração das skills do agy, de 14/12/2026, é a sexta.
         migracoes = next(v for v in esperado['saida']['verificacoes'] if v['id'] == 'migracoes.pendentes')
         self.assertEqual(migracoes['detalhe'], '2 migrações pendentes entre 2 scripts; nenhum script executado.')
-        migracoes['detalhe'] = '5 migrações pendentes entre 5 scripts; nenhum script executado.'
+        migracoes['detalhe'] = '6 migrações pendentes entre 6 scripts; nenhum script executado.'
         self.assertEqual(doctor, esperado)
 
     def test_gravacao_interrompida_nao_deixa_json_truncado(self):
