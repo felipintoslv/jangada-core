@@ -111,7 +111,11 @@ jangada_perfil() {
   [[ -n "$PERFIL_COMANDO" ]] || PERFIL_COMANDO="$JANGADA_AGENTE"
 }
 
-# Os argumentos do modelo saem somente do contrato fechado do piloto.
+# Modelo do autor agy sem pedido. Atribuição direta: o ambiente não a troca.
+JANGADA_AGY_AUTOR_MODELO=gemini-4-neon-high
+
+# Os argumentos do modelo saem somente do contrato fechado do piloto. O autor
+# agy sempre tem modelo: sem ele, valeria o do settings.json pessoal.
 jangada_modelos_tarefa() {
   local autor="$1" revisor="$2" am="${3:-${JANGADA_AUTOR_MODELO:-}}" ae="${4:-${JANGADA_AUTOR_ESFORCO:-}}"
   local rm="${5:-${JANGADA_VALIDAR_MODELO:-}}" re="${6:-${JANGADA_VALIDAR_ESFORCO:-}}" v
@@ -125,6 +129,7 @@ jangada_modelos_tarefa() {
   done
   [[ -z "${3:-}" || -n "${4:-}" ]] || ae=""
   [[ -z "${5:-}" || -n "${6:-}" ]] || re=""
+  [[ "$autor" != agy || -n "$am" ]] || am="$JANGADA_AGY_AUTOR_MODELO"
   python3 "$JANGADA_CORE_PATH/delegacao/modelos.py" "$autor" "$revisor" "$am" "$ae" "$rm" "$re"
 }
 
@@ -135,16 +140,42 @@ jangada_modelo_argumentos() {
   modelo="$(jq -r '.autor.modelo' <<<"$selecao")"
   esforco="$(jq -r '.autor.esforco' <<<"$selecao")"
   printf ' --model %q' "$modelo"
-  if [[ "$provedor" == codex ]]; then
-    printf ' -c %q' "model_reasoning_effort=\"$esforco\""
-  else
-    printf ' --effort %q' "$esforco"
+  # No agy o esforço está no nome do modelo.
+  case "$provedor" in
+    codex) printf ' -c %q' "model_reasoning_effort=\"$esforco\"" ;;
+    agy) ;;
+    *) printf ' --effort %q' "$esforco" ;;
+  esac
+}
+
+# Permissões da sessão de autor do agy, na abertura e na restauração. O
+# --settings substitui a lista da conta só naquela sessão, sem gravar nela
+# (sondado no agy 1.5.30, sem terminal). O resto pergunta na janela.
+jangada_agy_permissoes_argumentos() {
+  local c lista=""
+  for c in "git status" "git diff" "git log" "git show" "git add" "git commit" ls cat rg; do
+    lista+="${lista:+,}\"command($c)\""
+  done
+  printf ' --mode accept-edits --settings %q' "{\"permissions\":{\"allow\":[$lista]}}"
+}
+
+# Primeira mensagem do agy, que não tem opção de instrução de sistema: o
+# PROTOCOLO da sessão e o PEDIDO, arquivos lidos pelo shell da sessão. Vazio
+# dispensa a parte; só com o protocolo, o agy espera o pedido.
+jangada_agy_mensagem_argumentos() {
+  local protocolo="$1" pedido="$2"
+  if [[ -n "$protocolo" && -n "$pedido" ]]; then
+    printf ' --prompt-interactive "$(cat %q; echo; cat %q)"' "$protocolo" "$pedido"
+  elif [[ -n "$protocolo" ]]; then
+    printf ' --prompt-interactive "$(cat %q; echo; echo Aguarde o pedido antes de agir.)"' "$protocolo"
+  elif [[ -n "$pedido" ]]; then
+    printf ' --prompt-interactive "$(cat %q)"' "$pedido"
   fi
 }
 
 # Destino dos subagentes: agy por padrão para Claude e Codex.
 # Escolhas explícitas locais são preservadas; falta do agy não troca o destino.
-# O destino nativo só atende à restauração de sessões antigas do agy.
+# O destino nativo é o da sessão de autor do agy.
 jangada_delegacao() {
   local _base _valor="${2:-agy}"
   _base="$(basename "${1%% *}")"
@@ -303,6 +334,19 @@ jangada_conta_agy() {
   done <<<"$contas"
   echo "conta do agy inexistente: $nome" >&2
   return 1
+}
+
+# Diz se MODELO está no catálogo do agy, consultado em PASTA. O PREFIXO é o
+# comando que roda o agy, como o jangada-isolar com a conta. Catálogo
+# indisponível conta como ausência. O id vem antes da tabulação e do nome
+# legível, e só o id inteiro vale.
+# Uso: jangada_agy_no_catalogo PASTA MODELO [PREFIXO...]
+jangada_agy_no_catalogo() {
+  local pasta="$1" modelo="$2" catalogo
+  shift 2
+  catalogo="$(cd "$pasta" && timeout 65 env -u JANGADA_SESSAO -u JANGADA_COORDENADOR \
+    JANGADA_HOOK_DESLIGADO=1 "$@" agy models 2>/dev/null </dev/null)" \
+    && grep -E "^${modelo}("$'\t'"|\$)" <<<"$catalogo" >/dev/null
 }
 
 # Escolhe a conta do agy para abrir uma sessão: entre as que confiam em PASTA, a
@@ -796,9 +840,9 @@ jangada_agy_registro_tarefa() {
   JANGADA_AGY_REG_WORKTREE="$(realpath -e -- "$JANGADA_AGY_REG_WORKTREE")"
 }
 
-# Diz se a tarefa SESSAO delega ou revisa pelo agy, pela cópia protegida da
-# sessão, que o agente isolado não grava. Cópia antiga, sem o destino da
-# delegação ou sem o revisor, vale o da configuração.
+# Diz se a tarefa SESSAO tem autor, delegação ou revisor agy, pela cópia
+# protegida da sessão, que o agente isolado não grava. Cópia antiga, sem o
+# destino da delegação ou sem o revisor, vale o da configuração.
 jangada_agy_tarefa_usa() {
   local copia="$JANGADA_ESTADO/revisoes/$1.json" agente delegar revisor
   agente="$(jq -er '.agente | strings' "$copia" 2>/dev/null)" || return 1
@@ -806,7 +850,7 @@ jangada_agy_tarefa_usa() {
   revisor="$(jq -r '.revisor // "" | tostring' "$copia")"
   [[ -n "$delegar" ]] || delegar="$(jangada_delegacao "$agente" "${JANGADA_DELEGAR:-}")"
   [[ -n "$revisor" ]] || revisor="$(jangada_revisor "$agente" "${JANGADA_VALIDAR_REVISOR:-}")"
-  [[ "$delegar" == agy || "$revisor" == agy ]]
+  [[ "$delegar" == agy || "$revisor" == agy || "$(basename -- "${agente%% *}")" == agy ]]
 }
 
 # Leva à conta CONTA a confiança na RAIZ que o dono deu na pergunta do agy,

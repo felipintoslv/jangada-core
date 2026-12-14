@@ -5,7 +5,8 @@ import sys
 
 
 AUTORES = {"codex": {"gpt-6-luna": "medium", "gpt-6.1-sol": "high"},
-           "claude": {"sonnet": "high", "opus": "high"}}
+           "claude": {"sonnet": "high", "opus": "high"},
+           "agy": {"gemini-4-neon-high": "high", "gemini-4-hydrogen-high": "high"}}
 REVISORES = {"codex": ("gpt-6.1-sol", "high"), "claude": ("opus", "high")}
 
 

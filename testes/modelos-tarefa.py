@@ -23,6 +23,8 @@ class Modelos(unittest.TestCase):
             ("codex", "gpt-6.1-sol", "high", "claude", "opus"),
             ("claude", "sonnet", "high", "codex", "gpt-6.1-sol"),
             ("claude", "opus", "high", "codex", "gpt-6.1-sol"),
+            ("agy", "gemini-4-neon-high", "high", "claude", "opus"),
+            ("agy", "gemini-4-hydrogen-high", "high", "codex", "gpt-6.1-sol"),
         ):
             selecao = modelos.selecionar(autor, revisor, modelo, esforco)
             self.assertEqual(selecao["revisor"]["modelo"], forte)
@@ -35,11 +37,30 @@ class Modelos(unittest.TestCase):
         for a, r, m, e in (("codex", "claude", "opus", "high"),
                             ("codex", "codex", "gpt-6.1-sol", "high"),
                             ("codex", "claude", "gpt-6-luna", "high"),
+                            ("agy", "agy", "gemini-4-neon-high", "high"),
+                            ("agy", "claude", "gemini-4-argon-high", "high"),
+                            ("agy", "claude", "gemini-4-neon-high", "medium"),
+                            ("claude", "agy", "opus", "high"),
                             ("codex", "claude", "$(touch /tmp/invadido)", "high")):
             with self.assertRaises(ValueError):
                 modelos.selecionar(a, r, m, e)
         with self.assertRaises(ValueError):
             modelos.selecionar("codex", "claude", "gpt-6.1-sol", "high", "sonnet")
+
+    def test_agy_sempre_com_modelo_e_sem_esforco_no_comando(self):
+        script = '''source bin/jangada-config
+PERFIL_AMBIENTE=()
+selecao="$(jangada_modelos_tarefa agy claude)"
+jangada_modelo_argumentos "$selecao" agy; echo
+jangada_modelo_argumentos "$(jangada_modelos_tarefa agy claude gemini-4-hydrogen-high)" agy; echo
+jangada_modelos_tarefa claude codex
+'''
+        env = {k: v for k, v in os.environ.items() if not k.startswith("JANGADA_")}
+        with tempfile.TemporaryDirectory() as tmp:
+            env.update(JANGADA_CORE_PATH=str(RAIZ), XDG_CONFIG_HOME=tmp, JANGADA_AGY_AUTOR_MODELO="outro")
+            p = subprocess.run(["bash", "-c", script], cwd=RAIZ, env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(p.stdout.splitlines(),
+                         [" --model gemini-4-neon-high", " --model gemini-4-hydrogen-high", "{}"])
 
     def test_precedencia_e_argumentos(self):
         script = '''source bin/jangada-config

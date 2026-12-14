@@ -78,8 +78,8 @@ e `gemini-5h` precisam ter cota válida, de 0 a 1, de pelo menos 20%. Janela com
 não entram. Sem nenhuma janela ativa do grupo, a cota é desconhecida. Cota
 desconhecida, inválida ou insuficiente recusa sem créditos nem outro modelo. Isso confere disponibilidade declarada,
 não comprova a execução do modelo. Erro posterior do cliente permanece no painel.
-A função `coordenador` do registro é separada de `principal`; adicionar agy
-não libera autor agy no `jangada-agente`.
+A função `coordenador` do registro é separada de `principal`, que desde
+14/12/2026 o agy também declara: veja [autor agy](#autor-agy).
 
 A skill e o texto inicial são os mesmos para os três provedores. O agy recebe
 `--model gemini-4-hydrogen-high --prompt-interactive TEXTO`, sem retomar conversa
@@ -271,7 +271,7 @@ flowchart TD
     F --> P[jangada-worktree-preparar]
     P --> I
     H --> I[agente, perfil, revisor,<br>destino dos subagentes, isolar]
-    I --> Q{delega ou revisa<br>pelo agy?}
+    I --> Q{agy é autor, delegação<br>ou revisor?}
     Q -- sim --> S[confere a confiança do agy]
     Q -- não --> J
     S --> J[protocolo: protocolo.md<br>+ protocolo-delegar-*.md<br>+ protocolo-r.md se houver R]
@@ -290,9 +290,9 @@ flowchart TD
   conferência da confiança do agy.
 - Revisor: `--revisor`, depois o `JANGADA_VALIDAR_REVISOR` do perfil, depois o
   da configuração; sem nenhum, Codex revisa Claude e Claude revisa Codex.
-  Fora de sessão e nas sessões antigas do agy, o padrão é Claude.
-- O protocolo vai ao Claude por `--append-system-prompt`, ao agy por `-i`
-  junto com a tarefa e ao Codex por `developer_instructions`. O item de
+  Fora de sessão e com autor agy, o padrão é Claude.
+- O protocolo vai ao Claude por `--append-system-prompt`, ao agy por
+  `--prompt-interactive` junto com a tarefa e ao Codex por `developer_instructions`. O item de
   subagentes depende do destino; veja
   [subagentes e delegação](subagentes-e-delegacao.md).
 - Com isolamento, o comando começa por `jangada-isolar --`; veja
@@ -306,6 +306,36 @@ flowchart TD
   opções, como as abertas antes desta versão, mostra só o nome. O título da
   janela continua sendo o nome da sessão.
 
+### Autor agy
+
+Desde 14/12/2026 `jangada-agente --agente agy` abre sessão de autor. A recusa
+de 03/10/2026 e a MOD-04 ficam como histórico.
+
+- Modelo: `gemini-4-neon-high` sem pedido, ou `gemini-4-hydrogen-high` por
+  `--autor-modelo`. O esforço está no nome do modelo. O modelo do
+  `settings.json` pessoal nunca vale.
+- Revisor: Claude `opus` por padrão, ou Codex `gpt-6.1-sol`. Revisor agy,
+  inclusive `mesmo`, é recusado antes de criar clone ou ramo.
+- Conta: a escolha não mudou. Depois dela, o `agy models` roda isolado na
+  conta; modelo ausente ou catálogo indisponível recusa, desfaz o clone, o
+  ramo e a confiança criados e não troca modelo nem conta.
+- Permissões: `--mode accept-edits` e `--settings` com a lista de
+  `jangada_agy_permissoes_argumentos` (`bin/jangada-config`): `git status`,
+  `git diff`, `git log`, `git show`, `git add`, `git commit`, `ls`, `cat` e
+  `rg`. Ela substitui a da conta só na sessão. O resto pergunta na janela.
+- Argumentos: `ARGS` do perfil, `JANGADA_AGENTE_ARGS`, argumento extra ou
+  comando diferente de `agy` recusam a abertura e a restauração.
+- Protocolo: vai na primeira mensagem, antes do pedido. Sem pedido, a mensagem
+  manda esperar. A restauração só o reenvia quando abre conversa nova.
+- Restauração: modelo, revisor, conta, pasta e perfil vêm da cópia em
+  `revisoes/`, que por isso também guarda `perfil`. Sessão antiga, sem essa
+  cópia, volta com `gemini-4-neon-high` e as mesmas permissões.
+
+Limites: pedido de permissão não aparece como `aguardando`, porque o agy não
+tem evento para isso; a sessão parada numa pergunta segue `trabalhando`. As
+permissões foram sondadas no agy 1.5.30 sem terminal. O modo com terminal
+ainda não foi homologado.
+
 ### Confiança do agy
 
 A confiança do agy vale para o caminho exato da pasta. Quem autoriza a raiz
@@ -314,7 +344,7 @@ essa autorização ao worktree da tarefa.
 
 - Quando confere: ao abrir a tarefa, ao reaproveitar o worktree, ao anexar a
   uma sessão que já existe e ao restaurar (`jangada-agentes --restaurar` e
-  `--focar`). Só quando a delegação ou o revisor da tarefa é o agy; numa
+  `--focar`). Só quando o autor, a delegação ou o revisor da tarefa é o agy; numa
   sessão que já existe, valem os provedores, a raiz e o worktree do registro
   protegido dela, não os da chamada.
 - Projetos homônimos: duas raízes com o mesmo nome de pasta e a mesma tarefa
@@ -621,6 +651,7 @@ prazo para sair.
 | `testes/eventos.sh` | histórico de estados gravado pelos hooks e pela troca de foco |
 | `testes/restaurar.sh` | volta de uma sessão interrompida |
 | `testes/confianca-agy-fluxo.sh` | confiança do agy na abertura, no reaproveitamento e na retomada |
+| `testes/agente-agy.sh` | sessão de autor do agy: comando, recusas sem sobras e restauração com estado adulterado |
 | `testes/contratos-consulta.sh` | consultas de `jangada-agentes` sem gravar no estado e limpeza explícita das órfãs |
 
 ## Implementador opcional
@@ -634,7 +665,7 @@ pelo hash e testa; o revisor independente continua obrigatório.
 O teto é de 3 chamadas por tarefa, e a chamada com `saida_invalida` conta no
 teto. Acabado o teto, o autor termina à mão e registra no corpo do commit
 quais linhas são dele. Voltar atrás é parar de ligar a opção nos pedidos:
-nenhum padrão foi trocado e o MOD-04 fica parado. Os números do piloto MOD-06
+nenhum padrão foi trocado. Os números do piloto MOD-06
 estão no [contrato](coordenacao-central/10-executor-agy.md).
 
 ## Worktrees dos agentes
@@ -724,8 +755,8 @@ substitui esses valores. Os perfis ficam em `~/.config/jangada/agentes/NOME.conf
 o modelo está em `agentes/perfis/exemplo.conf`. Fila e orçamento são
 configurados separadamente.
 
-O agy não abre sessão principal. `jangada-agente` recusa `--agente agy` e
-perfis com `COMANDO=agy`; sessões antigas ainda podem ser restauradas.
+`--agente agy` e perfis com `COMANDO=agy`, sem `ARGS`, abrem
+[autor agy](#autor-agy).
 Sem terminal, `jangada-agente` exige `--nome`, `--prompt` ou `--direto`.
 O seletor recusa executor ausente antes de criar sessão. Revisor ausente
 mantém protocolo e testes, mas deixa a entrega sem aprovação.

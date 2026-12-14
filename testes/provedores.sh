@@ -29,13 +29,13 @@ campos() {
 }
 
 conferir "os quatro provedores do repositório" test "$(lista)" = "agy claude codex ollama"
-conferir "sessão principal: claude e codex" test "$(lista principal)" = "claude codex"
+conferir "sessão principal: agy, claude e codex" test "$(lista principal)" = "agy claude codex"
 conferir "revisão: agy, claude e codex" test "$(lista revisor)" = "agy claude codex"
 conferir "coordenação separada da autoria: agy" test "$(lista coordenador)" = "agy"
 conferir "delegação: agy e ollama" test "$(lista delegacao)" = "agy ollama"
 conferir "claude reproduz o protocolo, o modelo e a reserva" \
   test "$(campos claude)" = "Claude|cli|claude|principal revisor|--append-system-prompt|sonnet|1"
-conferir "agy" test "$(campos agy)" = "Antigravity|cli|agy|coordenador revisor delegacao|||2"
+conferir "agy" test "$(campos agy)" = "Antigravity|cli|agy|principal coordenador revisor delegacao|||2"
 conferir "codex" test "$(campos codex)" = "Codex|cli|codex|principal revisor|||3"
 conferir "ollama só é descrito, sem comando" test "$(campos ollama)" = "Ollama|ollama||delegacao|||"
 
@@ -43,7 +43,7 @@ if jangada_provedor nenhum; then falha "provedor ausente foi aceito"; else ok "p
 if jangada_provedor ../claude; then falha "nome com barra foi aceito"; else ok "nome com barra é recusado"; fi
 
 printf 'TIPO=cli\nCOMANDO=outro\nFUNCOES=principal\nPROTOCOLO_ARG=--system\nSEGREDO=x\n' >"$usuario/novo.conf"
-conferir "provedor do usuário entra na lista" test "$(lista principal)" = "claude codex novo"
+conferir "provedor do usuário entra na lista" test "$(lista principal)" = "agy claude codex novo"
 conferir "sem NOME, vale o nome do arquivo, que também é o executável" test "$(campos novo)" = "novo|cli|novo|principal|--system||"
 conferir "chave desconhecida não vira variável" test -z "${SEGREDO:-}"
 conferir "nada do registro é exportado" \
@@ -55,7 +55,7 @@ rm "$usuario/semfim.conf"
 
 printf 'NOME=Outro\nTIPO=cli\nFUNCOES=revisor\n' >"$usuario/claude.conf"
 conferir "arquivo do usuário tem precedência" test "$(campos claude)" = "Outro|cli|claude|revisor|||"
-conferir "e muda a lista de principais" test "$(lista principal)" = "codex novo"
+conferir "e muda a lista de principais" test "$(lista principal)" = "agy codex novo"
 rm "$usuario/claude.conf"
 
 recusa() {
@@ -79,8 +79,8 @@ rm "$usuario/ruim.conf"
 
 printf '#!/bin/sh\n' >"$tmp/novo"; chmod +x "$tmp/novo"
 PATH="$tmp:$PATH" "$repo_jangada/bin/jangada-agente" --capacidades-json >"$tmp/cap.json"
-conferir "o catálogo de agentes principais vem do registro" \
-  jq -e '[.principais[].nome] == ["claude", "codex", "novo"]
+conferir "o catálogo de agentes principais vem do registro, com o agy por último" \
+  jq -e '[.principais[].nome] == ["claude", "codex", "novo", "agy"]
     and (.principais[] | select(.nome == "novo") | .instalado) == true' "$tmp/cap.json" >/dev/null
 
 mkdir -p "$tmp/config/jangada/agentes"

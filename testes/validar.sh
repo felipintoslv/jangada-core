@@ -1576,15 +1576,16 @@ conferir "caso 13b: com R, o Claude recebe o protocolo da sessão" \
 conferir "caso 13b: o protocolo da sessão traz o padrão, os subagentes e as regras de R" \
   bash -c 'grep -q "^7. Escrita" "$1" && grep -q "^8. Subagentes" "$1" && grep -q "^9. Código R" "$1"' _ "$estado/protocolo-comr.md"
 
-agente_em "$tmp/comr" --agente agy
-conferir "caso 13c: o agy não abre sessão principal" \
+# A abertura do agy está em testes/agente-agy.sh; aqui, só que ele não se revisa.
+agente_em "$tmp/comr" --agente agy --revisor mesmo
+conferir "caso 13c: autor agy com revisor agy não abre sessão" \
   bash -c 'test ! -e "$1/comr.json" && test ! -e "$1/prompt-comr.md"' _ "$estado"
 env -u TMUX -u HYPRLAND_INSTANCE_SIGNATURE -u JANGADA_ISOLADO PATH="$tmp/bin:$PATH" \
   XDG_STATE_HOME="$tmp/estado" XDG_CONFIG_HOME="$tmp/config" JANGADA_CORE_PATH="$repo_jangada" \
-  JANGADA_AGENTE_ESCOLHER=0 "$repo_jangada/bin/jangada-agente" --projeto "$tmp/comr" --direto --agente agy \
+  JANGADA_AGENTE_ESCOLHER=0 "$repo_jangada/bin/jangada-agente" --projeto "$tmp/comr" --direto --agente agy --revisor mesmo \
   </dev/null >"$tmp/saida.log" 2>&1; rc=$?
-conferir "caso 13c: a recusa sai com 1 e diz o que o agy atende" \
-  bash -c '[ "$1" = 1 ] && grep -q "o agy não abre sessão principal" "$2"' _ "$rc" "$tmp/saida.log"
+conferir "caso 13c: a recusa sai com 1 e pede revisor de outro provedor" \
+  bash -c '[ "$1" = 1 ] && grep -q "autor e revisor de provedores diferentes" "$2"' _ "$rc" "$tmp/saida.log"
 
 # Caso 13g: o item de subagentes segue JANGADA_DELEGAR (perfil, depois global,
 # depois o padrão do agente), e o destino vai para o estado da sessão.

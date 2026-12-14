@@ -309,6 +309,16 @@ restaurar() {
   # tem de ser um dos conhecidos.
   base="$(basename -- "${agente%% *}" 2>/dev/null || true)"
   [[ "$base" =~ ^(claude|agy|codex)$ ]] || { recusa "agente inválido no estado"; return 1; }
+  local modelos_tarefa='{}' copia="$JANGADA_ESTADO/revisoes/$s.json"
+  # Autor agy com registro protegido: pasta e perfil também saem dele. A pasta
+  # é a que o isolamento libera para escrita, e o ambiente do perfil pode
+  # liberar outras. Sessão antiga, sem o registro, segue o estado.
+  if [[ "$base" == agy && -f "$copia" && ! -L "$copia" ]]; then
+    jangada_agy_registro_tarefa "$s" || { recusa "registro protegido inválido ou worktree ausente"; return 1; }
+    [[ "$(jq -r .agente "$copia")" == agy ]] || { recusa "o agente do estado difere do registro protegido"; return 1; }
+    worktree="$JANGADA_AGY_REG_WORKTREE"; dir="${worktree:-$JANGADA_AGY_REG_RAIZ}"
+    perfil="$(jq -r '.perfil // "" | tostring' "$copia")"
+  fi
   PERFIL_AMBIENTE=()
   if [[ -n "$perfil" ]]; then
     jangada_perfil "$perfil" || { recusa "perfil $perfil não existe mais na configuração"; return 1; }
@@ -322,7 +332,10 @@ restaurar() {
     [[ "$agente" == "$JANGADA_AGENTE" ]] && exe="$JANGADA_AGENTE"
     args="$JANGADA_AGENTE_ARGS"
   fi
-  local modelos_tarefa='{}' copia="$JANGADA_ESTADO/revisoes/$s.json"
+  if [[ "$base" == agy ]] && [[ "$exe" != agy || -n "$args" ]]; then
+    recusa "o agy abre só pelo nome agy, sem caminho nem argumentos do perfil ou da configuração"
+    return 1
+  fi
   if [[ -f "$copia" && ! -L "$copia" ]] && jq -e 'has("modelos_tarefa")' "$copia" >/dev/null; then
     rev="$(jq -r '.revisor' "$copia")"
     modelos_tarefa="$(jq -c '.modelos_tarefa' "$copia" | python3 "$JANGADA_CORE_PATH/delegacao/modelos.py" conferir "$base" "$rev")" \
@@ -332,7 +345,11 @@ restaurar() {
   elif jq -e 'has("modelos_tarefa")' "$arq" >/dev/null; then
     recusa "seleção por tarefa sem registro protegido; não usar estado gravável"
     return 1
+  elif [[ "$base" == agy ]]; then
+    # Sessão antiga, sem seleção: nunca o modelo do settings.json pessoal.
+    args=" --model $JANGADA_AGY_AUTOR_MODELO"
   fi
+  [[ "$base" != agy ]] || args+="$(jangada_agy_permissoes_argumentos)"
   if [[ -n "$conversa" && ! "$conversa" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
     recusa "id de conversa inválido no estado"
     return 1
@@ -415,6 +432,9 @@ restaurar() {
       cmd+=" --continue"
     else
       echo "$s: sem o id da conversa e sem worktree próprio; abrindo conversa nova" >&2
+      local protocolo_agy=""
+      protocolo_agy="$(refazer_protocolo "$s" "$dir" "$delegar" "${rev:-claude}")" || protocolo_agy=""
+      cmd+="$(jangada_agy_mensagem_argumentos "$protocolo_agy" "")"
     fi
   fi
   # O ambiente do perfil é relido do arquivo, e não guardado no estado: pode

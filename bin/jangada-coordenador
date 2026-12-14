@@ -170,14 +170,11 @@ executar_codex() {
 }
 
 # Consultas auxiliares não pertencem à atuação e não atualizam seus hooks.
-# Catálogo sozinho não comprova execução; o id vem antes da tabulação e do
-# nome legível. O modelo usa as janelas gemini-weekly e gemini-5h do /usage;
+# Catálogo sozinho não comprova execução. O modelo usa as janelas gemini-weekly e gemini-5h do /usage;
 # janela com disabled true não conta, como no cota_do_grupo do delegar.
 conferir_agy() {
-  local raiz="$1" catalogo uso
-  catalogo="$(cd "$raiz" && timeout 65 env -u JANGADA_SESSAO -u JANGADA_COORDENADOR \
-    JANGADA_HOOK_DESLIGADO=1 agy models 2>/dev/null)" \
-    && grep -E "^${modelo_agy}("$'\t'"|\$)" <<<"$catalogo" >/dev/null \
+  local raiz="$1" uso
+  jangada_agy_no_catalogo "$raiz" "$modelo_agy" \
     || { echo "jangada-coordenador: $modelo_agy ausente ou catálogo indisponível; nenhuma sessão criada" >&2; return 1; }
   uso="$(cd "$raiz" && timeout 65 env -u JANGADA_SESSAO -u JANGADA_COORDENADOR \
     JANGADA_HOOK_DESLIGADO=1 agy -p /usage --output-format json --print-timeout 60s 2>/dev/null)" \

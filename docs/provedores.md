@@ -31,7 +31,8 @@ provedor fora das listas.
 
 - `principal`: o provedor aparece em `jangada-agente --capacidades-json` e
   os perfis que usam o comando dele aparecem em `--perfis`. A Central lê as
-  duas listas. Só vale com `TIPO=cli`; em outro tipo o arquivo é recusado.
+  duas listas e sugere o primeiro principal instalado; o agy vem sempre por
+  último. Só vale com `TIPO=cli`; em outro tipo o arquivo é recusado.
 - `coordenador`: permite o adaptador agy no `jangada-coordenador`, com modelo
   fixo `gemini-4-hydrogen-high` (desde 03/12/2026) e conferência própria de
   cota no grupo `gemini`. Exige `TIPO=cli`. Não concede
@@ -45,7 +46,7 @@ provedor fora das listas.
 | Provedor | Tipo | Funções | Observação |
 |---|---|---|---|
 | `claude` | `cli` | principal, revisor | Protocolo por `--append-system-prompt`; revisa com `sonnet`; primeira reserva |
-| `agy` | `cli` | coordenador, revisor, delegacao | Adaptador testado com o Argon e o cliente real em 30/10/2026, sem observação de pedido de permissão; desde 03/12/2026 usa o Hydrogen, ainda sem homologação real; delegação padrão; segunda reserva da revisão |
+| `agy` | `cli` | principal, coordenador, revisor, delegacao | Autor desde 14/12/2026, com modelo e permissões fechados ([autor agy](ciclo-da-tarefa.md#autor-agy)), sem homologação com terminal. Coordenação: adaptador testado com o Argon e o cliente real em 30/10/2026, sem observação de pedido de permissão; desde 03/12/2026 usa o Hydrogen, ainda sem homologação real; delegação padrão; segunda reserva da revisão |
 | `codex` | `cli` | principal, revisor | Protocolo pelo `jangada-codex`; terceira reserva |
 | `ollama` | `ollama` | delegacao | Delegação somente por escolha explícita |
 

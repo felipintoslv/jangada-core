@@ -518,9 +518,9 @@ Estados: `iniciado`, `trabalhando`, `aguardando`, `concluido`, `interrompido`.
 `interrompido` é a sessão cujo tmux sumiu (reinício, queda do servidor) com
 worktree ainda presente. Ela fica guardada por 168 horas; `--restaurar` (ou o
 `--focar` nela) recria a sessão tmux e retoma a conversa com
-`claude --resume <conversa>`; sem o id, `--continue` num worktree e conversa
+`claude --resume <conversa>` (no agy, `--conversation`); sem o id, `--continue` num worktree e conversa
 nova direto no repositório. O comando sai de campos conferidos (agente
-`claude` ou `agy`, conversa em formato uuid, pasta dentro de
+`claude`, `codex` ou `agy`, conversa em formato uuid, pasta dentro de
 `JANGADA_WORKTREES` ou `JANGADA_PROJETOS`, revisor) e da configuração; estado
 que não passa na conferência é recusado. O ambiente de um perfil é relido de
 `~/.config/jangada/agentes/NOME.conf` na restauração, nunca guardado no
@@ -815,10 +815,18 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
 - Claude trata `git init` aninhado como projeto à parte e pede confiança;
   projeto sintético sem pergunta fica em subpasta sem `.git` próprio dentro
   de repositório já confiável.
-- O agy não abre sessão principal desde 03/10/2026: o `jangada-agente`
-  recusa `--agente agy` e perfil com `COMANDO=agy`. Ele atende o
-  `jangada-delegar` e a revisão do `jangada-validar`. Sessão antiga do agy
-  aberta sem perfil ainda é restaurada pelo `jangada-agentes`.
+- O agy abre sessão de autor desde 14/12/2026 (`--agente agy` ou perfil com
+  `COMANDO=agy`, sem `ARGS`); a recusa de 03/10/2026 é histórico. Modelo
+  `gemini-4-neon-high` ou `gemini-4-hydrogen-high`, revisor Claude ou Codex,
+  nunca agy. Regras em `docs/ciclo-da-tarefa.md`, seção Autor agy.
+- No agy 1.5.30, sem terminal, `--settings` com `permissions.allow` substitui
+  a lista do `settings.json` da conta só naquela sessão, sem gravar nela; o
+  formato é `command(git add)`. Sem ele, a sessão herda as permissões
+  pessoais acumuladas. A lista do autor fica só em
+  `jangada_agy_permissoes_argumentos`. O modo com terminal não foi homologado.
+- O agy não tem opção de instrução de sistema: o protocolo do autor vai na
+  primeira mensagem (`--prompt-interactive`) e fica na conversa. Pedido de
+  permissão dele não aparece como `aguardando`: olhe a janela.
 - O seletor do `jangada-agente` oferece o padrão e os perfis, cada um com a
   descrição calculada entre parênteses. Os perfis de `agentes/perfis/`
   são dois: `claude-codex.conf` e `codex-claude.conf`, com
@@ -830,7 +838,8 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   que não existe mais. Retirar ou renomear um perfil padrão pede migração do
   campo `perfil` em `~/.local/state/jangada/agentes/*.json`.
 - O protocolo é `agentes/perfis/protocolo.md`. No Claude vai por
-  `--append-system-prompt` e no Codex pelo `jangada-codex`; na restauração o
+  `--append-system-prompt`, no Codex pelo `jangada-codex` e no agy na primeira
+  mensagem; na restauração o
   `jangada-agentes` monta o protocolo de novo (`refazer_protocolo`), sem ler o
   `comando` guardado.
 - Hooks do agy: só o global `~/.gemini/config/hooks.json` foi carregado pelo
@@ -882,7 +891,7 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   `jangada-delegar` recusava com código 4. Agora a conferência é separada da
   preparação (`jangada-worktree-preparar --so-confianca`, sem cópia e sem
   `.jangada/preparar.sh`) e roda na abertura, no reaproveitamento e na
-  restauração de tarefa que delega ou revisa pelo agy. Para tarefa já aberta:
+  restauração de tarefa com autor, delegação ou revisor agy. Para tarefa já aberta:
   `jangada-agentes --confianca SESSAO`, fora do isolamento.
   A sincronização exige que o Git aponte o worktree como registrado na raiz
   autorizada, lê a raiz da cópia em `revisoes/` (o estado em `agentes/` é
@@ -1151,7 +1160,7 @@ Prompts e protocolos são registrados antes de iniciar ou retomar a sessão.
   são suas.
 - Piloto MOD-06 (relatório de 25/10/2026): delegar não reduziu o gasto do
   autor (28.306 tokens de saída contra 18.372). Voltar atrás é parar de ligar
-  a opção nos pedidos; nenhum padrão foi trocado e o MOD-04 fica parado.
+  a opção nos pedidos; nenhum padrão foi trocado.
 - Selecione modelo e esforço do autor na abertura; `modelos_tarefa` protegido
   conserva a escolha na restauração, sem executar `.comando`.
 - `jangada-delegar implementador` exige base SHA exata, fontes, arquivos

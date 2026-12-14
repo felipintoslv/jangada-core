@@ -13,9 +13,10 @@
 #   --perfil NOME     usa o perfil NOME (~/.config/jangada/agentes/NOME.conf ou,
 #                     sem ele, agentes/perfis/NOME.conf)
 #   --delegacao NOME  destino explícito da delegação (local, agy ou claude)
-#   --autor-modelo M   gpt-6-luna, gpt-6.1-sol, sonnet ou opus (por tarefa)
+#   --autor-modelo M   gpt-6-luna, gpt-6.1-sol, sonnet, opus, gemini-4-neon-high
+#                     ou gemini-4-hydrogen-high (por tarefa)
 #   --autor-esforco E medium no Luna; high nos demais
-#   --revisor-modelo M opus para autor Codex; gpt-6.1-sol para autor Claude
+#   --revisor-modelo M opus no revisor Claude; gpt-6.1-sol no revisor Codex
 #   --revisor-esforco E high no piloto
 #   --revisor NOME    revisor para jangada-validar (claude, agy, codex, mesmo ou oposto)
 #   --coordenador NOME  quem coordena a tarefa (padrão: JANGADA_COORDENADOR ou "dono"); só exibição
@@ -37,12 +38,15 @@
 # para o registro protegido da sessão e para o jangada-isolar --conta. Sem
 # catálogo, nada muda.
 #
-# O agente principal é o Claude ou o Codex. O agy não abre sessão: ele atende
-# as delegações (jangada-delegar) e a revisão do jangada-validar.
+# O agente principal é o Claude, o Codex ou o agy. O agy abre com modelo
+# explícito (sem pedido, gemini-4-neon-high), revisor de outro provedor e a
+# lista fechada de permissões de jangada_agy_permissoes_argumentos. Argumento
+# a mais, do perfil, da configuração ou da linha de comando, é recusado.
 #
 # O agente recebe o protocolo de agentes/perfis/protocolo.md, que manda
 # validar a entrega com jangada-validar: o outro modelo revisa o diff. No
-# Claude ele vai por --append-system-prompt; no Codex, pelo jangada-codex.
+# Claude ele vai por --append-system-prompt; no Codex, pelo jangada-codex; no
+# agy, na primeira mensagem, antes do pedido.
 # Num projeto com arquivos R, vão também as regras de
 # agentes/perfis/protocolo-r.md. O item de subagentes depende de
 # JANGADA_DELEGAR (agy, claude ou local; ver jangada_delegacao em
@@ -84,9 +88,9 @@ marca_papel() {
   marca_tmux=(\; set-option -t "=$1:" @jangada_papel "$2" \; set-option -t "=$1:" @jangada_provedor "$3")
 }
 
-# Quem abre sessão principal. A Central e o --perfis leem daqui: o agy só
-# atende delegação e revisão.
-mapfile -t principais < <(jangada_provedores principal)
+# Quem abre sessão principal. A Central e o --perfis leem daqui, e a Central
+# sugere o primeiro instalado: o agy vai por último.
+mapfile -t principais < <(jangada_provedores principal | awk '$0 == "agy" { a = 1; next } 1; END { if (a) print "agy" }')
 # Sem registro legível a sessão abriria sem o protocolo e sem aviso.
 if ((${#principais[@]} == 0)); then
   echo "jangada-agente: nenhum provedor com a função principal em $JANGADA_CONFIG/provedores nem em $JANGADA_CORE_PATH/provedores" >&2
@@ -165,7 +169,7 @@ while (($#)); do
       [[ -r "$2" ]] || { echo "arquivo não encontrado: $2" >&2; exit 1; }
       prompt="$(<"$2")"; shift 2 ;;
     --) shift; extras=("$@"); break ;;
-    -h|--ajuda) sed -n '2,38s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--ajuda) sed -n '2,39s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) echo "argumento desconhecido: $1" >&2; exit 1 ;;
   esac
 done
@@ -261,8 +265,9 @@ if [[ -n "$perfil" ]]; then
   fi
   agente="$PERFIL_COMANDO"
 fi
-if [[ "$(basename "${agente%% *}")" == agy ]]; then
-  echo "o agy não abre sessão principal: ele atende só as delegações e a revisão; use claude ou codex" >&2
+base_agente="$(basename "${agente%% *}")"
+if [[ "$base_agente" == agy ]] && { [[ "$agente" != agy ]] || ((${#extras[@]})); }; then
+  echo "o agy abre só pelo nome agy, sem caminho nem argumentos extras; nenhuma sessão criada" >&2
   exit 1
 fi
 rev_modelos="$revisor"
@@ -513,7 +518,7 @@ done
 delegar="$(jangada_delegacao "$agente" "$delegar")"
 revisor_efetivo="$(jangada_revisor "$agente" "$revisor")"
 
-# Confiança do agy, só para quem delega ou revisa por ele. Sessão nova, com
+# Confiança do agy, só para quem é, delega ou revisa por ele. Sessão nova, com
 # terminal, pode oferecer a pergunta nativa do agy na raiz. Sessão que já
 # existe só sincroniza, e os provedores, a raiz e o worktree dela vêm do
 # registro protegido, não desta chamada: a chamada feita por um projeto
@@ -525,7 +530,7 @@ if ((sessao_nova)) && "${JANGADA_TMUX[@]}" has-session -t "=$sessao" 2>/dev/null
   anexar=1
 fi
 if ((sessao_nova)); then
-  if [[ "$delegar" == agy || "$revisor_efetivo" == agy ]]; then
+  if [[ "$base_agente" == agy || "$delegar" == agy || "$revisor_efetivo" == agy ]]; then
     jangada_agy_conferir_tarefa "$raiz" "$worktree" 1 "$sessao" || true
   fi
 elif ((anexar)); then
@@ -560,6 +565,14 @@ if ((anexar)) && jangada_agy_registro_tarefa "$sessao"; then
   fi
 fi
 
+# Desfaz a pasta e o ramo criados por esta chamada, quando a sessão é
+# recusada depois deles.
+desfazer_worktree() {
+  ((worktree_novo)) || return 0
+  rm -rf -- "$worktree" || return 0
+  if ((ramo_novo)); then git -C "$raiz" branch -d "$ramo" || true; fi
+}
+
 if ((sessao_nova)); then
   # O snapshot é do jangada-shell: sem o comando no PATH, a sessão segue sem ele.
   if ((snapshot)) && command -v jangada-snapshot >/dev/null 2>&1; then
@@ -587,6 +600,18 @@ if ((sessao_nova)); then
       echo "conta do agy: $conta_agy (sem medida)"
     fi
   fi
+  # Depende da conta escolhida acima, que depende da confiança da pasta. O
+  # agy roda isolado: a pasta reaproveitada é gravável pelo agente.
+  if [[ "$base_agente" == agy ]]; then
+    modelo_agy="$(jq -r .autor.modelo <<<"$modelos_tarefa")"
+    if ! jangada_agy_no_catalogo "$dir" "$modelo_agy" \
+        "$JANGADA_CORE_PATH/bin/jangada-isolar" ${conta_agy:+--conta "$conta_agy"} --; then
+      echo "jangada-agente: $modelo_agy ausente do catálogo do agy${conta_agy:+ na conta $conta_agy} ou catálogo indisponível; nenhuma sessão criada, sem trocar de modelo nem de conta" >&2
+      ((!worktree_novo)) || jangada_agy_ajustar_confianca remover "$worktree" || true
+      desfazer_worktree
+      exit 1
+    fi
+  fi
   isolar_bin="$(printf '%q' "$JANGADA_CORE_PATH/bin/jangada-isolar")"
   [[ -z "$conta_agy" ]] || isolar_bin+=" --conta $conta_agy"
   isolar_bin+=" --delegar $(printf '%q' "$delegar")"
@@ -601,7 +626,8 @@ if ((sessao_nova)); then
   # Comando sem o prompt, guardado no estado só para consulta. O --restaurar
   # não o usa: o estado é gravável pelo agente isolado, e o jangada-agentes
   # recompõe o comando a partir de campos conferidos e da configuração.
-  cmd_agente+="$(jangada_modelo_argumentos "$modelos_tarefa" "$(basename "${agente%% *}")")"
+  cmd_agente+="$(jangada_modelo_argumentos "$modelos_tarefa" "$base_agente")"
+  [[ "$base_agente" != agy ]] || cmd_agente+="$(jangada_agy_permissoes_argumentos)"
   cmd_base="$cmd_agente"
   # O prompt vai por arquivo: digitado pelo send-keys, cada quebra de linha
   # seria um Enter e o agente receberia só a primeira linha. O shell da sessão
@@ -609,7 +635,6 @@ if ((sessao_nova)); then
   # O protocolo do jangada (worktree, commits, jangada-validar) vai no Claude
   # como instrução de sistema e fica no comando guardado, para valer também
   # numa sessão restaurada.
-  base_agente="$(basename "${agente%% *}")"
   cmd_codex="$cmd_agente"
   if ((!isolar_dado)); then
     for _env in "${PERFIL_AMBIENTE[@]}"; do
@@ -662,6 +687,9 @@ if ((sessao_nova)); then
       printf '%s\n' "$prompt" >"$arq_prompt"
       cmd_agente+=" \"\$(cat $(printf '%q' "$arq_prompt"))\""
     fi
+  elif [[ "$base_agente" == agy ]]; then
+    [[ -z "$prompt" ]] || printf '%s\n' "$prompt" >"$arq_prompt"
+    cmd_agente+="$(jangada_agy_mensagem_argumentos "$protocolo" "${prompt:+$arq_prompt}")"
   else
     if [[ -n "$protocolo" ]] && jangada_provedor "$base_agente" && [[ -n "$PROVEDOR_PROTOCOLO_ARG" ]]; then
       cmd_agente+=" $PROVEDOR_PROTOCOLO_ARG \"\$(cat $(printf '%q' "$protocolo"))\""
@@ -685,9 +713,7 @@ if ((sessao_nova)); then
   if ! execucao="$("$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-iniciar "$sessao" \
     --executor "$base_agente" "${vinculos[@]}" | jq -er .execucao)"; then
     echo "jangada-agente: não foi possível registrar a execução da sessão $sessao" >&2
-    if ((worktree_novo)) && rm -rf -- "$worktree"; then
-      ((ramo_novo)) && git -C "$raiz" branch -d "$ramo"
-    fi
+    desfazer_worktree
     exit 1
   fi
   amb+=(-e "JANGADA_EXECUCAO=$execucao")
@@ -745,7 +771,7 @@ if ((sessao_nova)); then
   # isolamento, a cópia cairia na pasta que some no fim.
   if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
     (umask 077; mkdir -p "$JANGADA_ESTADO/revisoes") \
-      && jq '{sessao, raiz, worktree, ramo, base, agente, desde, tarefa, inicio, revisor, delegar, execucao, atividade, tarefa_id, modelos_tarefa, coordenador_sessao, conta_agy}
+      && jq '{sessao, raiz, worktree, ramo, base, agente, perfil, desde, tarefa, inicio, revisor, delegar, execucao, atividade, tarefa_id, modelos_tarefa, coordenador_sessao, conta_agy}
              | with_entries(select(.value != null))' "$estado_dir/$sessao.json" \
            >"$JANGADA_ESTADO/revisoes/$sessao.json" \
       || echo "aviso: não gravei a cópia da sessão em $JANGADA_ESTADO/revisoes" >&2
