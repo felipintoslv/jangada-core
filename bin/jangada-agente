@@ -742,7 +742,7 @@ if ((sessao_nova)); then
     coordenador_sessao=""
   fi
   rm -f "$estado_dir/$sessao.json"
-  jq -n --arg sessao "$sessao" --arg dir "$dir" --arg raiz "$raiz" --arg worktree "$worktree" \
+  registro="$(jq -n --arg sessao "$sessao" --arg dir "$dir" --arg raiz "$raiz" --arg worktree "$worktree" \
     --arg ramo "$ramo" --arg base "$base" --arg agente "$agente" \
     --argjson modelos "$modelos_tarefa" \
     --arg agora "$(jangada_data_iso)" \
@@ -763,16 +763,17 @@ if ((sessao_nova)); then
      + (if $revisor != "" then {revisor:$revisor} else {} end)
      + {delegar:$delegar, coordenador:$coordenador}
      + (if $coordenador_sessao != "" then {coordenador_sessao:$coordenador_sessao} else {} end)
-     + (if $conta_agy != "" then {conta_agy:$conta_agy} else {} end)' \
-    >"$estado_dir/$sessao.json"
+     + (if $conta_agy != "" then {conta_agy:$conta_agy} else {} end)')"
+  printf '%s\n' "$registro" >"$estado_dir/$sessao.json"
   # Cópia dos metadados em revisoes/, que o jangada-isolar oculta: o
   # jangada-validar rodado fora do isolamento lê base, tarefa, autor e
-  # revisor dali, e não do estado acima, que o agente grava. Criada dentro do
+  # revisor dali, e não do estado acima, que o agente grava. Por isso a cópia
+  # sai da variável: outra sessão poderia trocar o arquivo antes da leitura. Criada dentro do
   # isolamento, a cópia cairia na pasta que some no fim.
   if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
     (umask 077; mkdir -p "$JANGADA_ESTADO/revisoes") \
       && jq '{sessao, raiz, worktree, ramo, base, agente, perfil, desde, tarefa, inicio, revisor, delegar, execucao, atividade, tarefa_id, modelos_tarefa, coordenador_sessao, conta_agy}
-             | with_entries(select(.value != null))' "$estado_dir/$sessao.json" \
+             | with_entries(select(.value != null))' <<<"$registro" \
            >"$JANGADA_ESTADO/revisoes/$sessao.json" \
       || echo "aviso: não gravei a cópia da sessão em $JANGADA_ESTADO/revisoes" >&2
   fi

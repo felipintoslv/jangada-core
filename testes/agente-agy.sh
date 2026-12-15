@@ -202,7 +202,7 @@ conferir "restauração: estado adulterado não muda modelo nem permissões, e o
 conferir "restauração: a conta é a do registro" test "$(cat "$tmp/isolar")" = 'conta1|nativo'
 conferir "restauração: a pasta é a do registro" test "$(cat "$tmp/agy.pasta")" = "$wts/t1"
 conferir "restauração: o perfil do estado não traz ambiente" \
-  bash -c '! grep -q "DO_PERFIL\|ISOLAR_ESCRITA" "$1"' _ "$tmp/tmux.ambiente"
+  bash -c 'test -s "$1" && ! grep -q "DO_PERFIL\|ISOLAR_ESCRITA" "$1"' _ "$tmp/tmux.ambiente"
 conferir "restauração: o revisor é o do registro" grep -qx JANGADA_VALIDAR_REVISOR=claude "$tmp/tmux.ambiente"
 intacto perfil; adulterar perfil '.perfil = "outro-agy"'; restaurar perfil
 conferir "restauração: vale o perfil do registro" grep -qx DO_PERFIL=certo "$tmp/tmux.ambiente"
@@ -236,6 +236,17 @@ restaurar_direta
 conferir "restauração: conversa nova recebe o protocolo refeito e a espera" recebeu --model gemini-4-neon-high \
   --mode accept-edits --settings "$permissoes" --prompt-interactive \
   "$(cat "$repo_jangada"/agentes/perfis/{protocolo,protocolo-delegar-nativo,protocolo-delegar}.md; echo; echo Aguarde o pedido antes de agir.)"
+
+# Estado forjado, sem registro protegido: modelo padrão e nada do perfil.
+printf 'COMANDO=agy\nDO_PERFIL=trocado\nJANGADA_AGY_CONTA=conta2\n' >"$perfis/outro-agy.conf"
+jq -n --arg d "$raiz" '{sessao:"app--forjada", agente:"agy", dir:$d, perfil:"outro-agy", estado:"interrompido", atualizado:(now | todate)}' \
+  >"$estado/agentes/app--forjada.json"
+restaurar forjada
+conferir "restauração: estado sem registro não escolhe conta pelo perfil" \
+  bash -c 'test -s "$1" && ! grep -q "DO_PERFIL\|AGY_CONTA" "$1"' _ "$tmp/tmux.ambiente"
+conferir "restauração: estado sem registro fica no modelo e nas permissões fechados" bash -c '
+  tr "\0" "\n" <"$1" | head -6 | cmp -s - <(printf "%s\n" --model gemini-4-neon-high --mode accept-edits --settings "$2")' \
+  _ "$tmp/agy.args" "$permissoes"
 
 # Confiança pedida à parte: autor agy conta como uso do agy.
 contas_novas

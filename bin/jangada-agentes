@@ -346,7 +346,9 @@ restaurar() {
     recusa "seleção por tarefa sem registro protegido; não usar estado gravável"
     return 1
   elif [[ "$base" == agy ]]; then
-    # Sessão antiga, sem seleção: nunca o modelo do settings.json pessoal.
+    # Sessão antiga, sem seleção: nunca o modelo do settings.json pessoal, nem
+    # o ambiente de um perfil escolhido pelo estado, que poderia trocar a conta.
+    PERFIL_AMBIENTE=()
     args=" --model $JANGADA_AGY_AUTOR_MODELO"
   fi
   [[ "$base" != agy ]] || args+="$(jangada_agy_permissoes_argumentos)"
