@@ -321,8 +321,9 @@ de 03/10/2026 e a MOD-04 ficam como histórico.
   ramo e a confiança criados e não troca modelo nem conta.
 - Permissões: `--mode accept-edits` e `--settings` com a lista de
   `jangada_agy_permissoes_argumentos` (`bin/jangada-config`): `git status`,
-  `git diff`, `git log`, `git show`, `git add`, `git commit`, `ls`, `cat` e
-  `rg`. Ela substitui a da conta só na sessão. O resto pergunta na janela.
+  `git diff`, `git log`, `git show`, `git add`, `git commit`, `ls` e `cat`.
+  Ela substitui a da conta só na sessão. O resto pergunta na janela. O `rg`
+  fica de fora: `rg --pre` roda qualquer comando.
 - Argumentos: `ARGS` do perfil, `JANGADA_AGENTE_ARGS`, argumento extra ou
   comando diferente de `agy` recusam a abertura e a restauração.
 - Protocolo: vai na primeira mensagem, antes do pedido. Sem pedido, a mensagem

@@ -1406,7 +1406,8 @@ casos extremos de formato). O teto é de 3 chamadas por tarefa, e a chamada com
 registra no corpo do commit quais linhas são dele. No piloto MOD-06 (relatório
 de 25/10/2026), delegar não reduziu o gasto do autor: 28.306 tokens de saída
 contra 18.372 escrevendo. Voltar atrás é parar de ligar a opção nos pedidos;
-nenhum padrão foi trocado e o MOD-04 fica parado.
+nenhum padrão foi trocado. A MOD-04 virou histórico: desde 14/12/2026 o agy
+abre sessão de autor ([ciclo da tarefa](ciclo-da-tarefa.md#autor-agy)).
 
 Sem login do agy, o implementador grava `motivo_codigo` `sem_login_agy` só
 quando o isolador detecta a falta: sessão sem o soquete do implementador, item

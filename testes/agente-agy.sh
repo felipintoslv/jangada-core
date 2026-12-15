@@ -107,7 +107,7 @@ rodar() {
 abrir() { rodar "${antes[@]}" "$core/bin/jangada-agente" --projeto "$raiz" "$@"; }
 antes=()
 
-permissoes='{"permissions":{"allow":["command(git status)","command(git diff)","command(git log)","command(git show)","command(git add)","command(git commit)","command(ls)","command(cat)","command(rg)"]}}'
+permissoes='{"permissions":{"allow":["command(git status)","command(git diff)","command(git log)","command(git show)","command(git add)","command(git commit)","command(ls)","command(cat)"]}}'
 # Compara os argumentos recebidos pelo agy, um a um.
 recebeu() { printf '%s\0' "$@" | cmp -s - "$tmp/agy.args"; }
 registro() { jqok "$2" "$estado/revisoes/app--$1.json"; }

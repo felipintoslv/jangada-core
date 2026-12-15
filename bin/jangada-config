@@ -150,10 +150,11 @@ jangada_modelo_argumentos() {
 
 # Permissões da sessão de autor do agy, na abertura e na restauração. O
 # --settings substitui a lista da conta só naquela sessão, sem gravar nela
-# (sondado no agy 1.5.30, sem terminal). O resto pergunta na janela.
+# (sondado no agy 1.5.30, sem terminal). O resto pergunta na janela. Sem rg:
+# o --pre dele roda qualquer comando.
 jangada_agy_permissoes_argumentos() {
   local c lista=""
-  for c in "git status" "git diff" "git log" "git show" "git add" "git commit" ls cat rg; do
+  for c in "git status" "git diff" "git log" "git show" "git add" "git commit" ls cat; do
     lista+="${lista:+,}\"command($c)\""
   done
   printf ' --mode accept-edits --settings %q' "{\"permissions\":{\"allow\":[$lista]}}"

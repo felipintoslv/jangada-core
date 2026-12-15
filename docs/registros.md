@@ -222,7 +222,7 @@ O `jangada-isolar` a oculta, então o agente isolado não lê nem grava ali.
 
 | Arquivo | Quem escreve | Quem apaga |
 |---|---|---|
-| `SESSAO.json` | `bin/jangada-agente`, fora do isolamento, ao abrir a sessão: `sessao`, `raiz`, `worktree`, `ramo`, `base`, `agente`, `desde`, `tarefa`, `inicio`, `revisor` | `bin/jangada-agente-fim`, ao encerrar |
+| `SESSAO.json` | `bin/jangada-agente`, fora do isolamento, ao abrir a sessão: `sessao`, `raiz`, `worktree`, `ramo`, `base`, `agente`, `perfil`, `desde`, `tarefa`, `inicio`, `revisor`, `delegar`, `execucao`, `atividade`, `tarefa_id`, `modelos_tarefa`, `coordenador_sessao`, `conta_agy`, os ausentes omitidos; a partir de 14/12/2026 o `perfil` vale na restauração do autor agy | `bin/jangada-agente-fim`, ao encerrar |
 | `validacao-SESSAO-rN.md` | `bin/jangada-validar` rodado fora do isolamento: pelo atendente da sessão, a pedido do agente isolado (`--atendido`), ou pelo `--integrar` | `bin/jangada-agente-fim`, ao encerrar |
 | `validacao-SESSAO.aprovado` | idem, no APROVADO: `COMMIT N limpo` ou `COMMIT N sujo` | `bin/jangada-agente-fim`, ao encerrar |
 | `validar.jsonl` | idem, uma linha por rodada, no formato da seção 1 | ninguém |
