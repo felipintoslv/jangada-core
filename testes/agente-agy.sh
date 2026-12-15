@@ -236,6 +236,13 @@ restaurar_direta
 conferir "restauração: conversa nova recebe o protocolo refeito e a espera" recebeu --model gemini-4-neon-high \
   --mode accept-edits --settings "$permissoes" --prompt-interactive \
   "$(cat "$repo_jangada"/agentes/perfis/{protocolo,protocolo-delegar-nativo,protocolo-delegar}.md; echo; echo Aguarde o pedido antes de agir.)"
+# Uma pasta no lugar do protocolo faz a troca por rename falhar.
+rm -f "$estado/agentes/protocolo-app.md"; mkdir -p "$estado/agentes/protocolo-app.md/x"
+restaurar_direta
+conferir "restauração: protocolo que não pôde ser refeito recusa sem abrir sessão" \
+  bash -c 'grep -q "não foi possível refazer o protocolo" "$1" && test ! -e "$2" && test ! -e "$3"' \
+  _ "$tmp/saida" "$tmp/tmux.pasta" "$tmp/agy.args"
+rm -rf "$estado/agentes/protocolo-app.md"
 
 # Estado forjado, sem registro protegido: modelo padrão e nada do perfil.
 printf 'COMANDO=agy\nDO_PERFIL=trocado\nJANGADA_AGY_CONTA=conta2\n' >"$perfis/outro-agy.conf"

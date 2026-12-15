@@ -435,7 +435,9 @@ restaurar() {
     else
       echo "$s: sem o id da conversa e sem worktree próprio; abrindo conversa nova" >&2
       local protocolo_agy=""
-      protocolo_agy="$(refazer_protocolo "$s" "$dir" "$delegar" "${rev:-claude}")" || protocolo_agy=""
+      # O agy só recebe o protocolo na primeira mensagem: sem ele, não abre.
+      protocolo_agy="$(refazer_protocolo "$s" "$dir" "$delegar" "${rev:-claude}")" \
+        || { recusa "não foi possível refazer o protocolo da conversa nova"; return 1; }
       cmd+="$(jangada_agy_mensagem_argumentos "$protocolo_agy" "")"
     fi
   fi
