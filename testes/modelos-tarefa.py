@@ -114,7 +114,7 @@ jangada_modelos_tarefa codex claude gpt-6-luna '' opus ''
                                env=env, capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)
             nomes = {perfil["nome"] for perfil in json.loads(p.stdout)}
-            self.assertEqual(nomes, {"claude-codex", "codex-claude"})
+            self.assertEqual(nomes, {"agy-claude", "agy-codex", "claude-codex", "codex-claude"})
             self.assertIn("perfil invalido", p.stderr)
             (pasta / "invalido.conf").unlink()
             (pasta / "claude-flash.conf").write_text("COMANDO=claude\nJANGADA_VALIDAR_REVISOR=agy\n")
@@ -124,6 +124,8 @@ jangada_modelos_tarefa codex claude gpt-6-luna '' opus ''
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual([p["nome"] for p in json.loads(p.stdout)], ["codex-claude"])
             self.assertIn("perfil claude-flash", p.stderr)
+            self.assertIn("perfil agy-claude", p.stderr)
+            self.assertIn("perfil agy-codex", p.stderr)
 
     def test_abertura_recusa_opcoes_incompletas_args_e_selecao_isolada(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("JANGADA_")}

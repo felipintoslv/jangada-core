@@ -107,12 +107,13 @@ Claude. Sem agy instalado, os demais papéis registram recusa.
 |---|---|---|
 | Claude, `agy` | `protocolo-delegar-agy.md` | leitor e redator no Ollama, demais no agy; recusa registrada |
 | Claude, `claude` explícito | `protocolo-delegar-claude.md` | subagentes do Claude |
-| agy restaurado, `nativo` | `protocolo-delegar-nativo.md` | subagentes do próprio agy |
+| agy, `nativo` (perfis `agy-claude` e `agy-codex`, ou sessão restaurada) | `protocolo-delegar-nativo.md` | subagentes do próprio agy |
 | Claude, `local` | `protocolo-delegar-local.md` | escolha local explícita; demais papéis na sessão |
 | Codex, `agy` ou `local` | `protocolo-delegar-codex.md` | mesma regra do Claude com agy; local explícito |
 
 O Codex não chama subagentes do Claude. O agy só recebe delegações e revisa;
-o destino `nativo` resta para sessões antigas do agy restauradas.
+o destino `nativo` é o dos perfis padrão `agy-claude` e `agy-codex` e o das
+sessões do agy restauradas.
 
 Todos recebem também `agentes/perfis/protocolo-delegar.md`: citar fontes,
 conferir contribuição e aproveitamento, não editar nem substituir revisão

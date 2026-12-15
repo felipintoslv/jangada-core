@@ -84,7 +84,13 @@ class Seletor(unittest.TestCase):
         self.assertIn('claude implementa; agy revisa (gemini-3.8-flash-high)', perfil)
         self.assertIn('leitor e redator no Ollama, demais papéis no agy', perfil)
         self.assertEqual([linha.split('\t')[0] for linha in opcoes],
-                         ['padrão', 'claude-codex', 'claude-flash', 'codex-claude'])
+                         ['padrão', 'agy-claude', 'agy-codex', 'claude-codex', 'claude-flash',
+                          'codex-claude'])
+        for nome, rev in (('agy-claude', 'claude'), ('agy-codex', 'codex')):
+            perfil = next(linha for linha in opcoes if linha.startswith(nome + '\t'))
+            self.assertIn('agy implementa; %s revisa;' % rev, perfil)
+            self.assertIn('subagentes do agy', perfil)
+            self.assertNotIn('Ollama', perfil)
         perfil = next(linha for linha in opcoes if linha.startswith('claude-codex\t'))
         self.assertIn('claude implementa; codex revisa;', perfil)
         self.assertIn('leitor e redator no Ollama, demais papéis no agy', perfil)
@@ -105,7 +111,10 @@ class Seletor(unittest.TestCase):
 
     def test_delegacao_explicita_prevalece_na_descricao_dos_perfis(self):
         for linha in self.menu('--delegacao', 'local').splitlines():
-            self.assertIn('leitor e redator no Ollama, demais papéis nesta sessão', linha)
+            if linha.startswith('agy-'):
+                self.assertIn('subagentes do agy', linha)
+            else:
+                self.assertIn('leitor e redator no Ollama, demais papéis nesta sessão', linha)
 
     def test_perfil_personalizado_usa_valores_efetivos(self):
         perfis = self.config / 'agentes'

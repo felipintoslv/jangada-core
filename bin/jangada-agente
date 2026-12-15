@@ -228,6 +228,7 @@ if ((!agente_dado)) && [[ -z "$perfil" && -t 0 && "${JANGADA_AGENTE_ESCOLHER:-1}
       case "$destino" in
         claude) printf '; subagentes do Claude' ;;
         local) printf '; leitor e redator no Ollama, demais papéis nesta sessão' ;;
+        nativo) printf '; subagentes do agy' ;;
         agy)
           printf '; leitor e redator no Ollama, demais papéis no agy'
           command -v agy >/dev/null 2>&1 || printf '; delegação indisponível: agy não instalado'

@@ -155,6 +155,28 @@ printf 'COMANDO=agy --dangerously-skip-permissions\n' >"$perfis/no-comando.conf"
 abrir --perfil meu-agy --nome perfil
 conferir "perfil sem argumentos abre e fica no registro protegido" registro perfil '.perfil == "meu-agy"'
 
+# Perfis padrão do agy: revisor de outro provedor, delegação nativa e modelo da seleção.
+abrir --perfil agy-claude --nome pclaude
+conferir "perfil agy-claude: abre com neon, conta, delegação nativa e revisor Claude" bash -c '
+  [ "$(cat "$1/isolar")" = "conta1|nativo" ]' _ "$tmp"
+conferir "perfil agy-claude: modelo neon e revisor opus no registro protegido" registro pclaude \
+  '.agente == "agy" and .perfil == "agy-claude" and .revisor == "claude" and .delegar == "nativo"
+   and .modelos_tarefa == {autor:{provedor:"agy", modelo:"gemini-4-neon-high", esforco:"high"},
+                           revisor:{provedor:"claude", modelo:"opus", esforco:"high"}}'
+conferir "perfil agy-claude: o agy recebe o modelo e as permissões fechados" \
+  bash -c 'tr "\0" "\n" <"$1" | head -6 | cmp -s - <(printf "%s\n" --model gemini-4-neon-high --mode accept-edits --settings "$2")' \
+  _ "$tmp/agy.args" "$permissoes"
+abrir --perfil agy-codex --nome pcodex
+conferir "perfil agy-codex: abre e registra revisor Codex com Sol" registro pcodex \
+  '.agente == "agy" and .perfil == "agy-codex" and .revisor == "codex" and .delegar == "nativo"
+   and .modelos_tarefa.autor.modelo == "gemini-4-neon-high"
+   and .modelos_tarefa.revisor == {provedor:"codex", modelo:"gpt-6.1-sol", esforco:"high"}'
+abrir --perfil agy-claude --nome phidro --autor-modelo gemini-4-hydrogen-high
+conferir "perfil agy-claude com --autor-modelo hydrogen abre" registro phidro \
+  '.modelos_tarefa.autor.modelo == "gemini-4-hydrogen-high" and .modelos_tarefa.revisor.modelo == "opus"'
+conferir "perfil agy-claude com hydrogen: o agy recebe hydrogen" recebeu --model gemini-4-hydrogen-high --mode accept-edits \
+  --settings "$permissoes" --prompt-interactive "$(cat "$estado/agentes/protocolo-app--phidro.md"; echo; echo Aguarde o pedido antes de agir.)"
+
 # Recusas: sem clone, ramo, sessão nem confiança sobrando.
 recusa() {
   local d="$1" motivo="$2"; shift 2
@@ -182,6 +204,12 @@ recusa "JANGADA_AGENTE_ARGS" 'argumentos do autor vazios' --agente agy
 rm "$tmp/config/jangada/jangada.conf"
 recusa "ARGS do perfil" 'argumentos do autor vazios' --perfil com-args
 recusa "argumento no COMANDO do perfil" 'argumentos extras' --perfil no-comando
+for p in agy-claude agy-codex; do
+  recusa "$p com revisor agy" 'provedores diferentes' --perfil "$p" --revisor agy
+  recusa "$p com revisor mesmo" 'provedores diferentes' --perfil "$p" --revisor mesmo
+  recusa "$p com argumento extra" 'argumentos extras' --perfil "$p" -- --dangerously-skip-permissions
+  recusa "$p com modelo fora da lista" 'modelo do autor incompatível' --perfil "$p" --autor-modelo gemini-3.8-flash-high
+done
 
 # Restauração. O agente isolado grava o estado em agentes/, nunca o registro.
 uuid=0123abcd-4567-89ab-cdef-0123456789ab
@@ -227,6 +255,17 @@ printf 'COMANDO=agy\nARGS=--yolo\n' >"$perfis/meu-agy.conf"
 intacto perfil; restaurar perfil
 conferir "restauração: ARGS posto depois no perfil é recusado" \
   bash -c 'grep -q "sem caminho nem argumentos" "$1" && test ! -e "$2"' _ "$tmp/saida" "$tmp/tmux.pasta"
+
+# Restauração dos perfis padrão do agy: vale o registro, não o estado gravável.
+for p in pclaude:claude:neon pcodex:codex:neon phidro:claude:hydrogen; do
+  IFS=: read -r nome rev modelo <<<"$p"
+  restaurar "$nome"
+  conferir "restauração do perfil $nome: modelo $modelo, revisor $rev e delegação nativa" bash -c '
+    grep -qx "JANGADA_VALIDAR_REVISOR=$1" "$2" && [ "$(cat "$3")" = "conta1|nativo" ]
+    tr "\0" "\n" <"$4" | head -2 | tail -1 | grep -qx "gemini-4-$5-high"' _ "$rev" "$tmp/tmux.ambiente" "$tmp/isolar" "$tmp/agy.args" "$modelo"
+done
+adulterar pclaude '.revisor = "agy"'; restaurar pclaude
+conferir "restauração do perfil: revisor agy forjado no estado não vale" grep -qx JANGADA_VALIDAR_REVISOR=claude "$tmp/tmux.ambiente"
 
 # Sessão direta na raiz, sem id: conversa nova recebe o protocolo de novo.
 abrir --agente agy --direto --prompt "tarefa direta"
