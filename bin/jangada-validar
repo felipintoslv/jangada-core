@@ -9,7 +9,9 @@
 #                     o revisor da sessão; sem ele, JANGADA_VALIDAR_REVISOR;
 #                     sem ele, o oposto do agente da sessão, e claude fora de sessão).
 #                     Sem --revisor, o revisor que falha (sem cota, fora do ar)
-#                     passa a vez aos outros modelos e, por último, ao do autor
+#                     passa a vez aos outros modelos e, por último, ao do autor;
+#                     com autor agy, só passa entre claude e codex, nunca ao agy,
+#                     e a seleção fechada de modelos mantém o revisor forte
 #   --base REF        compara a partir de REF (padrão: base gravada no estado
 #                     da sessão; sem ela, main ou master; sem eles, HEAD)
 #   --modelo MODELO   modelo do revisor (padrão: JANGADA_VALIDAR_MODELO; sem
@@ -81,7 +83,7 @@ while (($#)); do
     --reverter-se-limite) reverter_se_limite=1; shift ;;
     --metricas) metricas=1; shift ;;
     --atendido) atendido="$2"; shift 2 ;;
-    -h|--ajuda|--help) sed -n '2,54s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--ajuda|--help) sed -n '2,56s/^# \{0,1\}//p' "$0"; exit 0 ;;
     --) shift; break ;;
     -*) echo "opção desconhecida: $1" >&2; exit 1 ;;
     *) break ;;
@@ -1483,9 +1485,12 @@ revisar_agy() {
 # Revisor sem cota ou fora do ar não deixa a entrega sem parecer: entram os
 # outros modelos e, por último, o do autor, em revisão pelo mesmo modelo. Não
 # vale para o revisor de --revisor nem para o prazo vencido, que somaria outra
-# espera à de quem chamou.
+# espera à de quem chamou. Com autor agy, só entram claude e codex: o agy nunca
+# revisa a si mesmo, e sem outro revisor a rodada falha. Com seleção fechada de
+# modelos, o reserva mantém o revisor forte dela (opus ou gpt-6.1-sol) em vez
+# do modelo padrão.
 revisar() {
-  local reserva falhou="$revisor"
+  local reserva falhou="$revisor" forte modelo_reserva esforco_reserva
   local -a ordem=() reservas=()
   # O registro declara quem revisa; a chamada de cada um é uma função daqui.
   declare -F "revisar_$revisor" >/dev/null \
@@ -1499,17 +1504,25 @@ revisar() {
   for reserva in "${reservas[@]}"; do
     [[ "$reserva" == "$autor" ]] || ordem+=("$reserva")
   done
-  [[ " ${reservas[*]} " == *" $autor "* ]] && ordem+=("$autor")
+  [[ -n "$autor" && "$autor" != agy && " ${reservas[*]} " == *" $autor "* ]] && ordem+=("$autor")
   for reserva in "${ordem[@]}"; do
     ((prazo_vencido)) && return 1
     [[ "$reserva" != "$falhou" ]] || continue
     command -v "$reserva" >/dev/null 2>&1 || continue
     [[ "$reserva" == codex && -n "$fora_do_pedido" ]] && continue
+    modelo_reserva=""; esforco_reserva=""
+    if [[ -n "${selecao:-}" && "$reserva" != agy && "$reserva" != "$autor" ]]; then
+      forte="$(python3 "$JANGADA_CORE_PATH/delegacao/modelos.py" "$autor" "$reserva" \
+        "$(jq -r '.autor.modelo' <<<"$selecao")" "$(jq -r '.autor.esforco' <<<"$selecao")")" \
+        && modelo_reserva="$(jq -r '.revisor.modelo' <<<"$forte")" && esforco_reserva="$(jq -r '.revisor.esforco' <<<"$forte")" \
+        && [[ -n "$modelo_reserva" ]] || continue
+    fi
     rm -f "$saida.tmp"
     registrar erro revisor
     echo "jangada-validar: a chamada ao $nome_revisor falhou; passando a revisão ao $reserva" >&2
     informar_causa
-    revisor="$reserva"; modelo=""; auto_revisao=0
+    revisor="$reserva"; modelo="$modelo_reserva"; auto_revisao=0
+    [[ -z "$esforco_reserva" ]] || esforco="$esforco_reserva"
     [[ "$revisor" == "$autor" ]] && auto_revisao=1
     nomear_revisor
     montar_pedido

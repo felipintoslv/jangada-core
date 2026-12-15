@@ -13,9 +13,11 @@ Veja a [segurança operacional](historico/estabilizacao/SEGURANCA_OPERACIONAL.md
 Os comandos deste ciclo moram em `bin/` e a skill em
 `agentes/claude/skills/jangada/`. O README traz os comandos principais.
 
-Os perfis padrão são `claude-codex` (Claude implementa, Codex revisa) e
-`codex-claude` (Codex implementa, Claude revisa), os dois com delegação ao
-agy para todos os papéis, inclusive leitor e redator. O agy só atende em
+Os perfis padrão são `claude-codex` (Claude implementa, Codex revisa),
+`codex-claude` (Codex implementa, Claude revisa), `agy-claude` (agy
+implementa, Claude revisa) e `agy-codex` (agy implementa, Codex revisa). Os
+dois primeiros delegam ao agy todos os papéis, inclusive leitor e redator; os
+dois do agy usam os subagentes do próprio agy (destino `nativo`). O agy só atende em
 pasta marcada como confiável nele; uma recusa registra bloqueio do apoio.
 A sessão principal pode continuar a investigação. A seção Confiança do agy,
 abaixo, descreve como a tarefa recebe essa confiança.
@@ -324,6 +326,15 @@ de 03/10/2026 e a MOD-04 ficam como histórico.
   `git diff`, `git log`, `git show`, `git add`, `git commit`, `ls` e `cat`.
   Ela substitui a da conta só na sessão. O resto pergunta na janela. O `rg`
   fica de fora: `rg --pre` roda qualquer comando.
+- Perfis: `agy-claude` e `agy-codex` abrem o autor agy com revisor Claude ou
+  Codex, sem `ARGS` nem modelo fixo; `--autor-modelo gemini-4-hydrogen-high`
+  troca o modelo.
+- Reserva da revisão: se o revisor principal falhar e não houver `--revisor`,
+  a revisão passa só ao outro revisor, Codex ou Claude, e não ao agy. Com a
+  seleção fechada de modelos, a reserva mantém o revisor forte (`opus` ou
+  `gpt-6.1-sol`, esforço `high`). Se o outro também falhar ou não existir, o
+  `jangada-validar` sai com erro e não chama o agy. Sessões sem seleção
+  fechada usam o modelo padrão da reserva.
 - Argumentos: `ARGS` do perfil, `JANGADA_AGENTE_ARGS`, argumento extra ou
   comando diferente de `agy` recusam a abertura e a restauração.
 - Protocolo: vai na primeira mensagem, antes do pedido. Sem pedido, a mensagem

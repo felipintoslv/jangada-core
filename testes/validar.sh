@@ -62,7 +62,7 @@ fi
 export HOME="$tmp/casa"
 # O ambiente do agente é mínimo por padrão: as variáveis de controle dos
 # falsos entram por nome, sem abrir o filtro de credenciais.
-export JANGADA_ISOLAR_AMBIENTE_MANTER="FALSO_AGENTES:FALSO_CODEX_ERRO:FALSO_COMANDO:FALSO_DEMORA:FALSO_DIR:FALSO_ECO:FALSO_RESPOSTA:FALSO_SUBAGENTES:FALSO_TOKENS_CODEX:FALSO_USO_AGY"
+export JANGADA_ISOLAR_AMBIENTE_MANTER="FALSO_AGENTES:FALSO_CLAUDE_ERRO:FALSO_CODEX_ERRO:FALSO_COMANDO:FALSO_DEMORA:FALSO_DIR:FALSO_ECO:FALSO_RESPOSTA:FALSO_SUBAGENTES:FALSO_TOKENS_CODEX:FALSO_USO_AGY"
 erros_dos_pulados "$tmp"
 mkdir -p "$tmp/casa" "$tmp/bin" "$tmp/config/jangada" "$tmp/estado/jangada/agentes" "$tmp/projeto" "$tmp/falso"
 estado="$tmp/estado/jangada/agentes"
@@ -80,6 +80,7 @@ printf '%s\n' "$@" >"$FALSO_DIR/claude.args"
 cat >"$FALSO_DIR/claude.pedido"
 [[ -z "${FALSO_DEMORA:-}" ]] || sleep "$FALSO_DEMORA"
 printf '%b\n' "$FALSO_RESPOSTA"
+[[ "${FALSO_CLAUDE_ERRO:-0}" == 0 ]]
 EOF
 cat >"$tmp/bin/agy" <<'EOF'
 #!/usr/bin/env bash
@@ -322,6 +323,46 @@ FALSO_AGENTES=explorador FALSO_CODEX_ERRO=1 validar 'STATUS: APROVADO'; rc=$?
 conferir "caso reserva: sem agy nem Codex, o Claude revisa o próprio trabalho" \
   bash -c '[ "$1" = 3 ] && [ "$(jq -r .validacao "$2")" = "r1: REVISAR (claude)" ] && grep -q "revisão pelo mesmo modelo" "$3"' \
   _ "$rc" "$estado/s.json" "$tmp/falso/claude.pedido"
+
+# Autor agy com seleção fechada: o agy nunca revisa o próprio trabalho. A
+# reserva passa só entre claude e codex e mantém o revisor forte da seleção.
+sessao_agy_selecao() {
+  local selecao
+  sessao_de agy "$1"
+  selecao="$(python3 "$repo_jangada/delegacao/modelos.py" agy "$1" gemini-4-neon-high high)"
+  jq --argjson s "$selecao" '.modelos_tarefa = $s' "$estado/s.json" >"$tmp/selecao.json"
+  mv "$tmp/selecao.json" "$estado/s.json"
+  copiar_sessao
+}
+sessao_agy_selecao codex
+FALSO_CODEX_ERRO=1 validar 'STATUS: APROVADO'; rc=$?
+conferir "reserva do autor agy: falha do Codex passa ao Claude e aprova" \
+  bash -c '[ "$1" = 0 ] && [ "$(jq -r .validacao "$2")" = "r1: APROVADO (claude)" ]' _ "$rc" "$estado/s.json"
+conferir "reserva do autor agy: o Claude da reserva recebe opus com esforço high" \
+  bash -c 'grep -A1 -x -- --model "$1" | grep -qx opus && grep -A1 -x -- --effort "$1" | grep -qx high' _ "$tmp/falso/claude.args"
+conferir "reserva do autor agy: o agy não é chamado" test ! -e "$tmp/falso/agy.pedido"
+conferir "reserva do autor agy: a marca de aprovação é de revisão independente com opus" \
+  jq -e '.reviewer == "claude" and .author == "agy" and .independent == true and .model == "opus"' "$rev/validacao-s.aprovado"
+sessao_agy_selecao claude
+FALSO_CLAUDE_ERRO=1 validar 'STATUS: APROVADO'; rc=$?
+conferir "reserva do autor agy: falha do Claude passa ao Codex e aprova" \
+  bash -c '[ "$1" = 0 ] && [ "$(jq -r .validacao "$2")" = "r1: APROVADO (codex)" ]' _ "$rc" "$estado/s.json"
+conferir "reserva do autor agy: o Codex da reserva recebe gpt-6.1-sol com esforço high" \
+  bash -c 'grep -A1 -x -- --model "$1" | grep -qx gpt-6.1-sol && grep -A1 -x -- -c "$1" | grep -qxF "model_reasoning_effort=\"high\""' _ "$tmp/falso/codex.args"
+conferir "reserva do autor agy: o agy não é chamado quando o Codex assume" test ! -e "$tmp/falso/agy.pedido"
+sessao_agy_selecao codex
+FALSO_CODEX_ERRO=1 FALSO_CLAUDE_ERRO=1 validar 'STATUS: APROVADO'; rc=$?
+conferir "reserva do autor agy: falha dos dois revisores sai com erro, sem agy" \
+  bash -c '[ "$1" = 1 ] && [ ! -e "$2" ] && ! grep -q "passando a revisão ao agy" "$3" && [ ! -e "$4" ]' \
+  _ "$rc" "$tmp/falso/agy.pedido" "$tmp/saida.log" "$rev/validacao-s.aprovado"
+sessao_de agy codex
+FALSO_CODEX_ERRO=1 validar 'STATUS: APROVADO'; rc=$?
+conferir "reserva do autor agy: sem seleção fechada mantém o modelo padrão da reserva" \
+  bash -c '[ "$1" = 0 ] && grep -A1 -x -- --model "$2" | grep -qx sonnet' _ "$rc" "$tmp/falso/claude.args"
+sessao_de agy codex
+FALSO_CODEX_ERRO=1 validar 'STATUS: APROVADO' --revisor codex; rc=$?
+conferir "reserva do autor agy: --revisor explícito não passa a outro modelo" \
+  bash -c '[ "$1" = 1 ] && [ ! -e "$2" ] && [ ! -e "$3" ]' _ "$rc" "$tmp/falso/claude.pedido" "$tmp/falso/agy.pedido"
 
 # Caso 23: revisor instalado numa pasta que o isolamento não mostra. O
 # jangada-isolar falso esconde, com o bwrap real, a pasta de FALSO_OCULTAR.
@@ -573,9 +614,10 @@ conferir "caso 7: a marca diz que a revisão não foi independente" \
 conferir "caso 7: a métrica registra a autorrevisão" \
   bash -c '[ "$(tail -n1 "$1" | jq -r .independente)" = false ]' _ "$rev/validar.jsonl"
 
-# Caso 8: os perfis padrão são só claude-codex e codex-claude, com revisor de
-# outro provedor e delegação ao agy. Autorrevisão e revisor agy ficam em
-# perfis do usuário, montados aqui.
+# Caso 8: os perfis padrão são agy-claude, agy-codex, claude-codex e
+# codex-claude, todos com revisor de outro provedor; os do agy delegam ao
+# próprio agy. Autorrevisão e revisor agy ficam em perfis do usuário,
+# montados aqui.
 mkdir -p "$tmp/config/jangada/agentes" "$tmp/semperfis"
 printf 'COMANDO=codex\nJANGADA_VALIDAR_REVISOR=agy\nJANGADA_VALIDAR_MODELO=gemini-3.8-flash-high\nJANGADA_DELEGAR=agy\n' \
   >"$tmp/config/jangada/agentes/codex-flash.conf"
@@ -602,23 +644,35 @@ printf 'COMANDO=claude\nJANGADA_VALIDAR_REVISOR=claude\nJANGADA_DELEGAR=claude\n
   [[ "$PERFIL_COMANDO" == "codex" ]] || exit 1
   [[ " ${PERFIL_AMBIENTE[*]} " == *" JANGADA_VALIDAR_REVISOR=claude "* ]] || exit 1
   [[ " ${PERFIL_AMBIENTE[*]} " != *" JANGADA_VALIDAR_MODELO="* ]] || exit 1
+
+  jangada_perfil agy-claude
+  [[ "$PERFIL_COMANDO" == "agy" ]] || exit 1
+  [[ " ${PERFIL_AMBIENTE[*]} " == *" JANGADA_VALIDAR_REVISOR=claude "* ]] || exit 1
+  [[ " ${PERFIL_AMBIENTE[*]} " == *" JANGADA_DELEGAR=nativo "* ]] || exit 1
+
+  jangada_perfil agy-codex
+  [[ "$PERFIL_COMANDO" == "agy" ]] || exit 1
+  [[ " ${PERFIL_AMBIENTE[*]} " == *" JANGADA_VALIDAR_REVISOR=codex "* ]] || exit 1
+  [[ " ${PERFIL_AMBIENTE[*]} " == *" JANGADA_DELEGAR=nativo "* ]] || exit 1
 ); rc=$?
 conferir "caso 8: perfis padrão e do usuário definem comando e revisor" [ "$rc" = 0 ]
 env -u JANGADA_DELEGAR -u JANGADA_VALIDAR_REVISOR PATH="$tmp/bin:$PATH" JANGADA_CORE_PATH="$repo_jangada" \
   XDG_CONFIG_HOME="$tmp/semperfis" XDG_STATE_HOME="$tmp/estado" \
   "$repo_jangada/bin/jangada-agente" --perfis >"$tmp/perfis.json" 2>/dev/null
-conferir "caso 8: --perfis devolve só claude-codex e codex-claude, com revisor e delegação" \
+conferir "caso 8: --perfis devolve os quatro perfis padrão, com revisor e delegação" \
   jq -e 'map({nome, executor, revisor: .permissoes.revisor, delegacao: .permissoes.delegacao}) == [
+    {nome: "agy-claude", executor: "agy", revisor: "claude", delegacao: "nativo"},
+    {nome: "agy-codex", executor: "agy", revisor: "codex", delegacao: "nativo"},
     {nome: "claude-codex", executor: "claude", revisor: "codex", delegacao: "agy"},
     {nome: "codex-claude", executor: "codex", revisor: "claude", delegacao: "agy"}]' "$tmp/perfis.json"
 env PATH="$tmp/bin:$PATH" JANGADA_CORE_PATH="$repo_jangada" XDG_CONFIG_HOME="$tmp/semperfis" XDG_STATE_HOME="$tmp/estado" \
   JANGADA_AGENTE_ESCOLHER=0 "$repo_jangada/bin/jangada-agente" --projeto "$tmp/projeto" --direto --perfil claude-agy \
   </dev/null >"$tmp/saida.log" 2>&1; rc=$?
 conferir "caso 8: perfil retirado dá o erro de perfil inexistente com a lista" \
-  bash -c '[ "$1" = 1 ] && grep -q "perfil não encontrado" "$2" && grep -q "perfis existentes: claude-codex codex-claude *$" "$2"' \
+  bash -c '[ "$1" = 1 ] && grep -q "perfil não encontrado" "$2" && grep -q "perfis existentes: agy-claude agy-codex claude-codex codex-claude *$" "$2"' \
   _ "$rc" "$tmp/saida.log"
-conferir "caso 8: nenhum perfil pronto abre o agy como agente principal" \
-  bash -c '! grep -lx "COMANDO=agy" "$1"/agentes/perfis/*.conf' _ "$repo_jangada"
+conferir "caso 8: só agy-claude e agy-codex abrem o agy como agente principal" \
+  bash -c '[ "$(grep -lx "COMANDO=agy" "$1"/agentes/perfis/*.conf | xargs -n1 basename | paste -sd" ")" = "agy-claude.conf agy-codex.conf" ]' _ "$repo_jangada"
 
 # Caso 9: auto-revisão fora de sessão com --revisor mesmo.
 rm -f "$tmp/falso/"*.pedido

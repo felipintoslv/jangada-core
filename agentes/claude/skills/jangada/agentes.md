@@ -819,6 +819,10 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   `COMANDO=agy`, sem `ARGS`); a recusa de 03/10/2026 é histórico. Modelo
   `gemini-4-neon-high` ou `gemini-4-hydrogen-high`, revisor Claude ou Codex,
   nunca agy. Regras em `docs/ciclo-da-tarefa.md`, seção Autor agy.
+- Com autor agy, a reserva do `jangada-validar` nunca cai no agy: falha do
+  revisor principal passa só ao outro, Claude ou Codex, com o modelo forte da
+  seleção fechada (`opus` ou `gpt-6.1-sol`). Sem outro revisor, sai com erro.
+  O `delegacao/modelos.py` recebe `autor reserva modelo esforço` sem verbo.
 - No agy 1.5.30, sem terminal, `--settings` com `permissions.allow` substitui
   a lista do `settings.json` da conta só naquela sessão, sem gravar nela; o
   formato é `command(git add)`. Sem ele, a sessão herda as permissões
@@ -829,8 +833,9 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   permissão dele não aparece como `aguardando`: olhe a janela.
 - O seletor do `jangada-agente` oferece o padrão e os perfis, cada um com a
   descrição calculada entre parênteses. Os perfis de `agentes/perfis/`
-  são dois: `claude-codex.conf` e `codex-claude.conf`, com
-  revisor de outro provedor e `JANGADA_DELEGAR=agy`. Perdem para perfis de
+  são quatro: `claude-codex.conf` e `codex-claude.conf`, com revisor de outro
+  provedor e `JANGADA_DELEGAR=agy`, e `agy-claude.conf` e `agy-codex.conf`,
+  com `COMANDO=agy`, revisor Claude ou Codex e `JANGADA_DELEGAR=nativo`. Perdem para perfis de
   mesmo nome em `~/.config/jangada/agentes`, onde também ficam autorrevisão,
   revisor agy e os destinos `claude` e `local`. O agy só atende em pasta
   marcada como confiável nele; se recusar, a sessão principal faz o trabalho.

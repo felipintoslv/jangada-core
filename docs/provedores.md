@@ -46,7 +46,7 @@ provedor fora das listas.
 | Provedor | Tipo | Funções | Observação |
 |---|---|---|---|
 | `claude` | `cli` | principal, revisor | Protocolo por `--append-system-prompt`; revisa com `sonnet`; primeira reserva |
-| `agy` | `cli` | principal, coordenador, revisor, delegacao | Autor desde 14/12/2026, com modelo e permissões fechados ([autor agy](ciclo-da-tarefa.md#autor-agy)), sem homologação com terminal. Coordenação: adaptador testado com o Argon e o cliente real em 30/10/2026, sem observação de pedido de permissão; desde 03/12/2026 usa o Hydrogen, ainda sem homologação real; delegação padrão; segunda reserva da revisão |
+| `agy` | `cli` | principal, coordenador, revisor, delegacao | Autor desde 14/12/2026, com modelo e permissões fechados ([autor agy](ciclo-da-tarefa.md#autor-agy)), sem homologação com terminal. Coordenação: adaptador testado com o Argon e o cliente real em 30/10/2026, sem observação de pedido de permissão; desde 03/12/2026 usa o Hydrogen, ainda sem homologação real; delegação padrão; segunda reserva da revisão, exceto quando o autor é o próprio agy: nesse caso nunca entra na reserva, e a revisão passa só entre Claude e Codex, sem troca silenciosa nem rebaixamento do modelo forte da seleção fechada |
 | `codex` | `cli` | principal, revisor | Protocolo pelo `jangada-codex`; terceira reserva |
 | `ollama` | `ollama` | delegacao | Delegação somente por escolha explícita |
 
