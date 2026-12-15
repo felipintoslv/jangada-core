@@ -261,7 +261,7 @@ for p in pclaude:claude:neon pcodex:codex:neon phidro:claude:hydrogen; do
   IFS=: read -r nome rev modelo <<<"$p"
   restaurar "$nome"
   conferir "restauração do perfil $nome: modelo $modelo, revisor $rev e delegação nativa" bash -c '
-    grep -qx "JANGADA_VALIDAR_REVISOR=$1" "$2" && [ "$(cat "$3")" = "conta1|nativo" ]
+    grep -qx "JANGADA_VALIDAR_REVISOR=$1" "$2" && [ "$(cat "$3")" = "conta1|nativo" ] &&
     tr "\0" "\n" <"$4" | head -2 | tail -1 | grep -qx "gemini-4-$5-high"' _ "$rev" "$tmp/tmux.ambiente" "$tmp/isolar" "$tmp/agy.args" "$modelo"
 done
 adulterar pclaude '.revisor = "agy"'; restaurar pclaude

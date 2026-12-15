@@ -355,6 +355,36 @@ FALSO_CODEX_ERRO=1 FALSO_CLAUDE_ERRO=1 validar 'STATUS: APROVADO'; rc=$?
 conferir "reserva do autor agy: falha dos dois revisores sai com erro, sem agy" \
   bash -c '[ "$1" = 1 ] && [ ! -e "$2" ] && ! grep -q "passando a revisão ao agy" "$3" && [ ! -e "$4" ]' \
   _ "$rc" "$tmp/falso/agy.pedido" "$tmp/saida.log" "$rev/validacao-s.aprovado"
+# Sem o outro revisor instalado: PATH com tudo menos o binário ausente.
+sem_binario() {
+  local d f nome="$1" pasta="$tmp/bin-sem-$1"
+  mkdir -p "$pasta"
+  for d in $(path_limpo | tr ':' ' '); do
+    [[ "$d" != "$tmp/bin" && -d "$d" ]] || continue
+    for f in "$d"/*; do [[ -x "$f" && "${f##*/}" != "$nome" ]] && ln -sf "$f" "$pasta/${f##*/}"; done
+  done
+  for f in agy claude codex; do [[ "$f" == "$nome" ]] || ln -sf "$tmp/bin/$f" "$pasta/$f"; done
+  printf '%s' "$pasta"
+}
+sessao_agy_selecao claude
+VALIDAR_BUSCA="$(sem_binario codex)" FALSO_CLAUDE_ERRO=1 validar 'STATUS: APROVADO'; rc=$?
+conferir "reserva do autor agy: sem Codex instalado, a falha do Claude sai com erro, sem agy" \
+  bash -c '[ "$1" = 1 ] && [ ! -e "$2" ] && [ ! -e "$3" ] && [ ! -e "$4" ] && ! grep -q "passando a revisão" "$5"' \
+  _ "$rc" "$tmp/falso/agy.pedido" "$tmp/falso/codex.pedido" "$rev/validacao-s.aprovado" "$tmp/saida.log"
+sessao_agy_selecao codex
+VALIDAR_BUSCA="$(sem_binario claude)" FALSO_CODEX_ERRO=1 validar 'STATUS: APROVADO'; rc=$?
+conferir "reserva do autor agy: sem Claude instalado, a falha do Codex sai com erro, sem agy" \
+  bash -c '[ "$1" = 1 ] && [ ! -e "$2" ] && [ ! -e "$3" ] && [ ! -e "$4" ] && ! grep -q "passando a revisão" "$5"' \
+  _ "$rc" "$tmp/falso/agy.pedido" "$tmp/falso/claude.pedido" "$rev/validacao-s.aprovado" "$tmp/saida.log"
+# Diff cortado: o Codex não lê o que ficou de fora e não entra como reserva.
+head -c 3000 /dev/zero | tr '\0' 'a' | fold -w 60 >"$tmp/projeto/aaa-grande.txt"
+echo "mudança importante" >"$tmp/projeto/zzz-depois.txt"
+sessao_agy_selecao claude
+JANGADA_VALIDAR_DIFF_MAX=1000 FALSO_CLAUDE_ERRO=1 validar 'STATUS: APROVADO'; rc=$?
+conferir "reserva do autor agy: diff cortado impede o Codex da reserva, sem agy" \
+  bash -c '[ "$1" = 1 ] && [ ! -e "$2" ] && [ ! -s "$3" ] && [ ! -e "$4" ] && ! grep -q "passando a revisão" "$5"' \
+  _ "$rc" "$tmp/falso/agy.pedido" "$tmp/falso/codex.pedido" "$rev/validacao-s.aprovado" "$tmp/saida.log"
+rm -f "$tmp/projeto/aaa-grande.txt" "$tmp/projeto/zzz-depois.txt"
 sessao_de agy codex
 FALSO_CODEX_ERRO=1 validar 'STATUS: APROVADO'; rc=$?
 conferir "reserva do autor agy: sem seleção fechada mantém o modelo padrão da reserva" \
