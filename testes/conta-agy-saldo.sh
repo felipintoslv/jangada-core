@@ -184,7 +184,13 @@ else
   abrir() { rodar "$repo_jangada/bin/jangada-agente" --projeto "$raiz" --agente claude --delegacao agy "$@"; }
   conta_do() { jq -r '.conta_agy // "-"' "$estado/revisoes/app--$1.json" 2>/dev/null; }
   estado_conta_do() { jq -r '.conta_agy // "-"' "$estado/agentes/app--$1.json" 2>/dev/null; }
-  isolar_com() { grep -F "send-keys -t =app--$1:" "$tmp/tmux.log" | grep -F "jangada-isolar --conta $2 --delegar agy -- " >/dev/null; }
+  isolar_com() {
+    ! grep -q 'send-keys' "$tmp/tmux.log" \
+      && grep -F "new-session -d -s app--$1 " "$tmp/tmux.log" \
+        | grep -F "jangada-isolar --conta $2 --delegar agy -- " \
+        | grep -F "remain-on-exit failed" \
+        | grep -F "PATH=" >/dev/null
+  }
 
   limpar_medidas; cotas 95.13 98; : >"$tmp/tmux.log"
   abrir --nome saldo
@@ -230,7 +236,7 @@ else
   abrir --nome retomar
   conferir "retomada: a conta registrada continua a conta2" test "$(conta_do retomar)" = conta2
   conferir "retomada: mostra a conta registrada" grep -qxF 'conta do agy: conta2 (registrada na sessão)' "$tmp/saida"
-  conferir "retomada: não reenvia o comando da sessão" bash -c '! grep -q send-keys "$1"' _ "$tmp/tmux.log"
+  conferir "retomada: não abre sessão nem chama send-keys" bash -c '! grep -qE "new-session|send-keys" "$1"' _ "$tmp/tmux.log"
   abrir --nome retomar --conta-agy conta1
   conferir "retomada: a conta pedida é ignorada com aviso" grep -qF 'a conta pedida (conta1) foi ignorada' "$tmp/saida"
   conferir "retomada: a conta pedida não altera o registro" test "$(conta_do retomar)" = conta2

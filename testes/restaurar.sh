@@ -3,9 +3,9 @@
 # recomposto de campos conferidos e da configuração, nunca lido do estado,
 # que o agente isolado consegue gravar.
 #
-# O tmux é falso: o new-session guarda a pasta, e o send-keys roda o texto
-# digitado num bash, como faria o shell da sessão. O jangada-isolar, o claude
-# e o agy também são falsos e só registram como foram chamados.
+# O tmux é falso: o new-session guarda a pasta, o ambiente e as opções e
+# executa o array argv diretamente (sem shell nem send-keys). O jangada-isolar,
+# o claude e o agy também são falsos e só registram como foram chamados.
 #
 # Uso: testes/restaurar.sh
 set -uo pipefail
@@ -60,19 +60,36 @@ cat >"$tmp/bin/tmux" <<'EOF'
 #!/usr/bin/env bash
 case " $* " in
   *" has-session "*) exit 1 ;;
-  *" new-session "*)
-    while (($#)); do
-      case "$1" in
-        -c) printf '%s\n' "$2" >"$FALSO_DIR/pasta"; shift 2 ;;
-        -e) printf '%s\n' "$2" >>"$FALSO_DIR/ambiente"; shift 2 ;;
-        *) shift ;;
-      esac
-    done
-    ;;
   *" send-keys "*)
-    texto="${*: -2:1}"
-    printf '%s\n' "$texto" >>"$FALSO_DIR/digitado"
-    (cd "$(cat "$FALSO_DIR/pasta")" && bash -c "$texto")
+    printf '%s\n' "$*" >>"$FALSO_DIR/sendkeys"
+    exit 99
+    ;;
+  *" new-session "*)
+    [[ "${FALSO_TMUX_FALHAR:-0}" == 1 ]] && exit 1
+    pasta=""; cmd=(); opcoes=(); modo=opts
+    while (($#)); do
+      if [[ "$modo" == opts ]]; then
+        case "$1" in
+          -c) pasta="$2"; printf '%s\n' "$2" >"$FALSO_DIR/pasta"; shift 2 ;;
+          -e) printf '%s\n' "$2" >>"$FALSO_DIR/ambiente"; shift 2 ;;
+          --) modo=cmd; shift ;;
+          *) shift ;;
+        esac
+      elif [[ "$modo" == cmd ]]; then
+        if [[ "$1" == ';' ]]; then
+          modo=pos; shift
+        else
+          a="$1"
+          [[ "$a" == *'\;' && "$a" != *'\\;' ]] && a="${a%\\;};"
+          cmd+=("$a"); shift
+        fi
+      else
+        opcoes+=("$1"); shift
+      fi
+    done
+    printf '%s\n' "${cmd[*]}" >>"$FALSO_DIR/digitado"
+    printf '%s\n' "${opcoes[*]}" >"$FALSO_DIR/opcoes"
+    (cd "$pasta" && "${cmd[@]}")
     ;;
 esac
 exit 0
@@ -103,7 +120,7 @@ chmod +x "$tmp/bin/"* "$jp/bin/jangada-isolar"
 uuid=0123abcd-4567-89ab-cdef-0123456789ab
 # restaurar JSON [env extra...]: grava o estado da sessão "s" e restaura.
 restaurar() {
-  rm -f "$log" "$tmp/pasta" "$tmp/ambiente" "$tmp/digitado" "$invadido" "$estado/s.json" "$tmp/delegar"
+  rm -f "$log" "$tmp/pasta" "$tmp/ambiente" "$tmp/digitado" "$tmp/opcoes" "$tmp/sendkeys" "$invadido" "$estado/s.json" "$tmp/delegar"
   jq -n --arg dir "$tmp/projetos/proj" --argjson extra "$1" \
     '{sessao:"s", dir:$dir, agente:"claude", estado:"interrompido",
       atualizado:(now | todate)} + $extra' >"$estado/s.json"
@@ -113,7 +130,7 @@ restaurar() {
     "${@:2}" "$repo_jangada/bin/jangada-agentes" --restaurar s >"$tmp/saida" 2>&1
 }
 linha() { cat "$log" 2>/dev/null; }
-nada_rodou() { [[ ! -e "$log" && ! -e "$tmp/digitado" && ! -e "$invadido" ]]; }
+nada_rodou() { [[ ! -e "$log" && ! -e "$tmp/digitado" && ! -e "$invadido" && ! -e "$tmp/sendkeys" ]]; }
 
 # Caso 1: estado legítimo do Claude volta isolado, na pasta, na conversa e
 # com o protocolo refeito.
@@ -123,6 +140,9 @@ conferir "caso 1: o Claude abre isolado na pasta do projeto" \
 conferir "caso 1: retoma a conversa e recebe o protocolo" \
   bash -c 'grep -q -- "--resume $2" "$1" && grep -q -- "--append-system-prompt" "$1" && grep -q "Subagentes" "$1"' _ "$log" "$uuid"
 conferir "caso 1: o estado passa a iniciado" [ "$(jq -r .estado "$estado/s.json")" = iniciado ]
+conferir "caso 1: new-session leva PATH, remain-on-exit failed e sem send-keys" \
+  bash -c 'grep -q "^PATH=" "$1" && grep -q "set-option -w -t =s: remain-on-exit failed" "$2" && test ! -e "$3"' \
+  _ "$tmp/ambiente" "$tmp/opcoes" "$tmp/sendkeys"
 
 conferir "restauração Claude sem perfil: destino padrão agy" grep -qx JANGADA_DELEGAR=agy "$tmp/ambiente"
 conferir "restauração Claude sem perfil: isolador recebe a delegação agy" grep -qx agy "$tmp/delegar"
@@ -271,6 +291,12 @@ conferir "caso 16: conta do registro fora do catálogo é recusada com o motivo"
   grep -q 'conta do agy do registro (nenhuma) não está mais no catálogo' "$tmp/saida"
 conferir "caso 16: a recusa não roda nada" nada_rodou
 rm -f "$revisoes/s.json"
+
+# Caso 17: falha no new-session reverte o estado anterior.
+restaurar '{"mensagem":"antes-da-falha"}' FALSO_TMUX_FALHAR=1; rc=$?
+conferir "caso 17: falha no new-session sai com erro e reverte estado para interrompido" \
+  bash -c '[ "$1" != 0 ] && [ "$(jq -r .estado "$2")" = interrompido ] && [ "$(jq -r .mensagem "$2")" = antes-da-falha ] && test ! -e "$3"' \
+  _ "$rc" "$estado/s.json" "$tmp/sendkeys"
 
 if ((falhas)); then
   echo "$falhas falha(s); saídas em $tmp (mantido)"

@@ -45,8 +45,24 @@ cat >"$tmp/bin/tmux" <<'EOF'
 #!/usr/bin/env bash
 case " $* " in
   *" has-session "*) [[ "${FALSO_TMUX_EXISTENTE:-0}" == 1 ]] ;;
-  *" new-session "*) [[ "${FALSO_TMUX_FALHAR:-0}" == 1 ]] && exit 1; printf '%s\n' "$@" >"$FALSO_DIR/tmux.ambiente" ;;
-  *" send-keys "*) printf '%s' "${*: -2:1}" >"$FALSO_DIR/tmux.comando" ;;
+  *" send-keys "*)
+    printf '%s\n' "$*" >>"$FALSO_DIR/tmux.sendkeys"
+    exit 99 ;;
+  *" new-session "*)
+    [[ "${FALSO_TMUX_FALHAR:-0}" == 1 ]] && exit 1
+    printf '%s\n' "$@" >"$FALSO_DIR/tmux.ambiente"
+    cmd=(); modo=opts
+    while (($#)); do
+      if [[ "$modo" == opts ]]; then
+        [[ "$1" == -- ]] && modo=cmd
+        shift
+      elif [[ "$modo" == cmd ]]; then
+        [[ "$1" == ';' ]] && break
+        cmd+=("$1"); shift
+      fi
+    done
+    printf '%s ' "${cmd[@]}" >"$FALSO_DIR/tmux.comando"
+    printf '\n' >>"$FALSO_DIR/tmux.comando" ;;
 esac
 EOF
 for c in claude agy notify-send pkill; do
@@ -55,6 +71,7 @@ done
 chmod +x "$tmp/bin/"*
 rodar() {
   executar "$tmp" env -u JANGADA_SESSAO -u JANGADA_ISOLADO -u JANGADA_DELEGAR -u JANGADA_VALIDAR_REVISOR \
+    -u JANGADA_VALIDAR_MODELO -u JANGADA_VALIDAR_ESFORCO -u JANGADA_AUTOR_MODELO -u JANGADA_AUTOR_ESFORCO \
     PATH="$tmp/bin:$PATH" FALSO_DIR="$tmp" JANGADA_CORE_PATH="$repo_jangada" \
     CODEX_HOME="$tmp/codex" XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state" "$@"
 }
@@ -79,6 +96,9 @@ conferir "revisor e delegação no estado" jq -e '.agente == "codex" and .reviso
 conferir "protocolo compatível com Codex" grep -q 'Não tente chamar subagentes do Claude' \
   "$tmp/state/jangada/agentes/protocolo-projeto--tarefa.md"
 conferir "lançamento isolado pelo adaptador" grep -q 'jangada-isolar --delegar local -- .*jangada-codex --protocolo .* -- codex' "$tmp/tmux.comando"
+conferir "lançamento sem send-keys, com PATH e remain-on-exit failed" \
+  bash -c 'test ! -e "$1" && grep -q "^PATH=" "$2" && grep -qx "remain-on-exit" "$2" && grep -qx "failed" "$2"' \
+  _ "$tmp/tmux.sendkeys" "$tmp/tmux.ambiente"
 conferir "metadados externos para revisão" jq -e '.revisor == "codex" and .agente == "codex"' \
   "$tmp/state/jangada/revisoes/projeto--tarefa.json"
 
@@ -469,6 +489,8 @@ mkdir -p "$tmp/pasta-falha" "$tmp/pasta-anexar"
 FALSO_TMUX_FALHAR=1 rodar "$repo_jangada/bin/jangada-agente" --agente codex \
   --projeto "$tmp/pasta-falha" --direto >"$tmp/falha-sessao" 2>&1
 conferir "falha do tmux recusa lançamento" [ "$?" != 0 ]
+conferir "falha do tmux não deixa estado ou cópia protegida" \
+  bash -c 'test ! -e "$1/agentes/pasta-falha.json" && test ! -e "$1/revisoes/pasta-falha.json"' _ "$tmp/state/jangada"
 conferir "falha cancela a execução criada" python3 - "$tmp/state/jangada" <<'PY'
 from pathlib import Path
 import sqlite3

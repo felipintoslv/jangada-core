@@ -69,8 +69,9 @@ selecao="$(jangada_modelos_tarefa codex claude gpt-6-luna medium)"
 printf '%s\\n' "$selecao"
 jangada_modelo_argumentos "$selecao" codex
 '''
+        env = {k: v for k, v in os.environ.items() if not k.startswith("JANGADA_")}
         p = subprocess.run(["bash", "-c", script], cwd=RAIZ, capture_output=True, text=True,
-                           env={**os.environ, "JANGADA_CORE_PATH": str(RAIZ)})
+                           env={**env, "JANGADA_CORE_PATH": str(RAIZ)})
         self.assertEqual(p.returncode, 0, p.stderr)
         linhas = p.stdout.splitlines()
         selecao = json.loads(linhas[0])
@@ -84,8 +85,9 @@ PERFIL_AMBIENTE=(JANGADA_AUTOR_MODELO=gpt-6.1-sol JANGADA_AUTOR_ESFORCO=high
                 JANGADA_VALIDAR_MODELO=opus JANGADA_VALIDAR_ESFORCO=medium)
 jangada_modelos_tarefa codex claude gpt-6-luna '' opus ''
 '''
+        env = {k: v for k, v in os.environ.items() if not k.startswith("JANGADA_")}
         p = subprocess.run(["bash", "-c", script], cwd=RAIZ, capture_output=True, text=True,
-                           env={**os.environ, "JANGADA_CORE_PATH": str(RAIZ)})
+                           env={**env, "JANGADA_CORE_PATH": str(RAIZ)})
         self.assertEqual(p.returncode, 0, p.stderr)
         selecao = json.loads(p.stdout)
         self.assertEqual(selecao["autor"]["esforco"], "medium")
@@ -194,21 +196,28 @@ python3() { [[ "$1" == */confianca.py ]] || command python3 "$@"; }
 tmux_falso() { printf '%s\\n' "$@" >>"$TESTE_LOG"; [[ "$1" != has-session ]]; }
 JANGADA_TMUX=(tmux_falso)
 ''' + marca_papel + codigo[inicio:fim] + "\nrestaurar s\n"
-            env = {**os.environ, "JANGADA_CORE_PATH": str(RAIZ), "XDG_STATE_HOME": str(pasta / "estado"),
+            base_env = {k: v for k, v in os.environ.items() if not k.startswith("JANGADA_")}
+            env = {**base_env, "JANGADA_CORE_PATH": str(RAIZ), "XDG_STATE_HOME": str(pasta / "estado"),
                    "XDG_CONFIG_HOME": str(pasta / "config"), "TESTE_LOG": str(pasta / "log")}
             env.pop("JANGADA_ISOLADO", None)
             p = subprocess.run(["bash", "-c", script], cwd=RAIZ, env=env, capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)
             log = (pasta / "log").read_text()
-            self.assertIn("--model gpt-6-luna", log)
-            self.assertIn("JANGADA_VALIDAR_MODELO=opus", log)
+            linhas = log.splitlines()
+            self.assertIn("new-session", linhas)
+            self.assertNotIn("send-keys", linhas)
+            self.assertIn("--model\ngpt-6-luna", log)
+            self.assertIn("JANGADA_VALIDAR_MODELO=opus", linhas)
             self.assertIn("model_reasoning_effort=", log)
+            self.assertIn("remain-on-exit\nfailed", log)
+            self.assertTrue(any(linha.startswith("PATH=") for linha in linhas))
             self.assertNotIn("touch /tmp/invadido", log)
             self.assertNotIn("injetado", log)
             (pasta / "log").unlink()
             (protegido / "s.json").unlink()
             p = subprocess.run(["bash", "-c", script], cwd=RAIZ, env=env, capture_output=True, text=True)
             self.assertNotEqual(p.returncode, 0)
+            self.assertNotIn("new-session", (pasta / "log").read_text())
             self.assertNotIn("send-keys", (pasta / "log").read_text())
             del gravavel["modelos_tarefa"]
             (estado / "s.json").write_text(json.dumps(gravavel))
@@ -216,9 +225,11 @@ JANGADA_TMUX=(tmux_falso)
             p = subprocess.run(["bash", "-c", script], cwd=RAIZ, env=env, capture_output=True, text=True)
             self.assertEqual(p.returncode, 0, p.stderr)
             log = (pasta / "log").read_text()
-            self.assertIn("send-keys", log)
+            self.assertIn("new-session", log)
+            self.assertNotIn("send-keys", log)
+            self.assertIn("remain-on-exit\nfailed", log)
             self.assertNotIn("touch /tmp/invadido", log)
-            self.assertNotIn("--model gpt-6-luna", log)
+            self.assertNotIn("--model\ngpt-6-luna", log)
 
 
 if __name__ == "__main__":

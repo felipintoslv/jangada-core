@@ -228,6 +228,13 @@ linhas() {
 sem_opcoes_novas() {
   sed -E 's/\\; set-option -t [^ ]+ @jangada_papel [a-z]+ \\; set-option -t [^ ]+ @jangada_provedor [a-z]+ //'
 }
+sem_opcoes_diretas() {
+  sed -E \
+    -e 's/-e PATH=[^ ]+ //' \
+    -e 's/-- .* \\; set-option -w -t [^ ]+ remain-on-exit failed / /' \
+    -e 's/\\; set-option -t [^ ]+ @jangada_papel [a-z]+ \\; set-option -t [^ ]+ @jangada_provedor [a-z]+ //' \
+    -e 's/  +/ /g'
+}
 iguais() { [[ -n "$1" && "$1" == "$2" ]]; }
 marca_esperada() { printf '\\; set-option -t =%s: @jangada_papel %s \\; set-option -t =%s: @jangada_provedor %s ' "$1" "$2" "$1" "$3"; }
 
@@ -245,6 +252,25 @@ comparar() {
     iguais "$base" "$(sem_opcoes_novas <<<"$atual")"
 }
 
+# comparar_direto NOME SESSAO PAPEL PROVEDOR [attach]: além da marca, confere
+# lançamento direto sem send-keys, -e PATH=... e remain-on-exit failed.
+comparar_direto() {
+  local base atual
+  base="$(linhas "b-$1" "$tmp/c-base")"
+  atual="$(linhas "a-$1" "$repo_jangada")"
+  conferir_do_passo "$tmp/a-$1" "$1" "$1: o registro tem new-session${5:+ e attach}" \
+    bash -c '[[ "$1" == *" new-session "* && ( -z "$2" || "$1" == *" attach "* ) ]]' _ "$atual" "${5:-}"
+  conferir_do_passo "$tmp/a-$1" "$1" "$1: não chama send-keys" \
+    bash -c '! grep -q " send-keys " "$1"' _ "$tmp/a-$1/argv"
+  conferir_do_passo "$tmp/a-$1" "$1" "$1: new-session leva -e PATH=..., comando direto e remain-on-exit failed" \
+    bash -c '[[ "$1" == *" -e PATH="* && "$1" == *" -- "*"jangada-isolar "* && "$1" == *"\\; set-option -w -t =$2: remain-on-exit failed "* ]]' \
+    _ "$atual" "$2"
+  conferir_do_passo "$tmp/a-$1" "$1" "$1: o new-session leva a marca $3 $4" \
+    bash -c '[[ "$1" == *"$2"* ]]' _ "$atual" "$(marca_esperada "$2" "$3" "$4")"
+  conferir_do_passo "$tmp/a-$1" "$1" "$1: fora lançamento direto e opções novas, base e attach ficam intactos" \
+    iguais "$base" "$(sem_opcoes_diretas <<<"$atual")"
+}
+
 for lado in a b; do
   core="$repo_jangada"; [[ "$lado" == b ]] && core="$tmp/c-base"
   preparar "$lado-agente" "$core"
@@ -252,7 +278,7 @@ for lado in a b; do
     --nome tarefa --prompt "Implemente a tarefa"
   guardar_recusa "$tmp/$lado-agente" agente
 done
-comparar agente proj--tarefa autor codex attach
+comparar_direto agente proj--tarefa autor codex attach
 
 # Restauração: estado de uma sessão interrompida, refeita pelo jangada-agentes.
 for lado in a b; do
@@ -264,7 +290,7 @@ for lado in a b; do
   rodar "$lado-restaurar" "$core" "$core/bin/jangada-agentes" --restaurar s
   guardar_recusa "$tmp/$lado-restaurar" restaurar
 done
-comparar restaurar s autor claude
+comparar_direto restaurar s autor claude
 
 for lado in a b; do
   core="$repo_jangada"; [[ "$lado" == b ]] && core="$tmp/c-base"

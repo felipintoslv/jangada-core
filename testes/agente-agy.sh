@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # Testa a sessão de autor do agy: abertura, recusas e restauração.
 #
-# O tmux falso guarda a pasta e o ambiente do new-session e roda num bash o
-# texto do send-keys, como o shell da sessão. O agy falso grava os argumentos
-# separados por NUL e responde ao "agy models" com o catálogo da conta. O
-# isolador, o jangada-projeto e o registro de início também são falsos: os
-# reais exigem o controlador de fora, e o teste roda igual dentro de uma
-# sessão isolada. Nada chama o agy real nem a rede.
+# O tmux falso guarda a pasta, o ambiente e as opções do new-session e executa
+# diretamente o array argv do comando (sem shell nem send-keys). O agy falso
+# grava os argumentos separados por NUL e responde ao "agy models" com o
+# catálogo da conta. O isolador, o jangada-projeto e o registro de início
+# também são falsos: os reais exigem o controlador de fora, e o teste roda
+# igual dentro de uma sessão isolada. Ao fim, casos com tmux real em servidor
+# privado conferem remain-on-exit failed e ausência de shell do host. Nada
+# chama o agy real nem a rede.
 #
 # Uso: testes/agente-agy.sh
 set -uo pipefail
@@ -21,7 +23,9 @@ conferir() { local d="$1"; shift; if "$@"; then ok "$d"; else falha "$d"; fi; }
 jqok() { jq -e "$@" >/dev/null 2>&1; }
 
 tmp="$(realpath "$(mktemp -d)")"
-trap 'rm -rf "$tmp"' EXIT
+sock="$(mktemp -d /tmp/jangada-agy-tmux-XXXXXX)"
+tmux_real="$(command -v tmux)"
+trap 'env -u TMUX TMUX_TMPDIR="$sock" "$tmux_real" -L jangada kill-server >/dev/null 2>&1 || true; rm -rf "$tmp" "$sock"' EXIT
 core="$tmp/core"; estado="$tmp/state/jangada"; raiz="$tmp/projetos/app"
 wts="$tmp/home/.local/share/jangada-worktrees/app"
 perfis="$tmp/config/jangada/agentes"
@@ -32,9 +36,16 @@ for f in "$repo_jangada"/*; do
 done
 for f in "$repo_jangada"/bin/*; do ln -s "$f" "$core/bin/${f##*/}"; done
 cp -R "$repo_jangada/orquestracao" "$core/orquestracao"
-printf 'raise SystemExit(0)\n' >"$core/orquestracao/confianca.py"
+printf 'import os, sys\nsys.exit(1 if os.environ.get("FALSO_CONFIANCA_FALHAR") == "1" else 0)\n' >"$core/orquestracao/confianca.py"
 rm "$core/bin/jangada-isolar" "$core/bin/jangada-projeto"
-printf '#!/bin/sh\necho "{\\"execucao\\":\\"exe-0123456789abcdef\\"}"\n' >"$core/bin/jangada-projeto"
+cat >"$core/bin/jangada-projeto" <<'EOF'
+#!/usr/bin/env bash
+if [[ " $* " == *" sessao-abortar "* ]]; then
+  printf '%s\n' "$*" >>"$FALSO_DIR/projeto.abortado"
+  exit 0
+fi
+echo '{"execucao":"exe-0123456789abcdef"}'
+EOF
 cat >"$core/bin/jangada-isolar" <<'EOF'
 #!/usr/bin/env bash
 conta=""; delegar=""
@@ -43,7 +54,14 @@ while [[ "$1" != -- ]]; do
   shift 2
 done
 shift
-[[ "${2:-}" == models ]] || printf '%s|%s' "$conta" "$delegar" >"$FALSO_DIR/isolar"
+if [[ "${2:-}" == models ]]; then
+  FALSO_CONTA="$conta" exec "$@"
+fi
+printf '%s|%s' "$conta" "$delegar" >"$FALSO_DIR/isolar"
+if [[ -e "$FALSO_DIR/real.exit" ]]; then
+  [[ ! -e "$FALSO_DIR/real.msg" ]] || cat "$FALSO_DIR/real.msg"
+  exit "$(cat "$FALSO_DIR/real.exit")"
+fi
 FALSO_CONTA="$conta" exec "$@"
 EOF
 cat >"$tmp/bin/agy" <<'EOF'
@@ -62,17 +80,35 @@ cat >"$tmp/bin/tmux" <<'EOF'
 #!/usr/bin/env bash
 case " $* " in
   *" has-session "*) exit 1 ;;
-  *" new-session "*)
-    while (($#)); do
-      case "$1" in
-        -c) printf '%s\n' "$2" >"$FALSO_DIR/tmux.pasta"; shift 2 ;;
-        -e) printf '%s\n' "$2" >>"$FALSO_DIR/tmux.ambiente"; shift 2 ;;
-        *) shift ;;
-      esac
-    done ;;
   *" send-keys "*)
-    printf '%s\n' "${*: -2:1}" >"$FALSO_DIR/tmux.digitado"
-    (cd "$(cat "$FALSO_DIR/tmux.pasta")" && bash -c "${*: -2:1}") ;;
+    printf '%s\n' "$*" >>"$FALSO_DIR/tmux.sendkeys"
+    exit 99 ;;
+  *" new-session "*)
+    [[ "${FALSO_TMUX_FALHAR:-0}" == 1 ]] && exit 1
+    pasta=""; cmd=(); opcoes=(); modo=opts
+    while (($#)); do
+      if [[ "$modo" == opts ]]; then
+        case "$1" in
+          -c) pasta="$2"; printf '%s\n' "$2" >"$FALSO_DIR/tmux.pasta"; shift 2 ;;
+          -e) printf '%s\n' "$2" >>"$FALSO_DIR/tmux.ambiente"; shift 2 ;;
+          --) modo=cmd; shift ;;
+          *) shift ;;
+        esac
+      elif [[ "$modo" == cmd ]]; then
+        if [[ "$1" == ';' ]]; then
+          modo=pos; shift
+        else
+          a="$1"
+          [[ "$a" == *'\;' && "$a" != *'\\;' ]] && a="${a%\\;};"
+          cmd+=("$a"); shift
+        fi
+      else
+        opcoes+=("$1"); shift
+      fi
+    done
+    printf '%s\0' "${cmd[@]}" >"$FALSO_DIR/tmux.cmd"
+    printf '%s\n' "${opcoes[*]}" >"$FALSO_DIR/tmux.opcoes"
+    (cd "$pasta" && "${cmd[@]}") ;;
 esac
 exit 0
 EOF
@@ -96,7 +132,7 @@ cp "$estado/contas/conta1/settings.json" "$tmp/conta-original.json"
 
 # rodar [VAR=valor...] COMANDO...
 rodar() {
-  rm -f "$tmp"/tmux.* "$tmp"/agy.* "$tmp/isolar"
+  rm -f "$tmp"/tmux.* "$tmp"/agy.* "$tmp/isolar" "$tmp/projeto.abortado"
   env -u JANGADA_ISOLADO -u JANGADA_SESSAO -u JANGADA_DELEGAR -u JANGADA_VALIDAR_REVISOR -u JANGADA_VALIDAR_MODELO \
     -u JANGADA_VALIDAR_ESFORCO -u JANGADA_AUTOR_MODELO -u JANGADA_AUTOR_ESFORCO \
     -u JANGADA_AGY_SETTINGS -u JANGADA_AGY_CONTA -u JANGADA_AGY_CONTA_MONTADA -u JANGADA_AGY_PASTA \
@@ -129,8 +165,11 @@ conferir "abertura: registro protegido com conta, modelo e revisor Claude" regis
    and .modelos_tarefa == {autor:{provedor:"agy", modelo:"gemini-4-neon-high", esforco:"high"},
                            revisor:{provedor:"claude", modelo:"opus", esforco:"high"}}'
 conferir "abertura: a sessão recebe o modelo do revisor" grep -qx JANGADA_VALIDAR_MODELO=opus "$tmp/tmux.ambiente"
+conferir "abertura: a sessão recebe PATH explícito" grep -q '^PATH=' "$tmp/tmux.ambiente"
+conferir "abertura: new-session aplica remain-on-exit failed" grep -q 'set-option -w -t =app--t1: remain-on-exit failed' "$tmp/tmux.opcoes"
+conferir "abertura: nenhum send-keys é chamado" test ! -e "$tmp/tmux.sendkeys"
 conferir "abertura: nada das permissões nem do modelo da conta no comando" \
-  bash -c '! grep -q "pkill\|rclone\|modelo-pessoal" "$1"' _ "$tmp/tmux.digitado"
+  bash -c '! tr "\0" "\n" <"$1" | grep -q "pkill\|rclone\|modelo-pessoal"' _ "$tmp/tmux.cmd"
 conferir "abertura: na conta só muda trustedWorkspaces, que ganha o clone" \
   jqok --slurpfile o "$tmp/conta-original.json" --arg w "$wts/t1" \
   'del(.trustedWorkspaces) == ($o[0] | del(.trustedWorkspaces)) and (.trustedWorkspaces | index($w))' \
@@ -304,6 +343,157 @@ conferir "--confianca: autor agy sincroniza o clone" \
 rm "$estado/contas/agy.json"
 abrir --agente agy --nome semcatalogo --prompt x
 conferir "sem catálogo de contas: abre isolado, sem conta" test "$(cat "$tmp/isolar" 2>/dev/null)" = '|nativo'
+
+# Gravação atômica: links simbólicos plantados são substituídos sem seguir.
+printf '[{"nome":"conta1","pasta":"%s"},{"nome":"conta2","pasta":"%s"}]\n' \
+  "$estado/contas/conta1" "$estado/contas/conta2" >"$estado/contas/agy.json"
+contas_novas
+echo "ALVO-INTACTO" >"$tmp/alvo-intacto"
+ln -sf "$tmp/alvo-intacto" "$estado/agentes/protocolo-app--lnk.md"
+ln -sf "$tmp/alvo-intacto" "$estado/agentes/prompt-app--lnk.md"
+ln -sf "$tmp/alvo-intacto" "$estado/agentes/app--lnk.json"
+ln -sf "$tmp/alvo-intacto" "$estado/revisoes/app--lnk.json"
+abrir --agente agy --nome lnk --prompt "pedido link"
+conferir "gravação atômica: substitui links sem alterar o alvo" bash -c '
+  [ ! -L "$1/agentes/protocolo-app--lnk.md" ] && [ ! -L "$1/agentes/prompt-app--lnk.md" ] \
+    && [ ! -L "$1/agentes/app--lnk.json" ] && [ ! -L "$1/revisoes/app--lnk.json" ] \
+    && [ "$(cat "$2")" = ALVO-INTACTO ]' _ "$estado" "$tmp/alvo-intacto"
+
+# Reversão completa em falha de revisoes/SESSAO.json, registrar-inicio, new-session e prompt > 100 KiB.
+checar_limpo() {
+  local n="$1"
+  test ! -e "$wts/$n" \
+    && ! git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$n" \
+    && test ! -e "$estado/agentes/app--$n.json" \
+    && test ! -e "$estado/agentes/protocolo-app--$n.md" \
+    && test ! -e "$estado/agentes/prompt-app--$n.md" \
+    && cmp -s <(jq -S . "$tmp/antes1.json") <(jq -S . "$estado/contas/conta1/settings.json")
+}
+cp "$estado/contas/conta1/settings.json" "$tmp/antes1.json"
+mkdir -p "$estado/revisoes/app--falha-rev.json/x"
+abrir --agente agy --nome falha-rev --prompt "teste"
+rc=$?
+conferir "falha em revisoes/SESSAO.json: aborta com erro e desfaz tudo" bash -c '
+  [ "$1" != 0 ] && grep -q "sessao-abortar" "$2"' _ "$rc" "$tmp/projeto.abortado"
+conferir "falha em revisoes/SESSAO.json: sem clone, ramo, estado ou confiança órfã" checar_limpo falha-rev
+rm -rf "$estado/revisoes/app--falha-rev.json"
+
+cp "$estado/contas/conta1/settings.json" "$tmp/antes1.json"
+antes=(FALSO_CONFIANCA_FALHAR=1); abrir --agente agy --nome falha-conf --prompt "teste"; rc=$?; antes=()
+conferir "falha em registrar-inicio: aborta, cancela execução e não cria sessão" bash -c '
+  [ "$1" != 0 ] && grep -q "sessao-abortar" "$2" && test ! -e "$3/tmux.pasta" && test ! -e "$4/revisoes/app--falha-conf.json"' \
+  _ "$rc" "$tmp/projeto.abortado" "$tmp" "$estado"
+conferir "falha em registrar-inicio: sem clone, ramo, estado ou confiança órfã" checar_limpo falha-conf
+
+cp "$estado/contas/conta1/settings.json" "$tmp/antes1.json"
+antes=(FALSO_TMUX_FALHAR=1); abrir --agente agy --nome falha-tmux --prompt "teste"; rc=$?; antes=()
+conferir "falha em new-session: aborta, cancela execução e remove revisoes" bash -c '
+  [ "$1" != 0 ] && grep -q "sessao-abortar" "$2" && test ! -e "$3/revisoes/app--falha-tmux.json"' \
+  _ "$rc" "$tmp/projeto.abortado" "$estado"
+conferir "falha em new-session: sem clone, ramo, estado ou confiança órfã" checar_limpo falha-tmux
+
+cp "$estado/contas/conta1/settings.json" "$tmp/antes1.json"
+python3 -c 'print("a" * 105000, end="")' >"$tmp/prompt-grande.txt"
+abrir --agente agy --nome falha-grande --prompt-arquivo "$tmp/prompt-grande.txt"; rc=$?
+conferir "prompt acima de 100 KiB: recusa com erro claro e sem sobras" bash -c '
+  [ "$1" != 0 ] && grep -q "100 KiB" "$2" && test ! -e "$3/tmux.pasta"' _ "$rc" "$tmp/saida" "$tmp"
+conferir "prompt acima de 100 KiB: sem clone, ramo, estado ou confiança órfã" checar_limpo falha-grande
+
+# Restauração com falha em registrar-inicio ou new-session preserva estado anterior.
+intacto t1
+jq '.estado = "interrompido" | .mensagem = "antes"' "$estado/agentes/app--t1.json" >"$tmp/r.json" \
+  && mv "$tmp/r.json" "$estado/agentes/app--t1.json"
+antes_estado="$(cat "$estado/agentes/app--t1.json")"
+rodar FALSO_CONFIANCA_FALHAR=1 "$core/bin/jangada-agentes" --restaurar app--t1; rc=$?
+conferir "restauração com falha em registrar-inicio: retorna erro sem abrir sessão e mantém estado" bash -c '
+  [ "$1" != 0 ] && test ! -e "$2/tmux.pasta" && [ "$(cat "$3")" = "$4" ]' _ "$rc" "$tmp" "$estado/agentes/app--t1.json" "$antes_estado"
+rodar FALSO_TMUX_FALHAR=1 "$core/bin/jangada-agentes" --restaurar app--t1; rc=$?
+conferir "restauração com falha em new-session: retorna erro e restaura estado anterior" bash -c '
+  [ "$1" != 0 ] && [ "$(cat "$2")" = "$3" ]' _ "$rc" "$estado/agentes/app--t1.json" "$antes_estado"
+
+# Teste com tmux real em servidor privado (TMUX_TMPDIR temporário, nunca -L jangada do dono).
+mkdir -p "$tmp/bin-real"
+for c in agy claude codex; do ln -s "$tmp/bin/$c" "$tmp/bin-real/$c"; done
+cat >"$tmp/bin-real/tmux" <<EOF
+#!/usr/bin/env bash
+for ((i = 1; i <= \$#; i++)); do
+  case "\${!i}" in
+    -L|-f) i=\$((i + 1)) ;;
+    attach) exit 0 ;;
+    *) break ;;
+  esac
+done
+exec env -u TMUX TMUX_TMPDIR="$sock" "$tmux_real" "\$@"
+EOF
+chmod +x "$tmp/bin-real/tmux"
+tr_tmux() { env -u TMUX TMUX_TMPDIR="$sock" "$tmux_real" -L jangada "$@"; }
+
+rodar_real() {
+  rm -f "$tmp"/isolar "$tmp/projeto.abortado"
+  env -u JANGADA_ISOLADO -u JANGADA_SESSAO -u JANGADA_DELEGAR -u JANGADA_VALIDAR_REVISOR -u JANGADA_VALIDAR_MODELO \
+    -u JANGADA_VALIDAR_ESFORCO -u JANGADA_AUTOR_MODELO -u JANGADA_AUTOR_ESFORCO \
+    -u JANGADA_AGY_SETTINGS -u JANGADA_AGY_CONTA -u JANGADA_AGY_CONTA_MONTADA -u JANGADA_AGY_PASTA \
+    -u TMUX -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
+    HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state" \
+    PATH="$tmp/bin-real:$PATH" JANGADA_CORE_PATH="$core" FALSO_DIR="$tmp" \
+    JANGADA_AGENTE_ESCOLHER=0 "$@" </dev/null >"$tmp/saida" 2>&1
+}
+
+# (a) saída código 0 encerra o painel sem deixar shell do host.
+printf '0\n' >"$tmp/real.exit"; rm -f "$tmp/real.msg"
+rodar_real "$core/bin/jangada-agente" --projeto "$raiz" --agente agy --nome real-ok --prompt "ok"
+conferir "tmux real (abertura, saída 0): comando retorna 0" test "$?" = 0
+for _ in $(seq 1 40); do
+  tr_tmux has-session -t =app--real-ok 2>/dev/null || break
+  sleep 0.1
+done
+conferir "tmux real (abertura, saída 0): sessão encerra sem shell do host" bash -c '
+  ! env -u TMUX TMUX_TMPDIR="$1" "$2" -L jangada has-session -t =app--real-ok 2>/dev/null' _ "$sock" "$tmux_real"
+
+# (b) saída não zero retém o painel morto por remain-on-exit failed, sem shell vivo.
+printf '42\n' >"$tmp/real.exit"; printf 'falha-simulada-42\n' >"$tmp/real.msg"
+rodar_real "$core/bin/jangada-agente" --projeto "$raiz" --agente agy --nome real-erro --prompt "erro"
+conferir "tmux real (abertura, saída 42): comando retorna 0" test "$?" = 0
+dead=""; status_dead=""; cap=""
+for _ in $(seq 1 50); do
+  dead="$(tr_tmux display-message -p -t =app--real-erro: '#{pane_dead}' 2>/dev/null || true)"
+  status_dead="$(tr_tmux display-message -p -t =app--real-erro: '#{pane_dead_status}' 2>/dev/null || true)"
+  cap="$(tr_tmux capture-pane -p -S - -t =app--real-erro: 2>/dev/null || true)"
+  [[ "$dead" == 1 && "$cap" == *"falha-simulada-42"* ]] && break
+  sleep 0.1
+done
+conferir "tmux real (abertura, saída 42): painel retido morto (pane_dead=1, status=42) com mensagem" \
+  bash -c '[ "$1" = 1 ] && [ "$2" = 42 ] && [[ "$3" == *"falha-simulada-42"* ]]' _ "$dead" "$status_dead" "$cap"
+tr_tmux kill-session -t =app--real-erro >/dev/null 2>&1 || true
+
+# (c) restauração no tmux real: saída 0 encerra sem shell; saída 17 retém painel morto.
+jq '.estado = "interrompido"' "$estado/agentes/app--real-ok.json" >"$tmp/r.json" && mv "$tmp/r.json" "$estado/agentes/app--real-ok.json"
+printf '0\n' >"$tmp/real.exit"; rm -f "$tmp/real.msg"
+rodar_real "$core/bin/jangada-agentes" --restaurar app--real-ok
+conferir "tmux real (restauração, saída 0): retorna 0" test "$?" = 0
+for _ in $(seq 1 40); do
+  tr_tmux has-session -t =app--real-ok 2>/dev/null || break
+  sleep 0.1
+done
+conferir "tmux real (restauração, saída 0): sessão encerra sem shell do host" bash -c '
+  ! env -u TMUX TMUX_TMPDIR="$1" "$2" -L jangada has-session -t =app--real-ok 2>/dev/null' _ "$sock" "$tmux_real"
+
+jq '.estado = "interrompido"' "$estado/agentes/app--real-erro.json" >"$tmp/r.json" && mv "$tmp/r.json" "$estado/agentes/app--real-erro.json"
+printf '17\n' >"$tmp/real.exit"; printf 'falha-restaurar-17\n' >"$tmp/real.msg"
+rodar_real "$core/bin/jangada-agentes" --restaurar app--real-erro
+conferir "tmux real (restauração, saída 17): retorna 0" test "$?" = 0
+dead=""; status_dead=""; cap=""
+for _ in $(seq 1 50); do
+  dead="$(tr_tmux display-message -p -t =app--real-erro: '#{pane_dead}' 2>/dev/null || true)"
+  status_dead="$(tr_tmux display-message -p -t =app--real-erro: '#{pane_dead_status}' 2>/dev/null || true)"
+  cap="$(tr_tmux capture-pane -p -S - -t =app--real-erro: 2>/dev/null || true)"
+  [[ "$dead" == 1 && "$cap" == *"falha-restaurar-17"* ]] && break
+  sleep 0.1
+done
+conferir "tmux real (restauração, saída 17): painel retido morto (pane_dead=1, status=17) com mensagem" \
+  bash -c '[ "$1" = 1 ] && [ "$2" = 17 ] && [[ "$3" == *"falha-restaurar-17"* ]]' _ "$dead" "$status_dead" "$cap"
+rm -f "$tmp/real.exit" "$tmp/real.msg"
+tr_tmux kill-server >/dev/null 2>&1 || true
 
 if ((falhas)); then
   echo "$falhas falha(s)"

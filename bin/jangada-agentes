@@ -202,13 +202,14 @@ pasta_restauravel() {
   printf '%s\n' "$real"
 }
 
-# Protocolo do Claude refeito das fontes do repositório para a sessão
-# restaurada, como o jangada-agente monta: o arquivo guardado fica na pasta de
-# estado, gravável pelo agente, e o shell da sessão o lê fora do isolamento.
-# O mv troca um link simbólico plantado ali em vez de segui-lo. Imprime o
-# caminho, ou nada quando o protocolo está desligado.
+# Protocolo refeito das fontes do repositório para a sessão restaurada, como o
+# jangada-agente monta: grava a cópia atômica (mv -fT troca link simbólico em
+# vez de segui-lo) e preenche PROTOCOLO_ARQ e PROTOCOLO_TEXTO em memória, sem
+# reler da pasta agentes/ fora do isolamento.
 refazer_protocolo() {
-  local s="$1" dir="$2" delegar="$3" revisor="$4" base tmp
+  local s="$1" dir="$2" delegar="$3" revisor="$4" base tmp texto
+  PROTOCOLO_ARQ=""
+  PROTOCOLO_TEXTO=""
   [[ "${5:-}" == codex ]] && delegar=codex
   base="$JANGADA_CORE_PATH/agentes/perfis/protocolo.md"
   [[ "${JANGADA_AGENTE_PROTOCOLO:-1}" != 0 && -r "$base" ]] || return 0
@@ -222,14 +223,17 @@ refazer_protocolo() {
         -print -quit 2>/dev/null)" ]]; then
     partes+=("$JANGADA_CORE_PATH/agentes/perfis/protocolo-r.md")
   fi
-  tmp="$(mktemp "$estado_dir/.protocolo-$s.XXXXXX")" || return 1
-  cat "${partes[@]}" >"$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  [[ -d "$estado_dir" && ! -L "$estado_dir" ]] || return 1
+  texto="$(cat "${partes[@]}" 2>/dev/null)" || return 1
   if ! command -v "$revisor" >/dev/null 2>&1; then
-    printf '\nRevisão indisponível: %s não instalado. Execute os testes obrigatórios e o jangada-validar. Informe a revisão pendente; não declare aprovação.\n' \
-      "$revisor" >>"$tmp"
+    texto+=$'\n\n'"$(printf 'Revisão indisponível: %s não instalado. Execute os testes obrigatórios e o jangada-validar. Informe a revisão pendente; não declare aprovação.' \
+      "$revisor")"
   fi
-  mv -fT "$tmp" "$estado_dir/protocolo-$s.md" || { rm -f "$tmp"; return 1; }
-  printf '%s\n' "$estado_dir/protocolo-$s.md"
+  tmp="$(mktemp "$estado_dir/.protocolo-$s.XXXXXX")" || return 1
+  printf '%s\n' "$texto" >"$tmp" 2>/dev/null || { rm -f -- "$tmp"; return 1; }
+  mv -fT -- "$tmp" "$estado_dir/protocolo-$s.md" 2>/dev/null || { rm -f -- "$tmp"; return 1; }
+  PROTOCOLO_ARQ="$estado_dir/protocolo-$s.md"
+  PROTOCOLO_TEXTO="$texto"
 }
 
 # Confere a confiança do agy na tarefa S e sincroniza a do worktree. A raiz,
@@ -278,32 +282,88 @@ marca_papel() {
 # conversa. Sem o id (instalação sem o hook novo) usa --continue, que retoma a
 # conversa mais recente daquela pasta.
 #
-# O estado fica ao alcance do agente isolado, e o comando digitado aqui roda
-# num shell fora do isolamento. Por isso nada do que é executado sai do JSON
-# como texto: o agente só pode ser claude, agy ou codex, o id da conversa é um uuid,
-# a pasta passa pela pasta_restauravel, e os argumentos, o perfil e o
-# isolamento vêm da configuração do usuário. O .comando e o .isolar do estado
-# são ignorados; o isolamento permanece obrigatório mesmo com a opção antiga
-# JANGADA_AGENTE_ISOLAR=0. Estado que não passa na conferência é recusado.
+# O estado fica ao alcance do agente isolado. Por isso nada do que é executado
+# sai do JSON como texto: o agente só pode ser claude, agy ou codex, o id da
+# conversa é um uuid, a pasta passa pela pasta_restauravel, e os argumentos, o
+# perfil e o isolamento vêm da configuração do usuário. O comando vai direto
+# como argv ao new-session, sem shell do host nem send-keys. O .comando e o
+# .isolar do estado são ignorados; o isolamento permanece obrigatório mesmo com
+# a opção antiga JANGADA_AGENTE_ISOLAR=0. Estado que não passa na conferência é
+# recusado.
 restaurar() {
-  local s="$1" arq agente base dir conversa perfil worktree rev cmd exe args delegar
+  local s="$1" arq agente base dir conversa perfil worktree rev exe args delegar
   if [[ ! "$s" =~ ^[A-Za-z0-9_.-]+$ ]]; then
     echo "nome de sessão inválido: $s" >&2
+    return 1
+  fi
+  if [[ -L "$estado_dir" ]]; then
+    echo "pasta de estado é link simbólico: $estado_dir" >&2
     return 1
   fi
   arq="$estado_dir/$s.json"
   if "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null; then
     return 0
   fi
-  [[ -f "$arq" ]] || { echo "sem estado para $s" >&2; return 1; }
+  [[ -f "$arq" && ! -L "$arq" ]] || { echo "sem estado para $s" >&2; return 1; }
   restauravel "$arq" || { echo "$s não pode ser restaurada (ciclo em par, ou pasta ausente)" >&2; return 1; }
   recusa() { echo "$s: $1; nada foi executado" >&2; }
-  agente="$(jq -r '.agente // "" | tostring' "$arq" 2>/dev/null)" || { recusa "estado ilegível"; return 1; }
-  dir="$(jq -r '.dir // "" | tostring' "$arq")"
-  conversa="$(jq -r '.conversa // "" | tostring' "$arq")"
-  perfil="$(jq -r '.perfil // "" | tostring' "$arq")"
-  worktree="$(jq -r '.worktree // "" | tostring' "$arq")"
-  rev="$(jq -r '.revisor // "" | tostring' "$arq")"
+  _dividir_args() {
+    local texto="$1" item fd pid
+    _args_divididos=()
+    [[ -n "$texto" ]] || return 0
+    exec {fd}< <(python3 -I -c 'import shlex, sys
+try:
+    itens = shlex.split(sys.argv[1])
+except ValueError as erro:
+    print(f"argumentos inválidos: {erro}", file=sys.stderr)
+    sys.exit(1)
+for item in itens:
+    sys.stdout.buffer.write(item.encode("utf-8") + b"\0")
+' "$texto")
+    pid=$!
+    while IFS= read -r -d '' item <&"$fd"; do
+      _args_divididos+=("$item")
+    done
+    exec {fd}<&-
+    wait "$pid"
+  }
+  _conferir_limite_arg() {
+    local nome="$1" valor="$2" LC_ALL=C
+    if ((${#valor} > 102400)); then
+      recusa "$nome ultrapassa o limite de 100 KiB (${#valor} bytes)"
+      return 1
+    fi
+  }
+  _ler_estado_seguro() {
+    python3 -I -c 'import json, os, stat, sys
+caminho = sys.argv[1]
+fd = os.open(caminho, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+        sys.exit(1)
+    with os.fdopen(fd, "rb") as arq:
+        fd = -1
+        dados = arq.read(1048577)
+    if len(dados) > 1048576:
+        sys.exit(1)
+    obj = json.loads(dados.decode("utf-8"))
+    if not isinstance(obj, dict):
+        sys.exit(1)
+    sys.stdout.write(dados.decode("utf-8"))
+finally:
+    if fd >= 0:
+        os.close(fd)
+' "$1" 2>/dev/null
+  }
+  local estado_json
+  estado_json="$(_ler_estado_seguro "$arq")" || { recusa "estado ilegível"; return 1; }
+  agente="$(jq -r '.agente // "" | tostring' <<<"$estado_json" 2>/dev/null)" || { recusa "estado ilegível"; return 1; }
+  dir="$(jq -r '.dir // "" | tostring' <<<"$estado_json")"
+  conversa="$(jq -r '.conversa // "" | tostring' <<<"$estado_json")"
+  perfil="$(jq -r '.perfil // "" | tostring' <<<"$estado_json")"
+  worktree="$(jq -r '.worktree // "" | tostring' <<<"$estado_json")"
+  rev="$(jq -r '.revisor // "" | tostring' <<<"$estado_json")"
 
   # O agente vem do perfil ou da configuração; do estado sai só o nome, que
   # tem de ser um dos conhecidos.
@@ -342,7 +402,7 @@ restaurar() {
       || { recusa "seleção protegida de modelos inválida"; return 1; }
     if [[ -n "$args" ]]; then recusa "argumentos do perfil conflitam com seleção protegida"; return 1; fi
     args="$(jangada_modelo_argumentos "$modelos_tarefa" "$base")"
-  elif jq -e 'has("modelos_tarefa")' "$arq" >/dev/null; then
+  elif jq -e 'has("modelos_tarefa")' <<<"$estado_json" >/dev/null; then
     recusa "seleção por tarefa sem registro protegido; não usar estado gravável"
     return 1
   elif [[ "$base" == agy ]]; then
@@ -382,63 +442,76 @@ restaurar() {
 
   # A conta do agy é a do registro protegido, a mesma da abertura, e não a que
   # o ambiente ou o saldo de hoje escolheriam. Sem o campo, segue como antes.
-  local isolar_bin conta_reg=""
-  isolar_bin="$(printf '%q' "$JANGADA_CORE_PATH/bin/jangada-isolar")"
+  local conta_reg=""
+  local -a isolar_argv=("$JANGADA_CORE_PATH/bin/jangada-isolar")
   if jangada_agy_registro_tarefa "$s"; then
     conta_reg="$(jq -r '.conta_agy // ""' "$JANGADA_ESTADO/revisoes/$s.json")"
   fi
   if [[ -n "$conta_reg" ]]; then
     jangada_conta_agy "$conta_reg" >/dev/null 2>&1 \
       || { recusa "a conta do agy do registro ($conta_reg) não está mais no catálogo"; return 1; }
-    isolar_bin+=" --conta $(printf '%q' "$conta_reg")"
+    isolar_argv+=(--conta "$conta_reg")
   fi
-  isolar_bin+=" --delegar $(printf '%q' "${delegar:-agy}")"
+  isolar_argv+=(--delegar "${delegar:-agy}")
 
-  cmd="$exe"
-  [[ -n "$args" ]] && cmd+=" $args"
-  cmd="$isolar_bin -- $cmd"
+  local -a _args_divididos=() exe_argv=() cmd_argv=()
+  _dividir_args "$exe" || { recusa "comando inválido na configuração"; return 1; }
+  exe_argv=("${_args_divididos[@]}")
+  if [[ -n "$args" ]]; then
+    _dividir_args "$args" || { recusa "argumentos inválidos na configuração"; return 1; }
+    exe_argv+=("${_args_divididos[@]}")
+  fi
+
+  local PROTOCOLO_ARQ="" PROTOCOLO_TEXTO=""
   if [[ "$base" == claude ]]; then
-    local protocolo=""
-    protocolo="$(refazer_protocolo "$s" "$dir" "$delegar" "${rev:-agy}")" || protocolo=""
-    [[ -n "$protocolo" ]] && cmd+=" --append-system-prompt \"\$(cat $(printf '%q' "$protocolo"))\""
+    cmd_argv=("${isolar_argv[@]}" -- "${exe_argv[@]}")
+    refazer_protocolo "$s" "$dir" "$delegar" "${rev:-agy}" || { PROTOCOLO_ARQ=""; PROTOCOLO_TEXTO=""; }
+    if [[ -n "$PROTOCOLO_TEXTO" ]]; then
+      _conferir_limite_arg "protocolo" "$PROTOCOLO_TEXTO" || return 1
+      cmd_argv+=(--append-system-prompt "$PROTOCOLO_TEXTO")
+    fi
     # O --continue retoma a conversa mais recente da pasta. Num worktree ela é
     # desta sessão; direto no repositório pode ser de outro agente ou de uma
     # conversa aberta à mão, e aí é melhor começar uma nova.
     if [[ -n "$conversa" ]]; then
-      cmd+=" --resume $(printf '%q' "$conversa")"
+      cmd_argv+=(--resume "$conversa")
     elif [[ -n "$worktree" ]]; then
-      cmd+=" --continue"
+      cmd_argv+=(--continue)
     else
       echo "$s: sem o id da conversa e sem worktree próprio; abrindo conversa nova" >&2
     fi
   elif [[ "$base" == codex ]]; then
-    local protocolo_codex=""
-    protocolo_codex="$(refazer_protocolo "$s" "$dir" "$delegar" "${rev:-claude}" codex)" || protocolo_codex=""
-    cmd="$(printf '%q' "$JANGADA_CORE_PATH/bin/jangada-codex")"
-    [[ -n "$protocolo_codex" ]] && cmd+=" --protocolo $(printf '%q' "$protocolo_codex")"
+    refazer_protocolo "$s" "$dir" "$delegar" "${rev:-claude}" codex || { PROTOCOLO_ARQ=""; PROTOCOLO_TEXTO=""; }
+    cmd_argv=("${isolar_argv[@]}" -- "$JANGADA_CORE_PATH/bin/jangada-codex")
+    [[ -n "$PROTOCOLO_ARQ" ]] && cmd_argv+=(--protocolo "$PROTOCOLO_ARQ")
     if [[ -n "$conversa" ]]; then
-      cmd+=" --conversa $(printf '%q' "$conversa")"
+      cmd_argv+=(--conversa "$conversa")
     elif [[ -n "$worktree" ]]; then
-      cmd+=" --retomar"
+      cmd_argv+=(--retomar)
     else
       echo "$s: sem o id da conversa e sem worktree próprio; abrindo conversa nova" >&2
     fi
-    cmd+=" -- $exe${args:+ $args}"
-    cmd="$isolar_bin -- $cmd"
+    cmd_argv+=(-- "${exe_argv[@]}")
   else
+    cmd_argv=("${isolar_argv[@]}" -- "${exe_argv[@]}")
     # O id vem do hook do agy (conversationId). Sem ele, o --continue retoma a
     # conversa mais recente do agy, que pode ser de outra pasta: só no worktree.
     if [[ -n "$conversa" ]]; then
-      cmd+=" --conversation $(printf '%q' "$conversa")"
+      cmd_argv+=(--conversation "$conversa")
     elif [[ -n "$worktree" ]]; then
-      cmd+=" --continue"
+      cmd_argv+=(--continue)
     else
       echo "$s: sem o id da conversa e sem worktree próprio; abrindo conversa nova" >&2
-      local protocolo_agy=""
       # O agy só recebe o protocolo na primeira mensagem: sem ele, não abre.
-      protocolo_agy="$(refazer_protocolo "$s" "$dir" "$delegar" "${rev:-claude}")" \
-        || { recusa "não foi possível refazer o protocolo da conversa nova"; return 1; }
-      cmd+="$(jangada_agy_mensagem_argumentos "$protocolo_agy" "")"
+      if ! refazer_protocolo "$s" "$dir" "$delegar" "${rev:-claude}"; then
+        recusa "não foi possível refazer o protocolo da conversa nova"
+        return 1
+      fi
+      if [[ -n "$PROTOCOLO_TEXTO" ]]; then
+        local mensagem_agy="${PROTOCOLO_TEXTO}"$'\n\n'"Aguarde o pedido antes de agir."
+        _conferir_limite_arg "mensagem inicial" "$mensagem_agy" || return 1
+        cmd_argv+=(--prompt-interactive "$mensagem_agy")
+      fi
     fi
   fi
   # O ambiente do perfil é relido do arquivo, e não guardado no estado: pode
@@ -456,13 +529,50 @@ restaurar() {
     amb+=(-e "JANGADA_VALIDAR_MODELO=$(jq -r '.revisor.modelo' <<<"$modelos_tarefa")"
           -e "JANGADA_VALIDAR_ESFORCO=$(jq -r '.revisor.esforco' <<<"$modelos_tarefa")")
   fi
+  amb+=(-e "PATH=$PATH")
+
+  local -a amb_tmux=() cmd_tmux=()
+  local _arg
+  for _arg in "${amb[@]}"; do
+    [[ "$_arg" == *';' && "$_arg" != *'\;' ]] && _arg="${_arg%;}\\;"
+    amb_tmux+=("$_arg")
+  done
+  for _arg in "${cmd_argv[@]}"; do
+    [[ "$_arg" == *';' && "$_arg" != *'\;' ]] && _arg="${_arg%;}\\;"
+    cmd_tmux+=("$_arg")
+  done
+
   local -a marca_tmux
   marca_papel "$s" autor "$base"
-  "${JANGADA_TMUX[@]}" new-session -d -s "$s" -c "$dir" "${amb[@]}" "${marca_tmux[@]}"
-  marcar "$arq" iniciado "restaurada"
   python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" registrar-inicio "$JANGADA_ESTADO" "$s" \
     || { echo "retomada bloqueada: falha ao preservar contexto; trabalho mantido" >&2; return 1; }
-  "${JANGADA_TMUX[@]}" send-keys -t "=$s:" "$cmd" Enter
+  _restaurar_sessao() {
+    local pasta_sessao="$1" anterior novo tmp agora
+    [[ -d "$estado_dir" && ! -L "$estado_dir" ]] || return 1
+    anterior="$(_ler_estado_seguro "$arq")" || return 1
+    agora="$(jangada_data_iso)"
+    novo="$(jq --arg e iniciado --arg m restaurada --arg a "$agora" \
+      '.estado = $e | .mensagem = $m | .atualizado = $a' <<<"$anterior" 2>/dev/null)" || return 1
+    tmp="$(mktemp "$estado_dir/.estado-$s.XXXXXX")" || return 1
+    if ! printf '%s\n' "$novo" >"$tmp" 2>/dev/null || ! mv -fT -- "$tmp" "$arq" 2>/dev/null; then
+      rm -f -- "$tmp"
+      return 1
+    fi
+    [[ "$pasta_sessao" == *';' && "$pasta_sessao" != *'\;' ]] && pasta_sessao="${pasta_sessao%;}\\;"
+    if ! "${JANGADA_TMUX[@]}" new-session -d -s "$s" -c "$pasta_sessao" "${amb_tmux[@]}" -- "${cmd_tmux[@]}" \
+      \; set-option -w -t "=$s:" remain-on-exit failed "${marca_tmux[@]}" 9<&-; then
+      if tmp="$(mktemp "$estado_dir/.estado-$s.XXXXXX" 2>/dev/null)"; then
+        printf '%s\n' "$anterior" >"$tmp" 2>/dev/null \
+          && mv -fT -- "$tmp" "$arq" 2>/dev/null || rm -f -- "$tmp"
+      fi
+      return 1
+    fi
+  }
+  if ! jangada_com_trava_dir "$estado_dir" _restaurar_sessao "$dir"; then
+    echo "jangada-agentes: não foi possível restaurar a sessão $s" >&2
+    return 1
+  fi
+  jangada_avisar_interface estado-sessao
   echo "restaurada: $s"
 }
 
@@ -470,11 +580,16 @@ restaurar() {
 # no fim, sem repetição seguida.
 historico="$estado_dir/foco.historico"
 registrar_foco() {
-  local ultimo=""
+  local ultimo="" tmp
+  [[ -d "$estado_dir" && ! -L "$estado_dir" && ! -L "$historico" ]] || return 0
   [[ -f "$historico" ]] && ultimo="$(tail -n1 "$historico")"
   [[ "$ultimo" == "$1" ]] && return 0
-  { [[ -f "$historico" ]] && tail -n 19 "$historico"; printf '%s\n' "$1"; } >"$historico.tmp" \
-    && mv "$historico.tmp" "$historico"
+  tmp="$(mktemp "$estado_dir/.foco.XXXXXX" 2>/dev/null)" || return 0
+  if { [[ -f "$historico" ]] && tail -n 19 "$historico"; printf '%s\n' "$1"; } >"$tmp" 2>/dev/null; then
+    mv -fT -- "$tmp" "$historico" 2>/dev/null || rm -f -- "$tmp"
+  else
+    rm -f -- "$tmp"
+  fi
 }
 
 anterior() {

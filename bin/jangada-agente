@@ -88,6 +88,53 @@ marca_papel() {
   marca_tmux=(\; set-option -t "=$1:" @jangada_papel "$2" \; set-option -t "=$1:" @jangada_provedor "$3")
 }
 
+# Grava stdin em DESTINO por temporário e mv -fT, sem seguir links simbólicos.
+gravar_atomico() {
+  local destino="$1" pasta tmp
+  pasta="$(dirname -- "$destino")"
+  [[ -d "$pasta" && ! -L "$pasta" ]] || { echo "jangada-agente: pasta inválida ou link simbólico: $pasta" >&2; return 1; }
+  tmp="$(mktemp "$pasta/.tmp-$(basename -- "$destino").XXXXXX")" || return 1
+  if ! cat >"$tmp"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+  if ! mv -fT -- "$tmp" "$destino"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+# Divide argumentos em estilo shell sem eval, devolvendo em dividir_args_res.
+dividir_args() {
+  local texto="$1" item fd pid
+  dividir_args_res=()
+  [[ -n "$texto" ]] || return 0
+  exec {fd}< <(python3 -I -c 'import shlex, sys
+try:
+    itens = shlex.split(sys.argv[1])
+except ValueError as erro:
+    print(f"jangada-agente: argumentos inválidos: {erro}", file=sys.stderr)
+    sys.exit(1)
+for item in itens:
+    sys.stdout.buffer.write(item.encode("utf-8") + b"\0")
+' "$texto")
+  pid=$!
+  while IFS= read -r -d '' item <&"$fd"; do
+    dividir_args_res+=("$item")
+  done
+  exec {fd}<&-
+  wait "$pid"
+}
+
+# Protege contra MAX_ARG_STRLEN (128 KiB no Linux) ao passar texto direto no argv.
+conferir_limite_arg() {
+  local nome="$1" valor="$2" LC_ALL=C
+  if ((${#valor} > 102400)); then
+    echo "jangada-agente: $nome ultrapassa o limite de 100 KiB (${#valor} bytes); nenhuma sessão criada" >&2
+    return 1
+  fi
+}
+
 # Quem abre sessão principal. A Central e o --perfis leem daqui, e a Central
 # sugere o primeiro instalado: o agy vai por último.
 mapfile -t principais < <(jangada_provedores principal | awk '$0 == "agy" { a = 1; next } 1; END { if (a) print "agy" }')
@@ -392,17 +439,25 @@ if ((!anexar)); then
   fi
 fi
 
+# Desfaz a pasta e o ramo criados por esta chamada, quando a sessão é
+# recusada depois deles.
+desfazer_worktree() {
+  ((worktree_novo)) || return 0
+  rm -rf -- "$worktree" || return 0
+  if ((ramo_novo)); then git -C "$raiz" branch -d "$ramo" || true; fi
+}
+
 # A pasta da sessão é um clone próprio (jangada_clone_criar), com o ramo na
 # ponta que ele tem na raiz. Clone que falha no meio não fica para trás: a
 # pasta seguinte seria tomada por sessão reaproveitada.
 criar_clone() {
   local inicio ponta=""
-  [[ ! -e "$worktree" ]] || { echo "jangada-agente: $worktree já existe" >&2; exit 1; }
+  [[ ! -e "$worktree" ]] || { echo "jangada-agente: $worktree já existe" >&2; desfazer_worktree; exit 1; }
   inicio="$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "refs/heads/$1^{commit}")" \
-    || { echo "jangada-agente: o ramo $1 não tem commit em $raiz" >&2; exit 1; }
+    || { echo "jangada-agente: o ramo $1 não tem commit em $raiz" >&2; desfazer_worktree; exit 1; }
   [[ "$base" == HEAD ]] || ponta="$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "refs/heads/$base^{commit}" || true)"
   if ! jangada_clone_criar "$raiz" "$worktree" "$1" "$inicio" "$base" "$ponta"; then
-    rm -rf -- "$worktree"
+    desfazer_worktree
     echo "jangada-agente: não foi possível criar o clone da sessão em $worktree" >&2
     exit 1
   fi
@@ -457,8 +512,9 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
             worktree="$JANGADA_WORKTREES/$repo/$nome"
             echo "criando novo ramo desambiguado: $ramo"
             worktree_novo=1
-            git -C "$raiz" branch "$ramo" HEAD && criar_clone "$ramo"
+            git -C "$raiz" branch "$ramo" HEAD
             ramo_novo=1
+            criar_clone "$ramo"
             ;;
           *)
             echo "operação cancelada." >&2
@@ -477,19 +533,24 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
         ramo="agente/$nome"
         worktree="$JANGADA_WORKTREES/$repo/$nome"
         worktree_novo=1
-        git -C "$raiz" branch "$ramo" HEAD && criar_clone "$ramo"
+        git -C "$raiz" branch "$ramo" HEAD
         ramo_novo=1
+        criar_clone "$ramo"
       fi
     fi
   else
     worktree_novo=1
-    git -C "$raiz" branch "$ramo" HEAD && criar_clone "$ramo"
+    git -C "$raiz" branch "$ramo" HEAD
     ramo_novo=1
+    criar_clone "$ramo"
   fi
   # Só num worktree recém-criado: o reaproveitado já tem o que precisa, e o
   # que o agente mudou ali não pode ser sobrescrito. A confiança do agy fica
   # para a conferência adiante, que conhece os provedores da tarefa.
-  ((worktree_novo)) && "$JANGADA_CORE_PATH/bin/jangada-worktree-preparar" --sem-confianca "$raiz" "$worktree"
+  if ((worktree_novo)); then
+    "$JANGADA_CORE_PATH/bin/jangada-worktree-preparar" --sem-confianca "$raiz" "$worktree" \
+      || { desfazer_worktree; exit 1; }
+  fi
   dir="$worktree"
 fi
 
@@ -497,6 +558,11 @@ sessao="$repo"
 [[ -n "$nome" ]] && sessao="$repo--$nome"
 
 estado_dir="$JANGADA_ESTADO/agentes"
+if [[ -L "$estado_dir" ]]; then
+  echo "jangada-agente: pasta de estado é link simbólico: $estado_dir" >&2
+  desfazer_worktree
+  exit 1
+fi
 mkdir -p "$estado_dir"
 
 # Precedência do revisor:
@@ -566,15 +632,32 @@ if ((anexar)) && jangada_agy_registro_tarefa "$sessao"; then
   fi
 fi
 
-# Desfaz a pasta e o ramo criados por esta chamada, quando a sessão é
-# recusada depois deles.
-desfazer_worktree() {
-  ((worktree_novo)) || return 0
-  rm -rf -- "$worktree" || return 0
-  if ((ramo_novo)); then git -C "$raiz" branch -d "$ramo" || true; fi
-}
-
 if ((sessao_nova)); then
+  execucao=""
+  revisao_criada=0
+  estado_criado=0
+  protocolo_criado=0
+  prompt_criado=0
+  arq_protocolo="$estado_dir/protocolo-$sessao.md"
+  arq_prompt="$estado_dir/prompt-$sessao.md"
+  arq_estado="$estado_dir/$sessao.json"
+  arq_revisao="$JANGADA_ESTADO/revisoes/$sessao.json"
+
+  desfazer_abertura() {
+    ((revisao_criada)) && rm -f -- "$arq_revisao" || true
+    ((estado_criado)) && rm -f -- "$arq_estado" || true
+    ((protocolo_criado)) && rm -f -- "$arq_protocolo" || true
+    ((prompt_criado)) && rm -f -- "$arq_prompt" || true
+    if [[ -n "$execucao" ]]; then
+      "$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-abortar "$sessao" \
+        --execucao "$execucao" >/dev/null 2>&1 || true
+    fi
+    if ((worktree_novo)); then
+      jangada_agy_ajustar_confianca remover "$worktree" >/dev/null 2>&1 || true
+    fi
+    desfazer_worktree
+  }
+
   # O snapshot é do jangada-shell: sem o comando no PATH, a sessão segue sem ele.
   if ((snapshot)) && command -v jangada-snapshot >/dev/null 2>&1; then
     jangada-snapshot --agente "antes do agente $sessao" || true
@@ -594,7 +677,11 @@ if ((sessao_nova)); then
       conta_agy="$(jangada_contas_agy | head -n1 | cut -f1)"
       CONTA_AGY_SALDO=""
     fi
-    [[ -n "$conta_agy" ]] || { echo "jangada-agente: catálogo de contas do agy sem conta; nenhuma sessão criada" >&2; exit 1; }
+    if [[ -z "$conta_agy" ]]; then
+      echo "jangada-agente: catálogo de contas do agy sem conta; nenhuma sessão criada" >&2
+      desfazer_abertura
+      exit 1
+    fi
     if [[ -n "$CONTA_AGY_SALDO" ]]; then
       echo "conta do agy: $conta_agy (gemini ${CONTA_AGY_SALDO}%, medido às $CONTA_AGY_MEDIDA_EM)"
     else
@@ -608,34 +695,53 @@ if ((sessao_nova)); then
     if ! jangada_agy_no_catalogo "$dir" "$modelo_agy" \
         "$JANGADA_CORE_PATH/bin/jangada-isolar" ${conta_agy:+--conta "$conta_agy"} --; then
       echo "jangada-agente: $modelo_agy ausente do catálogo do agy${conta_agy:+ na conta $conta_agy} ou catálogo indisponível; nenhuma sessão criada, sem trocar de modelo nem de conta" >&2
-      ((!worktree_novo)) || jangada_agy_ajustar_confianca remover "$worktree" || true
-      desfazer_worktree
+      desfazer_abertura
       exit 1
     fi
   fi
+
+  isolar_argv=("$JANGADA_CORE_PATH/bin/jangada-isolar")
   isolar_bin="$(printf '%q' "$JANGADA_CORE_PATH/bin/jangada-isolar")"
-  [[ -z "$conta_agy" ]] || isolar_bin+=" --conta $conta_agy"
+  if [[ -n "$conta_agy" ]]; then
+    isolar_argv+=(--conta "$conta_agy")
+    isolar_bin+=" --conta $conta_agy"
+  fi
+  isolar_argv+=(--delegar "$delegar")
   isolar_bin+=" --delegar $(printf '%q' "$delegar")"
 
+  dividir_args "$agente" || { desfazer_abertura; exit 1; }
+  agente_argv=("${dividir_args_res[@]}")
   cmd_agente="$agente"
   if [[ -n "$perfil" ]]; then
-    [[ -n "$PERFIL_ARGS" ]] && cmd_agente+=" $PERFIL_ARGS"
+    if [[ -n "$PERFIL_ARGS" ]]; then
+      dividir_args "$PERFIL_ARGS" || { desfazer_abertura; exit 1; }
+      agente_argv+=("${dividir_args_res[@]}")
+      cmd_agente+=" $PERFIL_ARGS"
+    fi
   elif [[ -n "$JANGADA_AGENTE_ARGS" ]]; then
+    dividir_args "$JANGADA_AGENTE_ARGS" || { desfazer_abertura; exit 1; }
+    agente_argv+=("${dividir_args_res[@]}")
     cmd_agente+=" $JANGADA_AGENTE_ARGS"
   fi
-  ((${#extras[@]})) && cmd_agente+=" $(printf '%q ' "${extras[@]}")"
+  if ((${#extras[@]})); then
+    agente_argv+=("${extras[@]}")
+    cmd_agente+=" $(printf '%q ' "${extras[@]}")"
+  fi
   # Comando sem o prompt, guardado no estado só para consulta. O --restaurar
   # não o usa: o estado é gravável pelo agente isolado, e o jangada-agentes
   # recompõe o comando a partir de campos conferidos e da configuração.
-  cmd_agente+="$(jangada_modelo_argumentos "$modelos_tarefa" "$base_agente")"
-  [[ "$base_agente" != agy ]] || cmd_agente+="$(jangada_agy_permissoes_argumentos)"
-  cmd_base="$cmd_agente"
-  # O prompt vai por arquivo: digitado pelo send-keys, cada quebra de linha
-  # seria um Enter e o agente receberia só a primeira linha. O shell da sessão
-  # (bash ou zsh) lê o arquivo como um argumento só.
-  # O protocolo do jangada (worktree, commits, jangada-validar) vai no Claude
-  # como instrução de sistema e fica no comando guardado, para valer também
-  # numa sessão restaurada.
+  args_modelo="$(jangada_modelo_argumentos "$modelos_tarefa" "$base_agente")" || { desfazer_abertura; exit 1; }
+  if [[ -n "$args_modelo" ]]; then
+    dividir_args "$args_modelo" || { desfazer_abertura; exit 1; }
+    agente_argv+=("${dividir_args_res[@]}")
+    cmd_agente+="$args_modelo"
+  fi
+  if [[ "$base_agente" == agy ]]; then
+    args_permissoes="$(jangada_agy_permissoes_argumentos)" || { desfazer_abertura; exit 1; }
+    dividir_args "$args_permissoes" || { desfazer_abertura; exit 1; }
+    agente_argv+=("${dividir_args_res[@]}")
+    cmd_agente+="$args_permissoes"
+  fi
   cmd_codex="$cmd_agente"
   if ((!isolar_dado)); then
     for _env in "${PERFIL_AMBIENTE[@]}"; do
@@ -646,18 +752,17 @@ if ((sessao_nova)); then
   # volta isolada pela configuração, e não pelo .isolar do estado.
   [[ "$isolar" != 0 ]] || echo "isolamento obrigatório na correção P0; opção sem isolamento ignorada" >&2
   isolar=1
-  if [[ "$isolar" != 0 ]]; then
-    cmd_agente="$isolar_bin -- $cmd_agente"
-    cmd_base="$cmd_agente"
-  fi
+  cmd_base="$isolar_bin -- $cmd_agente"
+
   protocolo="$JANGADA_CORE_PATH/agentes/perfis/protocolo.md"
   [[ "${JANGADA_AGENTE_PROTOCOLO:-1}" != 0 && -r "$protocolo" ]] || protocolo=""
   if ! command -v "$revisor_efetivo" >/dev/null 2>&1; then
     echo "revisão indisponível: $revisor_efetivo não instalado; protocolo e testes continuam obrigatórios" >&2
   fi
-  # O protocolo da sessão fica num arquivo próprio, lido pelo comando na hora
-  # (o --restaurar o refaz das mesmas fontes). Leva o item de subagentes do
-  # destino da delegação e, em projeto com arquivos R, as regras de código R.
+  # Monta o protocolo em memória e grava cópia atômica para registro e Codex.
+  # Para Claude e agy, o texto vai direto no argv do new-session, sem reler de
+  # agentes/ fora do bwrap (evita TOCTOU com outra sessão isolada).
+  protocolo_texto=""
   if [[ -n "$protocolo" ]]; then
     protocolo_delegar="$delegar"
     [[ "$base_agente" == codex ]] && protocolo_delegar=codex
@@ -668,72 +773,80 @@ if ((sessao_nova)); then
           -print -quit 2>/dev/null)" ]]; then
       partes+=("$JANGADA_CORE_PATH/agentes/perfis/protocolo-r.md")
     fi
-    rm -f "$estado_dir/protocolo-$sessao.md"
-    cat "${partes[@]}" >"$estado_dir/protocolo-$sessao.md"
+    protocolo_texto="$(cat "${partes[@]}")" || { desfazer_abertura; exit 1; }
     if ! command -v "$revisor_efetivo" >/dev/null 2>&1; then
-      printf '\nRevisão indisponível: %s não instalado. Execute os testes obrigatórios e o jangada-validar. Informe a revisão pendente; não declare aprovação.\n' \
-        "$revisor_efetivo" >>"$estado_dir/protocolo-$sessao.md"
+      protocolo_texto+=$'\n\n'"$(printf 'Revisão indisponível: %s não instalado. Execute os testes obrigatórios e o jangada-validar. Informe a revisão pendente; não declare aprovação.' \
+        "$revisor_efetivo")"
     fi
-    protocolo="$estado_dir/protocolo-$sessao.md"
+    protocolo="$arq_protocolo"
   fi
-  arq_prompt="$estado_dir/prompt-$sessao.md"
-  rm -f "$arq_prompt"
+
+  cmd_argv=()
   if [[ "$base_agente" == codex ]]; then
-    cmd_agente="$(printf '%q' "$JANGADA_CORE_PATH/bin/jangada-codex")"
-    [[ -n "$protocolo" ]] && cmd_agente+=" --protocolo $(printf '%q' "$protocolo")"
-    cmd_agente+=" -- $cmd_codex"
-    cmd_agente="$isolar_bin -- $cmd_agente"
-    cmd_base="$cmd_agente"
+    cmd_argv=("${isolar_argv[@]}" -- "$JANGADA_CORE_PATH/bin/jangada-codex")
+    cmd_base="$isolar_bin -- $(printf '%q' "$JANGADA_CORE_PATH/bin/jangada-codex")"
+    if [[ -n "$protocolo" ]]; then
+      cmd_argv+=(--protocolo "$protocolo")
+      cmd_base+=" --protocolo $(printf '%q' "$protocolo")"
+    fi
+    cmd_argv+=(-- "${agente_argv[@]}")
+    cmd_base+=" -- $cmd_codex"
     if [[ -n "$prompt" ]]; then
-      printf '%s\n' "$prompt" >"$arq_prompt"
-      cmd_agente+=" \"\$(cat $(printf '%q' "$arq_prompt"))\""
+      conferir_limite_arg "prompt" "$prompt" || { desfazer_abertura; exit 1; }
+      cmd_argv+=("$prompt")
     fi
   elif [[ "$base_agente" == agy ]]; then
-    [[ -z "$prompt" ]] || printf '%s\n' "$prompt" >"$arq_prompt"
-    cmd_agente+="$(jangada_agy_mensagem_argumentos "$protocolo" "${prompt:+$arq_prompt}")"
+    cmd_argv=("${isolar_argv[@]}" -- "${agente_argv[@]}")
+    mensagem_agy=""
+    if [[ -n "$protocolo_texto" && -n "$prompt" ]]; then
+      mensagem_agy="${protocolo_texto}"$'\n\n'"${prompt}"
+    elif [[ -n "$protocolo_texto" ]]; then
+      mensagem_agy="${protocolo_texto}"$'\n\n'"Aguarde o pedido antes de agir."
+    elif [[ -n "$prompt" ]]; then
+      mensagem_agy="$prompt"
+    fi
+    if [[ -n "$mensagem_agy" ]]; then
+      conferir_limite_arg "mensagem inicial" "$mensagem_agy" || { desfazer_abertura; exit 1; }
+      cmd_argv+=(--prompt-interactive "$mensagem_agy")
+    fi
   else
-    if [[ -n "$protocolo" ]] && jangada_provedor "$base_agente" && [[ -n "$PROVEDOR_PROTOCOLO_ARG" ]]; then
-      cmd_agente+=" $PROVEDOR_PROTOCOLO_ARG \"\$(cat $(printf '%q' "$protocolo"))\""
-      cmd_base="$cmd_agente"
+    cmd_argv=("${isolar_argv[@]}" -- "${agente_argv[@]}")
+    if [[ -n "$protocolo_texto" ]] && jangada_provedor "$base_agente" && [[ -n "$PROVEDOR_PROTOCOLO_ARG" ]]; then
+      conferir_limite_arg "protocolo" "$protocolo_texto" || { desfazer_abertura; exit 1; }
+      cmd_argv+=("$PROVEDOR_PROTOCOLO_ARG" "$protocolo_texto")
+      cmd_base+=" $PROVEDOR_PROTOCOLO_ARG $(printf '%q' "$protocolo")"
     fi
     if [[ -n "$prompt" ]]; then
-      printf '%s\n' "$prompt" >"$arq_prompt"
-      cmd_agente+=" \"\$(cat $(printf '%q' "$arq_prompt"))\""
+      conferir_limite_arg "prompt" "$prompt" || { desfazer_abertura; exit 1; }
+      cmd_argv+=("$prompt")
     fi
   fi
 
-  # A sessão do tmux é criada antes do arquivo de estado. O jangada-agentes
-  # apaga o estado de sessões que não existem mais, e na ordem inversa haveria
-  # uma janela em que a barra apagaria o arquivo recém-gravado.
-  amb=(-e "JANGADA_SESSAO=$sessao")
-  for _v in "${PERFIL_AMBIENTE[@]}"; do
-    [[ "$_v" =~ ^JANGADA_(VALIDAR_REVISOR|DELEGAR)= ]] && continue
-    amb+=(-e "$_v")
-  done
-  amb+=(-e "JANGADA_DELEGAR=$delegar")
   if ! execucao="$("$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-iniciar "$sessao" \
     --executor "$base_agente" "${vinculos[@]}" | jq -er .execucao)"; then
     echo "jangada-agente: não foi possível registrar a execução da sessão $sessao" >&2
-    desfazer_worktree
+    desfazer_abertura
     exit 1
   fi
-  amb+=(-e "JANGADA_EXECUCAO=$execucao")
-  [[ -n "$revisor_efetivo" ]] && amb+=(-e "JANGADA_VALIDAR_REVISOR=$revisor_efetivo")
-  if [[ "$modelos_tarefa" != '{}' ]]; then
-    amb+=(-e "JANGADA_VALIDAR_MODELO=$(jq -r '.revisor.modelo' <<<"$modelos_tarefa")"
-          -e "JANGADA_VALIDAR_ESFORCO=$(jq -r '.revisor.esforco' <<<"$modelos_tarefa")")
+
+  # 1. Grava protocolo e prompt atomicamente antes do registro protegido.
+  if [[ -n "$protocolo_texto" ]]; then
+    if ! printf '%s\n' "$protocolo_texto" | gravar_atomico "$arq_protocolo"; then
+      echo "jangada-agente: não foi possível gravar o protocolo da sessão $sessao" >&2
+      desfazer_abertura
+      exit 1
+    fi
+    protocolo_criado=1
   fi
-  # Um servidor já aberto por outro coordenador guarda as variáveis no
-  # ambiente global, que toda sessão nova herda.
-  while IFS= read -r _v; do
-    "${JANGADA_TMUX[@]}" set-environment -g -u "$_v" || true
-  done < <("${JANGADA_TMUX[@]}" show-environment -g 2>/dev/null | ambiente_do_coordenador)
-  marca_papel "$sessao" autor "$base_agente"
-  if ! "${JANGADA_TMUX[@]}" new-session -d -s "$sessao" -c "$dir" "${amb[@]}" "${marca_tmux[@]}"; then
-    "$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-abortar "$sessao" \
-      --execucao "$execucao" >/dev/null
-    echo "jangada-agente: não foi possível criar a sessão $sessao" >&2
-    exit 1
+  if [[ -n "$prompt" ]]; then
+    if ! printf '%s\n' "$prompt" | gravar_atomico "$arq_prompt"; then
+      echo "jangada-agente: não foi possível gravar o prompt da sessão $sessao" >&2
+      desfazer_abertura
+      exit 1
+    fi
+    prompt_criado=1
+  elif [[ ! -L "$estado_dir" ]]; then
+    rm -f -- "$arq_prompt"
   fi
 
   # Tarefa aberta de dentro de uma sessão do jangada-coordenador: liga a
@@ -742,12 +855,11 @@ if ((sessao_nova)); then
   if ! [[ "$coordenador_sessao" =~ ^[A-Za-z0-9_.-]{1,255}$ && -f "$JANGADA_ESTADO/coordenadores/$coordenador_sessao.json" ]]; then
     coordenador_sessao=""
   fi
-  rm -f "$estado_dir/$sessao.json"
   registro="$(jq -n --arg sessao "$sessao" --arg dir "$dir" --arg raiz "$raiz" --arg worktree "$worktree" \
     --arg ramo "$ramo" --arg base "$base" --arg agente "$agente" \
     --argjson modelos "$modelos_tarefa" \
     --arg agora "$(jangada_data_iso)" \
-    --arg inicio "$( ((eh_git)) && git -C "$dir" rev-parse HEAD 2>/dev/null || true)" \
+    --arg inicio "$( ((eh_git)) && jangada_git_seguro -C "$dir" rev-parse HEAD 2>/dev/null || true)" \
     --arg tarefa "$prompt" --arg perfil "$perfil" --arg comando "$cmd_base" \
     --arg atividade "$atividade" --arg tarefa_id "$tarefa_id" --arg execucao "$execucao" \
     --arg revisor "$revisor_efetivo" --arg delegar "$delegar" --arg coordenador "${coordenador:-dono}" \
@@ -764,24 +876,82 @@ if ((sessao_nova)); then
      + (if $revisor != "" then {revisor:$revisor} else {} end)
      + {delegar:$delegar, coordenador:$coordenador}
      + (if $coordenador_sessao != "" then {coordenador_sessao:$coordenador_sessao} else {} end)
-     + (if $conta_agy != "" then {conta_agy:$conta_agy} else {} end)')"
-  printf '%s\n' "$registro" >"$estado_dir/$sessao.json"
-  # Cópia dos metadados em revisoes/, que o jangada-isolar oculta: o
-  # jangada-validar rodado fora do isolamento lê base, tarefa, autor e
-  # revisor dali, e não do estado acima, que o agente grava. Por isso a cópia
-  # sai da variável: outra sessão poderia trocar o arquivo antes da leitura. Criada dentro do
-  # isolamento, a cópia cairia na pasta que some no fim.
+     + (if $conta_agy != "" then {conta_agy:$conta_agy} else {} end)')" || { desfazer_abertura; exit 1; }
+
+  # 2. Cópia protegida em revisoes/, obrigatória fora do isolamento.
   if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
-    (umask 077; mkdir -p "$JANGADA_ESTADO/revisoes") \
-      && jq '{sessao, raiz, worktree, ramo, base, agente, perfil, desde, tarefa, inicio, revisor, delegar, execucao, atividade, tarefa_id, modelos_tarefa, coordenador_sessao, conta_agy}
+    if [[ -L "$JANGADA_ESTADO/revisoes" ]] \
+      || ! (umask 077; mkdir -p "$JANGADA_ESTADO/revisoes") \
+      || [[ ! -d "$JANGADA_ESTADO/revisoes" || -L "$JANGADA_ESTADO/revisoes" ]] \
+      || ! (umask 077; jq '{sessao, raiz, worktree, ramo, base, agente, perfil, desde, tarefa, inicio, revisor, delegar, execucao, atividade, tarefa_id, modelos_tarefa, coordenador_sessao, conta_agy}
              | with_entries(select(.value != null))' <<<"$registro" \
-           >"$JANGADA_ESTADO/revisoes/$sessao.json" \
-      || echo "aviso: não gravei a cópia da sessão em $JANGADA_ESTADO/revisoes" >&2
+           | gravar_atomico "$arq_revisao"); then
+      echo "jangada-agente: não foi possível gravar a cópia protegida em $arq_revisao" >&2
+      desfazer_abertura
+      exit 1
+    fi
+    revisao_criada=1
   fi
 
-  python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" registrar-inicio "$JANGADA_ESTADO" "$sessao" \
-    || { echo "abertura bloqueada: falha ao preservar pedido e protocolo; trabalho mantido" >&2; exit 1; }
-  "${JANGADA_TMUX[@]}" send-keys -t "=$sessao:" "$cmd_agente" Enter
+  # 3. Preserva pedido, protocolo e cópia protegida antes de abrir o painel.
+  if ! python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" registrar-inicio "$JANGADA_ESTADO" "$sessao"; then
+    echo "abertura bloqueada: falha ao preservar pedido e protocolo; trabalho mantido" >&2
+    desfazer_abertura
+    exit 1
+  fi
+
+  amb=(-e "JANGADA_SESSAO=$sessao")
+  for _v in "${PERFIL_AMBIENTE[@]}"; do
+    [[ "$_v" =~ ^JANGADA_(VALIDAR_REVISOR|DELEGAR)= ]] && continue
+    amb+=(-e "$_v")
+  done
+  amb+=(-e "JANGADA_DELEGAR=$delegar" -e "JANGADA_EXECUCAO=$execucao")
+  [[ -n "$revisor_efetivo" ]] && amb+=(-e "JANGADA_VALIDAR_REVISOR=$revisor_efetivo")
+  if [[ "$modelos_tarefa" != '{}' ]]; then
+    amb+=(-e "JANGADA_VALIDAR_MODELO=$(jq -r '.revisor.modelo' <<<"$modelos_tarefa")"
+          -e "JANGADA_VALIDAR_ESFORCO=$(jq -r '.revisor.esforco' <<<"$modelos_tarefa")")
+  fi
+  amb+=(-e "PATH=$PATH")
+
+  # Um argumento terminado em ";" literal sem "\" faz o tmux encerrar o comando
+  # ali e tentar executar os seguintes; escapar o ";" final evita a quebra.
+  amb_tmux=()
+  for _arg in "${amb[@]}"; do
+    [[ "$_arg" == *';' && "$_arg" != *'\;' ]] && _arg="${_arg%;}\\;"
+    amb_tmux+=("$_arg")
+  done
+  cmd_tmux=()
+  for _arg in "${cmd_argv[@]}"; do
+    [[ "$_arg" == *';' && "$_arg" != *'\;' ]] && _arg="${_arg%;}\\;"
+    cmd_tmux+=("$_arg")
+  done
+
+  # Um servidor já aberto por outro coordenador guarda as variáveis no
+  # ambiente global, que toda sessão nova herda.
+  while IFS= read -r _v; do
+    "${JANGADA_TMUX[@]}" set-environment -g -u "$_v" || true
+  done < <("${JANGADA_TMUX[@]}" show-environment -g 2>/dev/null | ambiente_do_coordenador)
+  marca_papel "$sessao" autor "$base_agente"
+
+  # 4. Estado e criação do tmux sob a mesma trava de agentes/: evita corrida
+  # com a limpeza de órfãos e com um hook SessionStart rápido. Descritor 9 vai
+  # fechado para o servidor tmux e o cliente não herdarem a trava.
+  _abrir_sessao() {
+    local pasta_sessao="$1"
+    [[ "$pasta_sessao" == *';' && "$pasta_sessao" != *'\;' ]] && pasta_sessao="${pasta_sessao%;}\\;"
+    printf '%s\n' "$registro" | gravar_atomico "$arq_estado" || return 1
+    if ! "${JANGADA_TMUX[@]}" new-session -d -s "$sessao" -c "$pasta_sessao" "${amb_tmux[@]}" -- "${cmd_tmux[@]}" \
+      \; set-option -w -t "=$sessao:" remain-on-exit failed "${marca_tmux[@]}" 9<&-; then
+      rm -f -- "$arq_estado"
+      return 1
+    fi
+  }
+  if ! jangada_com_trava_dir "$estado_dir" _abrir_sessao "$dir"; then
+    echo "jangada-agente: não foi possível criar a sessão $sessao" >&2
+    desfazer_abertura
+    exit 1
+  fi
+  estado_criado=1
 elif [[ -n "$prompt" ]]; then
   echo "a sessão $sessao já existe; o prompt não foi enviado" >&2
 fi
