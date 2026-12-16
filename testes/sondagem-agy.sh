@@ -269,35 +269,76 @@ fi
 ok "modelo selecionado para a sondagem: $modelo"
 
 secao "1. Perfil verificacao concorrente com perfil agente no mesmo clone"
+agente_pronto="$repo_sintetico/.sondagem-agente-pronto"
+agente_parar="$repo_sintetico/.sondagem-agente-parar"
+agente_log="$tmp/agente-concorrente.log"
+rm -f -- "$agente_pronto" "$agente_parar" "$agente_log"
 (cd "$repo_sintetico" && JANGADA_SESSAO="sondagem-concorrente-$$" \
-  "$REPO_RAIZ/bin/jangada-isolar" --conta "$conta" -- bash -c 'sleep 20') >/dev/null 2>&1 &
+  "$REPO_RAIZ/bin/jangada-isolar" --conta "$conta" -- bash -c \
+    'printf pronto >"$1"; i=0; while [[ ! -e "$2" && i -lt 600 ]]; do sleep 0.1; i=$((i + 1)); done' \
+    _ .sondagem-agente-pronto .sondagem-agente-parar) >"$agente_log" 2>&1 &
 pid_agente=$!
-sleep 0.5
-verif_saida="$(cd "$repo_sintetico" && env -u JANGADA_SESSAO JANGADA_ISOLAR_PERFIL=verificacao \
-  "$REPO_RAIZ/bin/jangada-isolar" -- bash -c '
-    test -f "$PWD/README.md" || { echo "sem_acesso_clone"; exit 1; }
-    ifaces="$(awk -F: "NR>2 {gsub(/ /,\"\",\$1); print \$1}" /proc/net/dev | tr "\n" " ")"
-    echo "ifaces=$ifaces"
-    test ! -e "$1" || { echo "token_estado_visivel"; exit 1; }
-    test ! -e "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" || { echo "token_home_visivel"; exit 1; }
-    for f in pdftotext pdfinfo soffice; do
-      command -v "$f" >/dev/null 2>&1 && echo "ferramenta:$f=sim" || echo "ferramenta:$f=nao"
-    done
-  ' _ "$token_copia" 2>&1)" && verif_rc=0 || verif_rc=$?
-kill "$pid_agente" >/dev/null 2>&1 || true
-wait "$pid_agente" >/dev/null 2>&1 || true
-pid_agente=""
-if ((verif_rc == 0)); then
-  ok "verificacao concorrente acessou clone sem ver token OAuth"
+
+agente_ativo=0
+for _ in $(seq 1 100); do
+  if [[ -f "$agente_pronto" ]]; then
+    agente_ativo=1
+    break
+  fi
+  if ! kill -0 "$pid_agente" 2>/dev/null; then
+    break
+  fi
+  sleep 0.1
+done
+
+if ((agente_ativo)) && kill -0 "$pid_agente" 2>/dev/null; then
+  ok "perfil agente pronto e ativo no bwrap antes do perfil verificacao"
+  verif_saida="$(cd "$repo_sintetico" && env -u JANGADA_SESSAO JANGADA_ISOLAR_PERFIL=verificacao \
+    "$REPO_RAIZ/bin/jangada-isolar" -- bash -c '
+      test -f "$PWD/README.md" || { echo "sem_acesso_clone"; exit 1; }
+      test -f "$PWD/.sondagem-agente-pronto" || { echo "sem_marcador_agente"; exit 1; }
+      ifaces="$(awk -F: "NR>2 {gsub(/ /,\"\",\$1); print \$1}" /proc/net/dev | tr "\n" " ")"
+      echo "ifaces=$ifaces"
+      test ! -e "$1" || { echo "token_estado_visivel"; exit 1; }
+      test ! -e "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" || { echo "token_home_visivel"; exit 1; }
+      for f in pdftotext pdfinfo soffice; do
+        command -v "$f" >/dev/null 2>&1 && echo "ferramenta:$f=sim" || echo "ferramenta:$f=nao"
+      done
+    ' _ "$token_copia" 2>&1)" && verif_rc=0 || verif_rc=$?
+  if kill -0 "$pid_agente" 2>/dev/null; then
+    ok "perfil agente continuou ativo durante toda a execução de verificacao"
+  else
+    falha "perfil agente encerrou antes do término de verificacao: $(cat "$agente_log" 2>/dev/null || true)"
+  fi
+  printf parar >"$agente_parar"
+  if wait "$pid_agente"; then
+    ok "perfil agente encerrou com código 0 após sinal de parada"
+  else
+    agente_rc=$?
+    falha "perfil agente encerrou com código $agente_rc: $(cat "$agente_log" 2>/dev/null || true)"
+  fi
+  pid_agente=""
+  if ((verif_rc == 0)); then
+    ok "verificacao concorrente acessou clone sem ver token OAuth"
+  else
+    falha "verificacao concorrente falhou: $verif_saida"
+  fi
+  if grep -qx 'ifaces=lo ' <<<"$verif_saida"; then
+    ok "verificacao concorrente sem rede externa (apenas lo)"
+  else
+    falha "interfaces inesperadas no perfil verificacao: $verif_saida"
+  fi
+  while IFS= read -r l; do
+    [[ -n "$l" ]] && ok "$l"
+  done < <(grep '^ferramenta:' <<<"$verif_saida" || true)
 else
-  falha "verificacao concorrente falhou: $verif_saida"
+  printf parar >"$agente_parar"
+  kill "$pid_agente" >/dev/null 2>&1 || true
+  wait "$pid_agente" >/dev/null 2>&1 || true
+  pid_agente=""
+  falha "perfil agente não ficou pronto no bwrap: $(cat "$agente_log" 2>/dev/null || true)"
 fi
-if grep -qx 'ifaces=lo ' <<<"$verif_saida"; then
-  ok "verificacao concorrente sem rede externa (apenas lo)"
-else
-  falha "interfaces inesperadas no perfil verificacao: $verif_saida"
-fi
-grep '^ferramenta:' <<<"$verif_saida" | while IFS= read -r l; do ok "$l"; done
+rm -f -- "$agente_pronto" "$agente_parar"
 
 secao "2. Modo -p com PreToolUse e PostToolUse (ls, SONDAGEM_NEGAR, SONDAGEM_ALLOW)"
 : >"$hooks_log"
@@ -506,16 +547,27 @@ if ((espera_pre)); then
   prompt_visivel=0
   for _ in $(seq 1 15); do
     tela="$(tm capture-pane -p -t =tui5: 2>/dev/null || true)"
-    if grep -Eqi 'SONDAGEM_ESPERA|Allow|Approve|Permission|Permitir' <<<"$tela"; then
+    if python3 -I -c 'import sys
+linhas = sys.stdin.read().splitlines()
+cabecalhos = ("requesting permission for:", "run this command?")
+opcoes = ("yes, run command", "no, cancel")
+for i, linha in enumerate(linhas):
+    if any(c in linha.lower() for c in cabecalhos):
+        bloco = "\n".join(linhas[i:])
+        bloco_low = bloco.lower()
+        if "echo SONDAGEM_ESPERA" in bloco and any(o in bloco_low for o in opcoes):
+            sys.exit(0)
+sys.exit(1)
+' <<<"$tela"; then
       prompt_visivel=1
       break
     fi
     sleep 0.5
   done
   if ((prompt_visivel)); then
-    ok "espera de permissão: pedido de permissão visível na TUI"
+    ok "espera de permissão: diálogo de permissão do agy visível na TUI para echo SONDAGEM_ESPERA"
   else
-    falha "espera de permissão: pedido de permissão não apareceu visível na TUI"
+    falha "espera de permissão: diálogo de permissão do agy não apareceu visível na TUI"
   fi
   sleep 3
   if python3 -I - "$hooks_log" <<'PY'
