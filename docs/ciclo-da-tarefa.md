@@ -297,8 +297,12 @@ flowchart TD
   `--prompt-interactive` junto com a tarefa e ao Codex por `developer_instructions`. O item de
   subagentes depende do destino; veja
   [subagentes e delegação](subagentes-e-delegacao.md).
-- Com isolamento, o comando começa por `jangada-isolar --`; veja
-  [isolamento](isolamento.md).
+- Com isolamento, a sessão de autor abre o `jangada-isolar` diretamente como
+  comando do `tmux new-session` (passado em array de argumentos, com
+  `-e "PATH=$PATH"` e `remain-on-exit failed` local à janela, sem shell do host
+  sob o `bwrap` nem `send-keys`); saída normal encerra o painel e erro mantém o
+  painel morto para conferência. O mesmo vale na restauração por
+  `jangada-agentes --restaurar`. Veja [isolamento](isolamento.md).
 - A barra do tmux (`agentes/tmux/agentes.conf`) mostra o papel e o provedor
   antes do nome da sessão: `coordenador` em preto sobre âmbar, `autor` em
   branco sobre azul. Os valores vêm das opções `@jangada_papel` e

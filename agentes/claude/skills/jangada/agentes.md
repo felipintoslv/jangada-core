@@ -831,6 +831,13 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
 - O agy não tem opção de instrução de sistema: o protocolo do autor vai na
   primeira mensagem (`--prompt-interactive`) e fica na conversa. Pedido de
   permissão dele não aparece como `aguardando`: olhe a janela.
+- Na sondagem de 15/12/2026 com o agy 1.5.31 sob `bwrap` em um `HOME` novo, o
+  cliente falhou com `mkdir ~/.gemini/config/projects: read-only file system`
+  quando `~/.gemini/config/projects/default-cli-project.json` não existia. Para
+  revalidar novas versões do CLI dentro do `jangada-isolar` (catálogo, perfil
+  `verificacao` concorrente, modo `-p`, hooks, TUI com `ask_question`,
+  `transcript.jsonl`, retomada e espera de permissão), rode manualmente a
+  bateria repetível `testes/sondagem-agy.sh`.
 - O seletor do `jangada-agente` oferece o padrão e os perfis, cada um com a
   descrição calculada entre parênteses. Os perfis de `agentes/perfis/`
   são quatro: `claude-codex.conf` e `codex-claude.conf`, com revisor de outro
