@@ -564,7 +564,7 @@ criar_clone() {
       echo "jangada-agente: $worktree já existe" >&2
       return 2
     fi
-    if ! jangada_clone_criar "$raiz" "$worktree" "$ramo_clone" "$inicio" "$base" "$ponta" 9<&-; then
+    if ! jangada_clone_criar "$raiz" "$worktree" "$ramo_clone" "$inicio" "$base" "$ponta" 8<&- 9<&-; then
       if [[ -d "$worktree" && ! -L "$worktree" ]]; then
         rm -rf -- "$worktree" || true
       fi
@@ -581,7 +581,98 @@ criar_clone() {
   worktree_criado=1
 }
 
+trava_abertura_fd=0
+trava_abertura_dir_fb=""
+liberar_trava_abertura() {
+  if ((trava_abertura_fd)); then
+    exec 8>&-
+    trava_abertura_fd=0
+  fi
+  if [[ -n "$trava_abertura_dir_fb" ]]; then
+    rmdir "$trava_abertura_dir_fb" 2>/dev/null || true
+    trava_abertura_dir_fb=""
+  fi
+}
+trap 'liberar_trava_abertura' EXIT
+
 dir="$raiz"; worktree=""; ramo=""; base=""; worktree_criado=0; ramo_novo=0
+# Trava exclusiva por sessão no fd 8 antes de criar/reutilizar clone até o
+# término da abertura (ou da reversão via trap EXIT): evita que uma abertura
+# concorrente reaproveite clone de outra em curso ou apague clone/confiança de
+# sessão já ativa. Ordem fixa: fd 8 antes de fd 9 (jangada_com_trava_dir).
+if ((!anexar)); then
+  sessao_trava="$repo"
+  [[ -n "$nome" ]] && sessao_trava="$repo--$nome"
+  if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
+    trava_base="$JANGADA_ESTADO/revisoes/.travas"
+  else
+    trava_base="$JANGADA_ESTADO/agentes/.travas"
+  fi
+  mkdir -p -- "$JANGADA_ESTADO"
+  if ! python3 -I -c 'import os, stat, sys
+estado = os.path.abspath(sys.argv[1])
+base = os.path.abspath(sys.argv[2])
+nome = sys.argv[3]
+uid = os.getuid()
+if os.path.realpath(estado) != estado:
+    sys.exit(1)
+for p in (os.path.dirname(base), base):
+    if os.path.islink(p):
+        sys.exit(1)
+    try:
+        os.mkdir(p, 0o700)
+    except FileExistsError:
+        pass
+    fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if os.fstat(fd).st_uid != uid or os.path.realpath(p) != p:
+            sys.exit(1)
+    finally:
+        os.close(fd)
+dir_fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    fd = os.open(nome, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+            sys.exit(1)
+    finally:
+        os.close(fd)
+finally:
+    os.close(dir_fd)
+' "$JANGADA_ESTADO" "$trava_base" "$sessao_trava.lock" 2>/dev/null; then
+    echo "jangada-agente: não foi possível preparar a trava da sessão $sessao_trava" >&2
+    exit 1
+  fi
+  trava_arq="$trava_base/$sessao_trava.lock"
+  if command -v flock >/dev/null 2>&1; then
+    [[ ! -L "$trava_arq" ]] || { echo "jangada-agente: trava inválida: $trava_arq" >&2; exit 1; }
+    umask_ant="$(umask)"
+    umask 077
+    exec 8>>"$trava_arq"
+    umask "$umask_ant"
+    trava_abertura_fd=1
+    if ! flock -w 30 8; then
+      echo "jangada-agente: não foi possível travar a abertura da sessão $sessao_trava" >&2
+      exit 1
+    fi
+  else
+    trava_abertura_dir_fb="$trava_base/$sessao_trava.lock.d"
+    _jangada_trava_obter "$trava_abertura_dir_fb" || {
+      trava_abertura_dir_fb=""
+      echo "jangada-agente: não foi possível travar a abertura da sessão $sessao_trava" >&2
+      exit 1
+    }
+  fi
+  if "${JANGADA_TMUX[@]}" has-session -t "=$sessao_trava" 2>/dev/null 8<&-; then
+    anexar=1
+    if ((eh_git)) && [[ -n "$nome" && -d "$JANGADA_WORKTREES/$repo/$nome" ]]; then
+      worktree="$JANGADA_WORKTREES/$repo/$nome"
+      dir="$worktree"
+    fi
+  fi
+fi
+
 if ((eh_git)) && [[ -n "$nome" ]]; then
   worktree="$JANGADA_WORKTREES/$repo/$nome"
   ramo="agente/$nome"
@@ -661,7 +752,7 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
   # que o agente mudou ali não pode ser sobrescrito. A confiança do agy fica
   # para a conferência adiante, que conhece os provedores da tarefa.
   if ((worktree_criado)); then
-    "$JANGADA_CORE_PATH/bin/jangada-worktree-preparar" --sem-confianca "$raiz" "$worktree" \
+    "$JANGADA_CORE_PATH/bin/jangada-worktree-preparar" --sem-confianca "$raiz" "$worktree" 8<&- \
       || { desfazer_worktree; exit 1; }
   fi
   dir="$worktree"
@@ -705,13 +796,13 @@ revisor_efetivo="$(jangada_revisor "$agente" "$revisor")"
 # homônimo não pode levar confiança a uma pasta que não é a da sessão aberta.
 # Pendência não impede a abertura.
 sessao_nova=$((!anexar))
-if ((sessao_nova)) && "${JANGADA_TMUX[@]}" has-session -t "=$sessao" 2>/dev/null; then
+if ((sessao_nova)) && "${JANGADA_TMUX[@]}" has-session -t "=$sessao" 2>/dev/null 8<&-; then
   sessao_nova=0
   anexar=1
 fi
 if ((sessao_nova)); then
   if [[ "$base_agente" == agy || "$delegar" == agy || "$revisor_efetivo" == agy ]]; then
-    jangada_agy_conferir_tarefa "$raiz" "$worktree" 1 "$sessao" || true
+    jangada_agy_conferir_tarefa "$raiz" "$worktree" 1 "$sessao" 8<&- || true
   fi
 elif ((anexar)); then
   registro=0
@@ -731,7 +822,7 @@ elif ((anexar)); then
     echo "a sessão $sessao já existe, mas o worktree do registro protegido dela não existe: confiança do agy não conferida." >&2
     exit 2
   elif jangada_agy_tarefa_usa "$sessao"; then
-    jangada_agy_conferir_tarefa "$raiz_reg" "$worktree_reg" 0 "$sessao" || true
+    jangada_agy_conferir_tarefa "$raiz_reg" "$worktree_reg" 0 "$sessao" 8<&- || true
   fi
 fi
 
@@ -755,17 +846,17 @@ if ((sessao_nova)); then
   desfazer_abertura() {
     if [[ -n "$execucao" ]]; then
       "$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-abortar "$sessao" \
-        --execucao "$execucao" >/dev/null 2>&1 || true
+        --execucao "$execucao" >/dev/null 2>&1 8<&- || true
     fi
     if ((worktree_criado)); then
-      jangada_agy_ajustar_confianca remover "$worktree" >/dev/null 2>&1 || true
+      jangada_agy_ajustar_confianca remover "$worktree" >/dev/null 2>&1 8<&- || true
     fi
     desfazer_worktree
   }
 
   # O snapshot é do jangada-shell: sem o comando no PATH, a sessão segue sem ele.
   if ((snapshot)) && command -v jangada-snapshot >/dev/null 2>&1; then
-    jangada-snapshot --agente "antes do agente $sessao" || true
+    jangada-snapshot --agente "antes do agente $sessao" 8<&- || true
   fi
 
   # A conta do agy sai da medida já gravada, depois da conferência de confiança
@@ -798,7 +889,7 @@ if ((sessao_nova)); then
   if [[ "$base_agente" == agy ]]; then
     modelo_agy="$(jq -r .autor.modelo <<<"$modelos_tarefa")"
     if ! jangada_agy_no_catalogo "$dir" "$modelo_agy" \
-        "$JANGADA_CORE_PATH/bin/jangada-isolar" ${conta_agy:+--conta "$conta_agy"} --; then
+        "$JANGADA_CORE_PATH/bin/jangada-isolar" ${conta_agy:+--conta "$conta_agy"} -- 8<&-; then
       echo "jangada-agente: $modelo_agy ausente do catálogo do agy${conta_agy:+ na conta $conta_agy} ou catálogo indisponível; nenhuma sessão criada, sem trocar de modelo nem de conta" >&2
       desfazer_abertura
       exit 1
@@ -928,7 +1019,7 @@ if ((sessao_nova)); then
   fi
 
   if ! execucao="$("$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-iniciar "$sessao" \
-    --executor "$base_agente" "${vinculos[@]}" | jq -er .execucao)"; then
+    --executor "$base_agente" "${vinculos[@]}" 8<&- | jq -er .execucao)"; then
     echo "jangada-agente: não foi possível registrar a execução da sessão $sessao" >&2
     desfazer_abertura
     exit 1
@@ -992,15 +1083,15 @@ if ((sessao_nova)); then
   # Um servidor já aberto por outro coordenador guarda as variáveis no
   # ambiente global, que toda sessão nova herda.
   while IFS= read -r _v; do
-    "${JANGADA_TMUX[@]}" set-environment -g -u "$_v" || true
-  done < <("${JANGADA_TMUX[@]}" show-environment -g 2>/dev/null | ambiente_do_coordenador)
+    "${JANGADA_TMUX[@]}" set-environment -g -u "$_v" 8<&- || true
+  done < <("${JANGADA_TMUX[@]}" show-environment -g 2>/dev/null 8<&- | ambiente_do_coordenador)
   marca_papel "$sessao" autor "$base_agente"
 
   # Toda a gravação de protocolo, prompt, revisão, início, estado e criação do
   # tmux roda sob a mesma trava de agentes/: evita que abertura concorrente
   # sobrescreva ou apague metadados da sessão vencedora, além de eliminar
   # corrida com a limpeza de órfãos e com um hook SessionStart rápido.
-  # Descritor 9 vai fechado nas chamadas externas para não herdarem a trava.
+  # Descritores 8 e 9 vão fechados nas chamadas externas para não herdarem travas.
   _abrir_sessao() {
     local pasta_sessao="$1" sessao_id=""
     local proto_ok=0 prompt_ok=0 rev_ok=0 est_ok=0
@@ -1010,11 +1101,11 @@ if ((sessao_nova)); then
       ((prompt_ok)) && rm -f -- "$arq_prompt" || true
       ((proto_ok)) && rm -f -- "$arq_protocolo" || true
     }
-    if "${JANGADA_TMUX[@]}" has-session -t "=$sessao" 2>/dev/null 9<&-; then
+    if "${JANGADA_TMUX[@]}" has-session -t "=$sessao" 2>/dev/null 8<&- 9<&-; then
       return 2
     fi
     if [[ -n "$protocolo_texto" ]]; then
-      if ! printf '%s\n' "$protocolo_texto" | gravar_atomico "$arq_protocolo" 9<&-; then
+      if ! printf '%s\n' "$protocolo_texto" | gravar_atomico "$arq_protocolo" 8<&- 9<&-; then
         echo "jangada-agente: não foi possível gravar o protocolo da sessão $sessao" >&2
         _limpar_criados
         return 3
@@ -1022,7 +1113,7 @@ if ((sessao_nova)); then
       proto_ok=1
     fi
     if [[ -n "$prompt" ]]; then
-      if ! printf '%s\n' "$prompt" | gravar_atomico "$arq_prompt" 9<&-; then
+      if ! printf '%s\n' "$prompt" | gravar_atomico "$arq_prompt" 8<&- 9<&-; then
         echo "jangada-agente: não foi possível gravar o prompt da sessão $sessao" >&2
         _limpar_criados
         return 3
@@ -1033,23 +1124,23 @@ if ((sessao_nova)); then
     fi
     if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
       if [[ -L "$JANGADA_ESTADO/revisoes" ]] \
-        || ! (umask 077; mkdir -p "$JANGADA_ESTADO/revisoes") 9<&- \
+        || ! (umask 077; mkdir -p "$JANGADA_ESTADO/revisoes") 8<&- 9<&- \
         || [[ ! -d "$JANGADA_ESTADO/revisoes" || -L "$JANGADA_ESTADO/revisoes" ]] \
         || ! (umask 077; jq '{sessao, raiz, worktree, ramo, base, agente, perfil, desde, tarefa, inicio, revisor, delegar, execucao, atividade, tarefa_id, modelos_tarefa, coordenador_sessao, conta_agy}
                | with_entries(select(.value != null))' <<<"$registro" \
-             | gravar_atomico "$arq_revisao" 0600) 9<&-; then
+             | gravar_atomico "$arq_revisao" 0600) 8<&- 9<&-; then
         echo "jangada-agente: não foi possível gravar a cópia protegida em $arq_revisao" >&2
         _limpar_criados
         return 3
       fi
       rev_ok=1
     fi
-    if ! python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" registrar-inicio "$JANGADA_ESTADO" "$sessao" 9<&-; then
+    if ! python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" registrar-inicio "$JANGADA_ESTADO" "$sessao" 8<&- 9<&-; then
       echo "abertura bloqueada: falha ao preservar pedido e protocolo; trabalho mantido" >&2
       _limpar_criados
       return 3
     fi
-    if ! printf '%s\n' "$registro" | gravar_atomico "$arq_estado" 9<&-; then
+    if ! printf '%s\n' "$registro" | gravar_atomico "$arq_estado" 8<&- 9<&-; then
       echo "jangada-agente: não foi possível gravar o estado da sessão $sessao" >&2
       _limpar_criados
       return 3
@@ -1057,10 +1148,10 @@ if ((sessao_nova)); then
     est_ok=1
     [[ "$pasta_sessao" == *';' ]] && pasta_sessao="${pasta_sessao%;}\\;"
     if ! sessao_id="$("${JANGADA_TMUX[@]}" new-session -d -s "$sessao" -P -F '#{session_id}' -c "$pasta_sessao" "${amb_tmux[@]}" -- "${cmd_tmux[@]}" \
-      \; set-option -w -t "=$sessao:" remain-on-exit failed "${marca_tmux[@]}" 9<&-)"; then
+      \; set-option -w -t "=$sessao:" remain-on-exit failed "${marca_tmux[@]}" 8<&- 9<&-)"; then
       sessao_id="${sessao_id%%$'\n'*}"
       if [[ "$sessao_id" =~ ^\$[0-9]+$ ]]; then
-        "${JANGADA_TMUX[@]}" kill-session -t "$sessao_id" >/dev/null 2>&1 9<&- || true
+        "${JANGADA_TMUX[@]}" kill-session -t "$sessao_id" >/dev/null 2>&1 8<&- 9<&- || true
       fi
       echo "jangada-agente: não foi possível criar a sessão $sessao" >&2
       _limpar_criados
@@ -1081,6 +1172,7 @@ if ((sessao_nova)); then
 elif [[ -n "$prompt" ]]; then
   echo "a sessão $sessao já existe; o prompt não foi enviado" >&2
 fi
+liberar_trava_abertura
 
 # Dentro de outro tmux, anexar aninhado confunde; abre numa janela nova.
 if [[ -n "${TMUX:-}" && -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then

@@ -81,6 +81,9 @@ cat >"$tmp/bin/tmux" <<'EOF'
 #!/usr/bin/env bash
 case " $* " in
   *" has-session "*)
+    if [[ "${FALSO_TMUX_SESSAO_PERSISTE:-0}" == 1 && -f "$FALSO_DIR/tmux.sessao-viva" ]]; then
+      exit 0
+    fi
     if [[ "${FALSO_TMUX_JA_EXISTE_NA_TRAVA:-0}" != 0 ]]; then
       n=0
       [[ -f "$FALSO_DIR/tmux.has" ]] && n="$(cat "$FALSO_DIR/tmux.has")"
@@ -97,6 +100,10 @@ case " $* " in
     rm -f "$FALSO_DIR/tmux.sessao-viva"
     exit 0 ;;
   *" new-session "*)
+    if [[ -n "${FALSO_ATRASO_NEW:-}" ]]; then
+      : >"$FALSO_DIR/tmux.em-andamento"
+      sleep "$FALSO_ATRASO_NEW"
+    fi
     [[ "${FALSO_TMUX_FALHAR:-0}" == 1 ]] && exit 1
     imprimir_id=0
     pasta=""; cmd=(); opcoes=(); modo=opts
@@ -126,6 +133,9 @@ case " $* " in
       : >"$FALSO_DIR/tmux.sessao-viva"
       ((imprimir_id)) && printf '$99\n'
       exit 1
+    fi
+    if [[ "${FALSO_TMUX_SESSAO_PERSISTE:-0}" == 1 ]]; then
+      : >"$FALSO_DIR/tmux.sessao-viva"
     fi
     ((imprimir_id)) && printf '$99\n'
     printf '%s\0' "${cmd[@]}" >"$FALSO_DIR/tmux.cmd"
@@ -435,9 +445,9 @@ printf '{"estado":"trabalhando","mensagem":"sessao-ativa"}\n' >"$estado/agentes/
 printf 'PROTOCOLO-VENCEDOR\n' >"$estado/agentes/protocolo-app--corrida.md"
 printf 'PROMPT-VENCEDOR\n' >"$estado/agentes/prompt-app--corrida.md"
 printf '{"sessao":"app--corrida","origem":"vencedora"}\n' >"$estado/revisoes/app--corrida.json"
-antes=(FALSO_TMUX_JA_EXISTE_NA_TRAVA=3); abrir --agente agy --nome corrida --prompt "teste"; rc=$?; antes=()
+antes=(FALSO_TMUX_JA_EXISTE_NA_TRAVA=4); abrir --agente agy --nome corrida --prompt "teste"; rc=$?; antes=()
 conferir "corrida na trava em abertura: preserva os 4 arquivos da sessão vencedora sem criar nem matar sessão" bash -c '
-  [ "$1" != 0 ] && grep -q "já existe" "$2/saida" && [ "$(cat "$2/tmux.has")" = 3 ] \
+  [ "$1" != 0 ] && grep -q "já existe" "$2/saida" && [ "$(cat "$2/tmux.has")" = 4 ] \
     && test ! -e "$2/tmux.pasta" && test ! -e "$2/tmux.killed" \
     && [ "$(cat "$3/agentes/app--corrida.json")" = "{\"estado\":\"trabalhando\",\"mensagem\":\"sessao-ativa\"}" ] \
     && [ "$(cat "$3/agentes/protocolo-app--corrida.md")" = PROTOCOLO-VENCEDOR ] \
@@ -449,6 +459,58 @@ conferir "corrida na trava em abertura: preserva os 4 arquivos da sessão venced
   _ "$rc" "$tmp" "$estado" "$wts" "$raiz"
 rm -f "$estado/agentes/app--corrida.json" "$estado/agentes/protocolo-app--corrida.md" \
   "$estado/agentes/prompt-app--corrida.md" "$estado/revisoes/app--corrida.json"
+
+# Corrida real com duas chamadas jangada-agente intercaladas para o mesmo nome.
+rodar_par() {
+  local saida="$1"; shift
+  env -u JANGADA_ISOLADO -u JANGADA_SESSAO -u JANGADA_DELEGAR -u JANGADA_VALIDAR_REVISOR -u JANGADA_VALIDAR_MODELO \
+    -u JANGADA_VALIDAR_ESFORCO -u JANGADA_AUTOR_MODELO -u JANGADA_AUTOR_ESFORCO \
+    -u JANGADA_AGY_SETTINGS -u JANGADA_AGY_CONTA -u JANGADA_AGY_CONTA_MONTADA -u JANGADA_AGY_PASTA \
+    -u TMUX -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
+    HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state" PATH="$tmp/bin:$PATH" \
+    JANGADA_CORE_PATH="$core" FALSO_DIR="$tmp" JANGADA_AGENTE_ESCOLHER=0 "$@" </dev/null >"$saida" 2>&1
+}
+# Caso A: vencedora em andamento + perdedora concorrente preserva clone, confiança e metadados da vencedora.
+rm -f "$tmp"/tmux.* "$tmp"/agy.* "$tmp/isolar" "$tmp/projeto.abortado" "$tmp/saida-a" "$tmp/saida-b"
+rodar_par "$tmp/saida-a" FALSO_TMUX_SESSAO_PERSISTE=1 FALSO_ATRASO_NEW=0.4 \
+  "$core/bin/jangada-agente" --projeto "$raiz" --agente agy --nome inter --prompt "vencedora" &
+pid_a=$!
+for _ in $(seq 1 100); do [[ -e "$tmp/tmux.em-andamento" ]] && break; sleep 0.05; done
+rodar_par "$tmp/saida-b" FALSO_TMUX_SESSAO_PERSISTE=1 \
+  "$core/bin/jangada-agente" --projeto "$raiz" --agente agy --nome inter --prompt "perdedora" &
+pid_b=$!
+wait "$pid_a"; rc_a=$?
+wait "$pid_b"; rc_b=$?
+conferir "concorrência real (vencedora + perdedora): preserva clone, ramo, confiança e metadados da vencedora" bash -c '
+  [ "$1" = 0 ] && [ "$2" = 0 ] && [ -e "$3/tmux.em-andamento" ] \
+    && [ -d "$4/inter/.git" ] && git -C "$5" show-ref --verify --quiet refs/heads/agente/inter \
+    && jq -e --arg w "$(realpath "$4/inter")" ".trustedWorkspaces | index(\$w) != null" "$6/contas/conta1/settings.json" >/dev/null \
+    && [ "$(cat "$6/agentes/prompt-app--inter.md")" = vencedora ] \
+    && [ -s "$6/agentes/protocolo-app--inter.md" ] \
+    && jq -e ".sessao == \"app--inter\" and .tarefa == \"vencedora\"" "$6/agentes/app--inter.json" >/dev/null \
+    && jq -e ".sessao == \"app--inter\" and .tarefa == \"vencedora\"" "$6/revisoes/app--inter.json" >/dev/null \
+    && grep -q "já existe" "$3/saida-b"' \
+  _ "$rc_a" "$rc_b" "$tmp" "$wts" "$raiz" "$estado"
+
+# Caso B: abertura A falha e reverte enquanto B aguarda na trava da sessão e depois abre intacta.
+rm -f "$tmp"/tmux.* "$tmp"/agy.* "$tmp/isolar" "$tmp/projeto.abortado" "$tmp/saida-a" "$tmp/saida-b"
+rodar_par "$tmp/saida-a" FALSO_TMUX_SESSAO_PERSISTE=1 FALSO_TMUX_FALHAR=1 FALSO_ATRASO_NEW=0.4 \
+  "$core/bin/jangada-agente" --projeto "$raiz" --agente agy --nome inter-falha --prompt "falha-a" &
+pid_a=$!
+for _ in $(seq 1 100); do [[ -e "$tmp/tmux.em-andamento" ]] && break; sleep 0.05; done
+rodar_par "$tmp/saida-b" FALSO_TMUX_SESSAO_PERSISTE=1 \
+  "$core/bin/jangada-agente" --projeto "$raiz" --agente agy --nome inter-falha --prompt "sucesso-b" &
+pid_b=$!
+wait "$pid_a"; rc_a=$?
+wait "$pid_b"; rc_b=$?
+conferir "concorrência real (falha + reversão): B espera reversão de A e abre clone, ramo, confiança e estado intactos" bash -c '
+  [ "$1" != 0 ] && [ "$2" = 0 ] && [ -e "$3/tmux.em-andamento" ] \
+    && [ -d "$4/inter-falha/.git" ] && git -C "$5" show-ref --verify --quiet refs/heads/agente/inter-falha \
+    && jq -e --arg w "$(realpath "$4/inter-falha")" ".trustedWorkspaces | index(\$w) != null" "$6/contas/conta1/settings.json" >/dev/null \
+    && [ "$(cat "$6/agentes/prompt-app--inter-falha.md")" = sucesso-b ] \
+    && jq -e ".sessao == \"app--inter-falha\" and .tarefa == \"sucesso-b\"" "$6/agentes/app--inter-falha.json" >/dev/null \
+    && jq -e ".sessao == \"app--inter-falha\" and .tarefa == \"sucesso-b\"" "$6/revisoes/app--inter-falha.json" >/dev/null' \
+  _ "$rc_a" "$rc_b" "$tmp" "$wts" "$raiz" "$estado"
 
 # Recusa de gravar_atomico fora do isolamento sem staging protegido no mesmo filesystem.
 chamar_gravar() {
