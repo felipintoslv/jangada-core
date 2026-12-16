@@ -230,6 +230,7 @@ sem_opcoes_novas() {
 }
 sem_opcoes_diretas() {
   sed -E \
+    -e 's/-P -F \\?#\\?[{]session_id\\?[}] //' \
     -e 's/-e PATH=[^ ]+ //' \
     -e 's/-- .* \\; set-option -w -t [^ ]+ remain-on-exit failed / /' \
     -e 's/\\; set-option -t [^ ]+ @jangada_papel [a-z]+ \\; set-option -t [^ ]+ @jangada_provedor [a-z]+ //' \
@@ -262,9 +263,9 @@ comparar_direto() {
     bash -c '[[ "$1" == *" new-session "* && ( -z "$2" || "$1" == *" attach "* ) ]]' _ "$atual" "${5:-}"
   conferir_do_passo "$tmp/a-$1" "$1" "$1: não chama send-keys" \
     bash -c '! grep -q " send-keys " "$1"' _ "$tmp/a-$1/argv"
-  conferir_do_passo "$tmp/a-$1" "$1" "$1: new-session leva -e PATH=..., comando direto e remain-on-exit failed" \
-    bash -c '[[ "$1" == *" -e PATH="* && "$1" == *" -- "*"jangada-isolar "* && "$1" == *"\\; set-option -w -t =$2: remain-on-exit failed "* ]]' \
-    _ "$atual" "$2"
+  conferir_do_passo "$tmp/a-$1" "$1" "$1: new-session leva -P -F #{session_id}, -e PATH=..., comando direto e remain-on-exit failed" \
+    bash -c '[[ "$1" == *" -e PATH="* && "$1" == *" -- "*"jangada-isolar "* && "$1" == *"\\; set-option -w -t =$2: remain-on-exit failed "* ]] && grep -qE -- "$3" <<<"$1"' \
+    _ "$atual" "$2" '-P -F \\?#\\?[{]session_id\\?[}] '
   conferir_do_passo "$tmp/a-$1" "$1" "$1: o new-session leva a marca $3 $4" \
     bash -c '[[ "$1" == *"$2"* ]]' _ "$atual" "$(marca_esperada "$2" "$3" "$4")"
   conferir_do_passo "$tmp/a-$1" "$1" "$1: fora lançamento direto e opções novas, base e attach ficam intactos" \

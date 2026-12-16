@@ -59,7 +59,16 @@ git -C "$tmp/outro" init -q
 cat >"$tmp/bin/tmux" <<'EOF'
 #!/usr/bin/env bash
 case " $* " in
-  *" has-session "*) exit 1 ;;
+  *" has-session "*)
+    if [[ "${FALSO_TMUX_JA_EXISTE_NA_TRAVA:-0}" != 0 ]]; then
+      n=0
+      [[ -f "$FALSO_DIR/has" ]] && n="$(cat "$FALSO_DIR/has")"
+      n=$((n + 1))
+      printf '%s\n' "$n" >"$FALSO_DIR/has"
+      ((n >= FALSO_TMUX_JA_EXISTE_NA_TRAVA)) && exit 0
+    fi
+    exit 1
+    ;;
   *" send-keys "*)
     printf '%s\n' "$*" >>"$FALSO_DIR/sendkeys"
     exit 99
@@ -71,14 +80,13 @@ case " $* " in
     ;;
   *" new-session "*)
     [[ "${FALSO_TMUX_FALHAR:-0}" == 1 ]] && exit 1
-    if [[ "${FALSO_TMUX_FALHAR_POS:-0}" == 1 ]]; then
-      : >"$FALSO_DIR/sessao-viva"
-      exit 1
-    fi
+    imprimir_id=0
     pasta=""; cmd=(); opcoes=(); modo=opts
     while (($#)); do
       if [[ "$modo" == opts ]]; then
         case "$1" in
+          -P) imprimir_id=1; shift ;;
+          -F) printf '%s\n' "$2" >"$FALSO_DIR/formato"; shift 2 ;;
           -c) pasta="$2"; printf '%s\n' "$2" >"$FALSO_DIR/pasta"; shift 2 ;;
           -e) printf '%s\n' "$2" >>"$FALSO_DIR/ambiente"; shift 2 ;;
           --) modo=cmd; shift ;;
@@ -96,6 +104,12 @@ case " $* " in
         opcoes+=("$1"); shift
       fi
     done
+    if [[ "${FALSO_TMUX_FALHAR_POS:-0}" == 1 ]]; then
+      : >"$FALSO_DIR/sessao-viva"
+      ((imprimir_id)) && printf '$99\n'
+      exit 1
+    fi
+    ((imprimir_id)) && printf '$99\n'
     printf '%s\n' "${cmd[*]}" >>"$FALSO_DIR/digitado"
     printf '%s\n' "${opcoes[*]}" >"$FALSO_DIR/opcoes"
     (cd "$pasta" && "${cmd[@]}")
@@ -129,7 +143,7 @@ chmod +x "$tmp/bin/"* "$jp/bin/jangada-isolar"
 uuid=0123abcd-4567-89ab-cdef-0123456789ab
 # restaurar JSON [env extra...]: grava o estado da sessão "s" e restaura.
 restaurar() {
-  rm -f "$log" "$tmp/pasta" "$tmp/ambiente" "$tmp/digitado" "$tmp/opcoes" "$tmp/sendkeys" "$tmp/killed" "$tmp/sessao-viva" "$invadido" "$estado/s.json" "$tmp/delegar"
+  rm -f "$log" "$tmp/pasta" "$tmp/ambiente" "$tmp/digitado" "$tmp/opcoes" "$tmp/sendkeys" "$tmp/killed" "$tmp/sessao-viva" "$tmp/has" "$tmp/formato" "$invadido" "$estado/s.json" "$tmp/delegar"
   jq -n --arg dir "$tmp/projetos/proj" --argjson extra "$1" \
     '{sessao:"s", dir:$dir, agente:"claude", estado:"interrompido",
       atualizado:(now | todate)} + $extra' >"$estado/s.json"
@@ -301,16 +315,22 @@ conferir "caso 16: conta do registro fora do catálogo é recusada com o motivo"
 conferir "caso 16: a recusa não roda nada" nada_rodou
 rm -f "$revisoes/s.json"
 
-# Caso 17: falha no new-session reverte o estado anterior.
+# Caso 17: falha no new-session antes da criação não chama kill-session e reverte o estado anterior.
 restaurar '{"mensagem":"antes-da-falha"}' FALSO_TMUX_FALHAR=1; rc=$?
-conferir "caso 17: falha no new-session sai com erro e reverte estado para interrompido" \
-  bash -c '[ "$1" != 0 ] && [ "$(jq -r .estado "$2")" = interrompido ] && [ "$(jq -r .mensagem "$2")" = antes-da-falha ] && test ! -e "$3"' \
-  _ "$rc" "$estado/s.json" "$tmp/sendkeys"
+conferir "caso 17: falha no new-session sai com erro sem kill-session e reverte estado para interrompido" \
+  bash -c '[ "$1" != 0 ] && test ! -e "$2/killed" && [ "$(jq -r .estado "$3")" = interrompido ] && [ "$(jq -r .mensagem "$3")" = antes-da-falha ] && test ! -e "$2/sendkeys"' \
+  _ "$rc" "$tmp" "$estado/s.json"
 
-# Caso 18: falha após criar a sessão encerra a sessão órfã e reverte o estado anterior.
+# Caso 18: falha após criar a sessão encerra só o session_id criado e reverte o estado anterior.
 restaurar '{"mensagem":"antes-pos"}' FALSO_TMUX_FALHAR_POS=1; rc=$?
-conferir "caso 18: falha pós new-session chama kill-session e reverte estado para interrompido" \
-  bash -c '[ "$1" != 0 ] && grep -q "kill-session -t =s" "$2/killed" && test ! -e "$2/sessao-viva" && [ "$(jq -r .estado "$3")" = interrompido ] && [ "$(jq -r .mensagem "$3")" = antes-pos ] && test ! -e "$2/sendkeys"' \
+conferir "caso 18: falha pós new-session chama kill-session pelo session_id e reverte estado para interrompido" \
+  bash -c '[ "$1" != 0 ] && grep -qF '\''kill-session -t $99'\'' "$2/killed" && ! grep -qF "=s" "$2/killed" && test ! -e "$2/sessao-viva" && [ "$(jq -r .estado "$3")" = interrompido ] && [ "$(jq -r .mensagem "$3")" = antes-pos ] && test ! -e "$2/sendkeys"' \
+  _ "$rc" "$tmp" "$estado/s.json"
+
+# Caso 19: corrida na trava (sessão aparece antes do new-session) retorna 0 sem alterar estado nem matar sessão.
+restaurar '{"mensagem":"antes-corrida"}' FALSO_TMUX_JA_EXISTE_NA_TRAVA=2; rc=$?
+conferir "caso 19: corrida na trava retorna 0 sem new-session, kill-session ou alteração do estado" \
+  bash -c '[ "$1" = 0 ] && [ "$(cat "$2/has")" = 2 ] && test ! -e "$2/pasta" && test ! -e "$2/killed" && [ "$(jq -r .estado "$3")" = interrompido ] && [ "$(jq -r .mensagem "$3")" = antes-corrida ] && test ! -e "$2/sendkeys"' \
   _ "$rc" "$tmp" "$estado/s.json"
 
 if ((falhas)); then

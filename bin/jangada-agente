@@ -1042,20 +1042,33 @@ if ((sessao_nova)); then
   marca_papel "$sessao" autor "$base_agente"
 
   # 4. Estado e criação do tmux sob a mesma trava de agentes/: evita corrida
-  # com a limpeza de órfãos e com um hook SessionStart rápido. Descritor 9 vai
-  # fechado para o servidor tmux e o cliente não herdarem a trava.
+  # com a limpeza de órfãos, com abertura concorrente e com um hook
+  # SessionStart rápido. Descritor 9 vai fechado para o servidor tmux e o
+  # cliente não herdarem a trava.
   _abrir_sessao() {
-    local pasta_sessao="$1"
+    local pasta_sessao="$1" sessao_id=""
+    if "${JANGADA_TMUX[@]}" has-session -t "=$sessao" 2>/dev/null 9<&-; then
+      return 2
+    fi
     [[ "$pasta_sessao" == *';' ]] && pasta_sessao="${pasta_sessao%;}\\;"
     printf '%s\n' "$registro" | gravar_atomico "$arq_estado" || return 1
-    if ! "${JANGADA_TMUX[@]}" new-session -d -s "$sessao" -c "$pasta_sessao" "${amb_tmux[@]}" -- "${cmd_tmux[@]}" \
-      \; set-option -w -t "=$sessao:" remain-on-exit failed "${marca_tmux[@]}" 9<&-; then
-      "${JANGADA_TMUX[@]}" kill-session -t "=$sessao" >/dev/null 2>&1 9<&- || true
+    if ! sessao_id="$("${JANGADA_TMUX[@]}" new-session -d -s "$sessao" -P -F '#{session_id}' -c "$pasta_sessao" "${amb_tmux[@]}" -- "${cmd_tmux[@]}" \
+      \; set-option -w -t "=$sessao:" remain-on-exit failed "${marca_tmux[@]}" 9<&-)"; then
+      sessao_id="${sessao_id%%$'\n'*}"
+      if [[ "$sessao_id" =~ ^\$[0-9]+$ ]]; then
+        "${JANGADA_TMUX[@]}" kill-session -t "$sessao_id" >/dev/null 2>&1 9<&- || true
+      fi
       rm -f -- "$arq_estado"
       return 1
     fi
   }
-  if ! jangada_com_trava_dir "$estado_dir" _abrir_sessao "$dir"; then
+  abertura_rc=0
+  jangada_com_trava_dir "$estado_dir" _abrir_sessao "$dir" || abertura_rc=$?
+  if ((abertura_rc == 2)); then
+    echo "jangada-agente: a sessão $sessao já existe; nada alterado na sessão existente" >&2
+    desfazer_abertura
+    exit 1
+  elif ((abertura_rc != 0)); then
     echo "jangada-agente: não foi possível criar a sessão $sessao" >&2
     desfazer_abertura
     exit 1

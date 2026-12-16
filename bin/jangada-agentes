@@ -781,7 +781,10 @@ finally:
 ' "$destino" "$modo" "${JANGADA_ESTADO:-}" "${JANGADA_ISOLADO:-}"
   }
   _restaurar_sessao() {
-    local pasta_sessao="$1" anterior novo agora
+    local pasta_sessao="$1" anterior novo agora sessao_id=""
+    if "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null 9<&-; then
+      return 2
+    fi
     [[ -d "$estado_dir" && ! -L "$estado_dir" ]] || return 1
     anterior="$(_ler_estado_seguro "$arq")" || return 1
     agora="$(jangada_data_iso)"
@@ -789,14 +792,21 @@ finally:
       '.estado = $e | .mensagem = $m | .atualizado = $a' <<<"$anterior" 2>/dev/null)" || return 1
     printf '%s\n' "$novo" | _gravar_atomico "$arq" 2>/dev/null || return 1
     [[ "$pasta_sessao" == *';' ]] && pasta_sessao="${pasta_sessao%;}\\;"
-    if ! "${JANGADA_TMUX[@]}" new-session -d -s "$s" -c "$pasta_sessao" "${amb_tmux[@]}" -- "${cmd_tmux[@]}" \
-      \; set-option -w -t "=$s:" remain-on-exit failed "${marca_tmux[@]}" 9<&-; then
-      "${JANGADA_TMUX[@]}" kill-session -t "=$s" >/dev/null 2>&1 9<&- || true
+    if ! sessao_id="$("${JANGADA_TMUX[@]}" new-session -d -s "$s" -P -F '#{session_id}' -c "$pasta_sessao" "${amb_tmux[@]}" -- "${cmd_tmux[@]}" \
+      \; set-option -w -t "=$s:" remain-on-exit failed "${marca_tmux[@]}" 9<&-)"; then
+      sessao_id="${sessao_id%%$'\n'*}"
+      if [[ "$sessao_id" =~ ^\$[0-9]+$ ]]; then
+        "${JANGADA_TMUX[@]}" kill-session -t "$sessao_id" >/dev/null 2>&1 9<&- || true
+      fi
       printf '%s\n' "$anterior" | _gravar_atomico "$arq" 2>/dev/null || true
       return 1
     fi
   }
-  if ! jangada_com_trava_dir "$estado_dir" _restaurar_sessao "$dir"; then
+  local restaurar_rc=0
+  jangada_com_trava_dir "$estado_dir" _restaurar_sessao "$dir" || restaurar_rc=$?
+  if ((restaurar_rc == 2)); then
+    return 0
+  elif ((restaurar_rc != 0)); then
     echo "jangada-agentes: não foi possível restaurar a sessão $s" >&2
     return 1
   fi

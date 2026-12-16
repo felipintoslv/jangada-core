@@ -79,7 +79,15 @@ EOF
 cat >"$tmp/bin/tmux" <<'EOF'
 #!/usr/bin/env bash
 case " $* " in
-  *" has-session "*) exit 1 ;;
+  *" has-session "*)
+    if [[ "${FALSO_TMUX_JA_EXISTE_NA_TRAVA:-0}" != 0 ]]; then
+      n=0
+      [[ -f "$FALSO_DIR/tmux.has" ]] && n="$(cat "$FALSO_DIR/tmux.has")"
+      n=$((n + 1))
+      printf '%s\n' "$n" >"$FALSO_DIR/tmux.has"
+      ((n >= FALSO_TMUX_JA_EXISTE_NA_TRAVA)) && exit 0
+    fi
+    exit 1 ;;
   *" send-keys "*)
     printf '%s\n' "$*" >>"$FALSO_DIR/tmux.sendkeys"
     exit 99 ;;
@@ -89,14 +97,13 @@ case " $* " in
     exit 0 ;;
   *" new-session "*)
     [[ "${FALSO_TMUX_FALHAR:-0}" == 1 ]] && exit 1
-    if [[ "${FALSO_TMUX_FALHAR_POS:-0}" == 1 ]]; then
-      : >"$FALSO_DIR/tmux.sessao-viva"
-      exit 1
-    fi
+    imprimir_id=0
     pasta=""; cmd=(); opcoes=(); modo=opts
     while (($#)); do
       if [[ "$modo" == opts ]]; then
         case "$1" in
+          -P) imprimir_id=1; shift ;;
+          -F) printf '%s\n' "$2" >"$FALSO_DIR/tmux.formato"; shift 2 ;;
           -c) pasta="$2"; printf '%s\n' "$2" >"$FALSO_DIR/tmux.pasta"; shift 2 ;;
           -e) printf '%s\n' "$2" >>"$FALSO_DIR/tmux.ambiente"; shift 2 ;;
           --) modo=cmd; shift ;;
@@ -114,6 +121,12 @@ case " $* " in
         opcoes+=("$1"); shift
       fi
     done
+    if [[ "${FALSO_TMUX_FALHAR_POS:-0}" == 1 ]]; then
+      : >"$FALSO_DIR/tmux.sessao-viva"
+      ((imprimir_id)) && printf '$99\n'
+      exit 1
+    fi
+    ((imprimir_id)) && printf '$99\n'
     printf '%s\0' "${cmd[@]}" >"$FALSO_DIR/tmux.cmd"
     printf '%s\n' "${opcoes[*]}" >"$FALSO_DIR/tmux.opcoes"
     (cd "$pasta" && "${cmd[@]}") ;;
@@ -398,18 +411,33 @@ conferir "falha em registrar-inicio: sem clone, ramo, estado ou confiança órf�
 
 cp "$estado/contas/conta1/settings.json" "$tmp/antes1.json"
 antes=(FALSO_TMUX_FALHAR=1); abrir --agente agy --nome falha-tmux --prompt "teste"; rc=$?; antes=()
-conferir "falha em new-session: aborta, cancela execução e remove revisoes" bash -c '
-  [ "$1" != 0 ] && grep -q "sessao-abortar" "$2" && test ! -e "$3/revisoes/app--falha-tmux.json"' \
-  _ "$rc" "$tmp/projeto.abortado" "$estado"
+conferir "falha em new-session: aborta sem kill-session, cancela execução e remove revisoes" bash -c '
+  [ "$1" != 0 ] && test ! -e "$2/tmux.killed" && grep -q "sessao-abortar" "$2/projeto.abortado" \
+    && test ! -e "$3/revisoes/app--falha-tmux.json"' \
+  _ "$rc" "$tmp" "$estado"
 conferir "falha em new-session: sem clone, ramo, estado ou confiança órfã" checar_limpo falha-tmux
 
 cp "$estado/contas/conta1/settings.json" "$tmp/antes1.json"
 antes=(FALSO_TMUX_FALHAR_POS=1); abrir --agente agy --nome falha-pos --prompt "teste"; rc=$?; antes=()
-conferir "falha pós new-session: chama kill-session, aborta execução e remove revisoes" bash -c '
-  [ "$1" != 0 ] && grep -q "kill-session -t =app--falha-pos" "$2/tmux.killed" \
+conferir "falha pós new-session: chama kill-session pelo session_id, aborta execução e remove revisoes" bash -c '
+  [ "$1" != 0 ] && grep -qF '\''kill-session -t $99'\'' "$2/tmux.killed" \
+    && ! grep -qF "=app--falha-pos" "$2/tmux.killed" \
     && test ! -e "$2/tmux.sessao-viva" && grep -q "sessao-abortar" "$2/projeto.abortado" \
     && test ! -e "$3/revisoes/app--falha-pos.json"' _ "$rc" "$tmp" "$estado"
 conferir "falha pós new-session: sem clone, ramo, estado ou confiança órfã" checar_limpo falha-pos
+
+# Corrida na trava em abertura: sessão surge antes do new-session; não mata nem sobrescreve estado existente.
+cp "$estado/contas/conta1/settings.json" "$tmp/antes1.json"
+printf '{"estado":"trabalhando","mensagem":"sessao-ativa"}\n' >"$estado/agentes/app--corrida.json"
+antes=(FALSO_TMUX_JA_EXISTE_NA_TRAVA=3); abrir --agente agy --nome corrida --prompt "teste"; rc=$?; antes=()
+conferir "corrida na trava em abertura: não cria nem mata sessão e preserva estado existente" bash -c '
+  [ "$1" != 0 ] && grep -q "já existe" "$2/saida" && [ "$(cat "$2/tmux.has")" = 3 ] \
+    && test ! -e "$2/tmux.pasta" && test ! -e "$2/tmux.killed" \
+    && [ "$(cat "$3/agentes/app--corrida.json")" = "{\"estado\":\"trabalhando\",\"mensagem\":\"sessao-ativa\"}" ] \
+    && test ! -e "$3/revisoes/app--corrida.json" && test ! -e "$4/corrida" \
+    && ! git -C "$5" show-ref --verify --quiet refs/heads/agente/corrida' \
+  _ "$rc" "$tmp" "$estado" "$wts" "$raiz"
+rm -f "$estado/agentes/app--corrida.json"
 
 # Pasta preexistente sem .git no caminho do worktree é preservada intacta na recusa.
 mkdir -p "$wts/preexistente"
@@ -438,12 +466,18 @@ rodar FALSO_CONFIANCA_FALHAR=1 "$core/bin/jangada-agentes" --restaurar app--t1; 
 conferir "restauração com falha em registrar-inicio: retorna erro sem abrir sessão e mantém estado" bash -c '
   [ "$1" != 0 ] && test ! -e "$2/tmux.pasta" && [ "$(cat "$3")" = "$4" ]' _ "$rc" "$tmp" "$estado/agentes/app--t1.json" "$antes_estado"
 rodar FALSO_TMUX_FALHAR=1 "$core/bin/jangada-agentes" --restaurar app--t1; rc=$?
-conferir "restauração com falha em new-session: retorna erro e restaura estado anterior" bash -c '
-  [ "$1" != 0 ] && [ "$(cat "$2")" = "$3" ]' _ "$rc" "$estado/agentes/app--t1.json" "$antes_estado"
+conferir "restauração com falha em new-session: retorna erro sem kill-session e restaura estado anterior" bash -c '
+  [ "$1" != 0 ] && test ! -e "$2/tmux.killed" && [ "$(cat "$3")" = "$4" ]' _ "$rc" "$tmp" "$estado/agentes/app--t1.json" "$antes_estado"
 rodar FALSO_TMUX_FALHAR_POS=1 "$core/bin/jangada-agentes" --restaurar app--t1; rc=$?
-conferir "restauração com falha pós new-session: chama kill-session e restaura estado anterior" bash -c '
-  [ "$1" != 0 ] && grep -q "kill-session -t =app--t1" "$2/tmux.killed" \
+conferir "restauração com falha pós new-session: chama kill-session pelo session_id e restaura estado anterior" bash -c '
+  [ "$1" != 0 ] && grep -qF '\''kill-session -t $99'\'' "$2/tmux.killed" \
+    && ! grep -qF "=app--t1" "$2/tmux.killed" \
     && test ! -e "$2/tmux.sessao-viva" && [ "$(cat "$3")" = "$4" ]' \
+  _ "$rc" "$tmp" "$estado/agentes/app--t1.json" "$antes_estado"
+rodar FALSO_TMUX_JA_EXISTE_NA_TRAVA=2 "$core/bin/jangada-agentes" --restaurar app--t1; rc=$?
+conferir "restauração com corrida na trava: retorna 0 sem new-session, kill-session ou alteração do estado" bash -c '
+  [ "$1" = 0 ] && [ "$(cat "$2/tmux.has")" = 2 ] && test ! -e "$2/tmux.pasta" \
+    && test ! -e "$2/tmux.killed" && [ "$(cat "$3")" = "$4" ]' \
   _ "$rc" "$tmp" "$estado/agentes/app--t1.json" "$antes_estado"
 
 # Teste com tmux real em servidor privado (TMUX_TMPDIR temporário, nunca -L jangada do dono).
