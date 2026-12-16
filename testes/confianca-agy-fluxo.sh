@@ -169,8 +169,10 @@ fi
 # Caso 3: raiz autorizada antes da criação.
 so_raiz
 abrir --nome nova2
-conferir "caso 3: worktree novo herda a confiança da raiz" \
-  jqok -e --arg r "$raiz" --arg w "$wts/nova2" '.trustedWorkspaces == [$r, $w]' "$conf_agy"
+if ((autoridade)); then
+  conferir "caso 3: worktree novo herda a confiança da raiz" \
+    jqok -e --arg r "$raiz" --arg w "$wts/nova2" '.trustedWorkspaces == [$r, $w]' "$conf_agy"
+fi
 conferir "caso 3: guarda o settings.json original" test -f "$conf_agy.jangada-orig"
 
 # Caso 4: raiz autorizada depois da criação; o reaproveitamento sincroniza

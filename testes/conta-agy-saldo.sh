@@ -32,7 +32,7 @@ exit 0
 EOF
 cat >"$tmp/bin/tmux" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "$*" >>"$FALSO_DIR/tmux.log"
+printf '%s\n' "${*//$'\n'/ }" >>"$FALSO_DIR/tmux.log"
 case " $* " in
   *" has-session "*) [[ -e "$FALSO_DIR/sessao-viva" ]]; exit ;;
 esac

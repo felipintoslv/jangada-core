@@ -9,11 +9,11 @@ testes/contratos/registros.json (nome, tipo e obrigatoriedade de cada campo,
 e dos campos internos de objetos e de listas de objetos), e cada campo da
 tabela precisa estar citado na seção do documento.
 
-O jangada-projeto é trocado por um falso: registrar a execução da sessão exige
-controlador fora do isolamento, e o teste precisa dar o mesmo resultado dentro
-e fora dele. Pelo mesmo motivo o código de saída do jangada-agente não é
-conferido: o SESSAO.json já está gravado quando a preservação do pedido, que
-vem depois, recusa dentro do isolamento.
+O jangada-projeto e o subcomando registrar-inicio de orquestracao/confianca.py
+são trocados por falsos na cópia temporária: registrar a execução e a abertura
+da sessão exige controlador fora do isolamento, e o teste precisa dar o mesmo
+resultado dentro e fora dele. Os demais subcomandos de confianca.py continuam
+delegando ao arquivo real.
 
 Uso: testes/contratos-registros.py
 """
@@ -202,16 +202,25 @@ class Gerador:
         self.projeto = tmp / 'projeto'
         self.estado = tmp / 'estado/jangada'
         self.worktree = tmp / 'worktrees/projeto/tarefa'
-        for pasta in (self.arvore / 'bin', self.falso, self.projeto, self.estado, tmp / 'bin',
-                      tmp / 'config/jangada', tmp / 'cache', tmp / 'run',
+        for pasta in (self.arvore / 'bin', self.arvore / 'orquestracao', self.falso, self.projeto, self.estado,
+                      tmp / 'bin', tmp / 'config/jangada', tmp / 'cache', tmp / 'run',
                       self.casa / '.gemini/antigravity-cli/log', self.casa / '.gemini/config'):
             pasta.mkdir(parents=True)
         for origem in RAIZ.iterdir():
-            if origem.name != 'bin' and not origem.name.startswith('.'):
+            if origem.name not in ('bin', 'orquestracao') and not origem.name.startswith('.'):
                 (self.arvore / origem.name).symlink_to(origem)
         for origem in (RAIZ / 'bin').iterdir():
             if origem.name != 'jangada-projeto':
                 (self.arvore / 'bin' / origem.name).symlink_to(origem)
+        for origem in (RAIZ / 'orquestracao').iterdir():
+            if origem.name != 'confianca.py':
+                (self.arvore / 'orquestracao' / origem.name).symlink_to(origem)
+        (self.arvore / 'orquestracao/confianca.py').write_text(
+            'import os, sys\n'
+            'if len(sys.argv) > 1 and sys.argv[1] == "registrar-inicio":\n'
+            '    sys.exit(0)\n'
+            f'os.execv(sys.executable, [sys.executable, {str(RAIZ / "orquestracao/confianca.py")!r}, *sys.argv[1:]])\n',
+            encoding='utf-8')
         for arquivo, de, para in trocas:
             destino = self.arvore / arquivo
             texto = destino.read_text(encoding='utf-8')

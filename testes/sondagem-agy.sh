@@ -198,6 +198,8 @@ if evento == "PreToolUse":
         print(json.dumps({"decision": "allow", "reason": "liberado pela sondagem"}))
     else:
         print(json.dumps({"decision": "ask", "reason": "padrao da sondagem"}))
+else:
+    print("{}")
 PY
 chmod 755 "$nova_home/.local/bin/sondagem-hook.py"
 
@@ -325,6 +327,7 @@ print(f"PostToolUse={post}")
 assert any("ls" in c for c in pre), "ls ausente em PreToolUse"
 assert any("SONDAGEM_NEGAR" in c for c in pre), "SONDAGEM_NEGAR ausente em PreToolUse"
 assert not any("SONDAGEM_NEGAR" in c for c in post), "SONDAGEM_NEGAR não deveria aparecer em PostToolUse"
+assert not any("SONDAGEM_ALLOW" in c for c in post), "SONDAGEM_ALLOW não deveria aparecer em PostToolUse"
 PY
 
 secao "3. TUI em tmux privado com ask_question e leitura de transcript.jsonl"
@@ -351,6 +354,8 @@ done
 if ((ask_pre)); then
   ok "TUI: PreToolUse de ask_question observado"
   sleep 1
+  tm send-keys -t =tui3: Enter
+  sleep 2
   tm send-keys -t =tui3: Enter
   ask_post=0
   for _ in $(seq 1 60); do
