@@ -64,8 +64,17 @@ case " $* " in
     printf '%s\n' "$*" >>"$FALSO_DIR/sendkeys"
     exit 99
     ;;
+  *" kill-session "*)
+    printf '%s\n' "$*" >>"$FALSO_DIR/killed"
+    rm -f "$FALSO_DIR/sessao-viva"
+    exit 0
+    ;;
   *" new-session "*)
     [[ "${FALSO_TMUX_FALHAR:-0}" == 1 ]] && exit 1
+    if [[ "${FALSO_TMUX_FALHAR_POS:-0}" == 1 ]]; then
+      : >"$FALSO_DIR/sessao-viva"
+      exit 1
+    fi
     pasta=""; cmd=(); opcoes=(); modo=opts
     while (($#)); do
       if [[ "$modo" == opts ]]; then
@@ -120,7 +129,7 @@ chmod +x "$tmp/bin/"* "$jp/bin/jangada-isolar"
 uuid=0123abcd-4567-89ab-cdef-0123456789ab
 # restaurar JSON [env extra...]: grava o estado da sessão "s" e restaura.
 restaurar() {
-  rm -f "$log" "$tmp/pasta" "$tmp/ambiente" "$tmp/digitado" "$tmp/opcoes" "$tmp/sendkeys" "$invadido" "$estado/s.json" "$tmp/delegar"
+  rm -f "$log" "$tmp/pasta" "$tmp/ambiente" "$tmp/digitado" "$tmp/opcoes" "$tmp/sendkeys" "$tmp/killed" "$tmp/sessao-viva" "$invadido" "$estado/s.json" "$tmp/delegar"
   jq -n --arg dir "$tmp/projetos/proj" --argjson extra "$1" \
     '{sessao:"s", dir:$dir, agente:"claude", estado:"interrompido",
       atualizado:(now | todate)} + $extra' >"$estado/s.json"
@@ -297,6 +306,12 @@ restaurar '{"mensagem":"antes-da-falha"}' FALSO_TMUX_FALHAR=1; rc=$?
 conferir "caso 17: falha no new-session sai com erro e reverte estado para interrompido" \
   bash -c '[ "$1" != 0 ] && [ "$(jq -r .estado "$2")" = interrompido ] && [ "$(jq -r .mensagem "$2")" = antes-da-falha ] && test ! -e "$3"' \
   _ "$rc" "$estado/s.json" "$tmp/sendkeys"
+
+# Caso 18: falha após criar a sessão encerra a sessão órfã e reverte o estado anterior.
+restaurar '{"mensagem":"antes-pos"}' FALSO_TMUX_FALHAR_POS=1; rc=$?
+conferir "caso 18: falha pós new-session chama kill-session e reverte estado para interrompido" \
+  bash -c '[ "$1" != 0 ] && grep -q "kill-session -t =s" "$2/killed" && test ! -e "$2/sessao-viva" && [ "$(jq -r .estado "$3")" = interrompido ] && [ "$(jq -r .mensagem "$3")" = antes-pos ] && test ! -e "$2/sendkeys"' \
+  _ "$rc" "$tmp" "$estado/s.json"
 
 if ((falhas)); then
   echo "$falhas falha(s); saídas em $tmp (mantido)"

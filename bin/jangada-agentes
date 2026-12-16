@@ -162,16 +162,154 @@ restauravel() {
   [[ -n "$agente" && "$agente" != par && -n "$dir" && -d "$dir" ]]
 }
 
+# Lê arquivo de estado JSON sem seguir links simbólicos, exigindo arquivo
+# regular de até 1 MiB.
+ler_estado_seguro() {
+  python3 -I -c 'import json, os, stat, sys
+caminho = sys.argv[1]
+fd = os.open(caminho, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+        sys.exit(1)
+    with os.fdopen(fd, "rb") as arq:
+        fd = -1
+        dados = arq.read(1048577)
+    if len(dados) > 1048576:
+        sys.exit(1)
+    obj = json.loads(dados.decode("utf-8"))
+    if not isinstance(obj, dict):
+        sys.exit(1)
+    sys.stdout.write(dados.decode("utf-8"))
+finally:
+    if fd >= 0:
+        os.close(fd)
+' "$1" 2>/dev/null
+}
+
+# Grava stdin em DESTINO sem TOCTOU: valida o diretório por O_NOFOLLOW, cria o
+# temporário com O_CREAT|O_EXCL|O_NOFOLLOW em revisoes/.tmp fora do isolamento
+# (ou no próprio diretório se isolado ou em outro filesystem), sincroniza e
+# publica com os.replace por descritores. Uso: gravar_atomico DESTINO [MODO].
+gravar_atomico() {
+  local destino="$1" modo="${2:-}"
+  python3 -I - "$destino" "$modo" "${JANGADA_ESTADO:-}" "${JANGADA_ISOLADO:-}" <<'PY'
+import os
+import secrets
+import sys
+
+destino = os.path.abspath(sys.argv[1])
+modo = int(sys.argv[2], 8) if sys.argv[2] else 0o644
+estado = sys.argv[3]
+isolado = sys.argv[4]
+pasta, nome_destino = os.path.split(destino)
+if not nome_destino or nome_destino in (".", ".."):
+    sys.exit("jangada-agentes: destino inválido para gravação atômica")
+
+dados = sys.stdin.buffer.read()
+dst_fd = -1
+staging_fd = -1
+nome_tmp = None
+use_fd = -1
+fd = -1
+try:
+    if os.path.realpath(pasta) != pasta:
+        sys.exit(f"jangada-agentes: pasta atravessa link simbólico: {pasta}")
+    dst_fd = os.open(pasta, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    st_dst = os.fstat(dst_fd)
+    if st_dst.st_uid != os.getuid():
+        sys.exit(f"jangada-agentes: pasta pertence a outro usuário: {pasta}")
+
+    if not isolado and estado:
+        estado_abs = os.path.abspath(estado)
+        if os.path.realpath(estado_abs) != estado_abs:
+            sys.exit(f"jangada-agentes: estado atravessa link simbólico: {estado_abs}")
+        rev_dir = os.path.join(estado_abs, "revisoes")
+        tmp_dir = os.path.join(rev_dir, ".tmp")
+        for p in (rev_dir, tmp_dir):
+            if os.path.islink(p):
+                sys.exit(f"jangada-agentes: pasta protegida é link simbólico: {p}")
+            try:
+                os.mkdir(p, 0o700)
+            except FileExistsError:
+                pass
+            if os.path.islink(p) or os.path.realpath(p) != p:
+                sys.exit(f"jangada-agentes: pasta protegida atravessa link simbólico: {p}")
+        cand_fd = os.open(tmp_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            st_cand = os.fstat(cand_fd)
+            if st_cand.st_uid != os.getuid():
+                sys.exit(f"jangada-agentes: pasta protegida pertence a outro usuário: {tmp_dir}")
+            if st_cand.st_dev == st_dst.st_dev:
+                staging_fd = cand_fd
+                cand_fd = -1
+        finally:
+            if cand_fd >= 0:
+                os.close(cand_fd)
+
+    use_fd = staging_fd if staging_fd >= 0 else dst_fd
+    for _ in range(32):
+        cand = f".tmp-{os.getpid()}-{secrets.token_hex(8)}"
+        try:
+            fd = os.open(
+                cand,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                modo,
+                dir_fd=use_fd,
+            )
+            nome_tmp = cand
+            break
+        except FileExistsError:
+            continue
+    if fd < 0 or nome_tmp is None:
+        sys.exit("jangada-agentes: não foi possível criar temporário exclusivo")
+    view = memoryview(dados)
+    escrito = 0
+    while escrito < len(view):
+        n = os.write(fd, view[escrito:])
+        if n <= 0:
+            raise OSError("escrita incompleta")
+        escrito += n
+    os.fsync(fd)
+    os.close(fd)
+    fd = -1
+    os.replace(nome_tmp, nome_destino, src_dir_fd=use_fd, dst_dir_fd=dst_fd)
+    nome_tmp = None
+except OSError as erro:
+    sys.exit(f"jangada-agentes: falha na gravação atômica de {destino}: {erro}")
+finally:
+    if fd >= 0:
+        os.close(fd)
+    if nome_tmp is not None and use_fd >= 0:
+        try:
+            os.unlink(nome_tmp, dir_fd=use_fd)
+        except OSError:
+            pass
+    if staging_fd >= 0:
+        os.close(staging_fd)
+    if dst_fd >= 0:
+        os.close(dst_fd)
+PY
+}
+
 # A trava é a mesma do jangada-hook-claude: leitura, alteração e troca do
 # arquivo acontecem sem outro processo no meio, senão um sobrescreve o campo
 # que o outro acabou de gravar.
 marcar() {
-  local arq="$1" tmp
-  local agora
+  local arq="$1" novo_estado="$2" nova_msg="$3" agora dir_arq
+  dir_arq="$(dirname -- "$arq")"
   agora="$(jangada_data_iso)"
-  tmp="$(mktemp "$arq.XXXXXX" 2>/dev/null)" || return 0
-  jangada_alterar_estado "$arq" "$tmp" --arg e "$2" --arg m "$3" --arg a "$agora" \
-    '.estado = $e | .mensagem = $m | .atualizado = $a' || rm -f "$tmp"
+  _aplicar_marcar() {
+    local anterior novo
+    anterior="$(ler_estado_seguro "$arq")" || return 1
+    novo="$(jq --arg e "$novo_estado" --arg m "$nova_msg" --arg a "$agora" \
+      '.estado = $e | .mensagem = $m | .atualizado = $a' <<<"$anterior" 2>/dev/null)" || return 1
+    printf '%s\n' "$novo" | gravar_atomico "$arq" 2>/dev/null
+  }
+  if jangada_com_trava_dir "$dir_arq" _aplicar_marcar; then
+    jangada_avisar_interface estado-sessao
+  fi
+  return 0
 }
 
 # Pasta em que uma sessão restaurada pode abrir. O caminho vem do estado, que o
@@ -203,11 +341,11 @@ pasta_restauravel() {
 }
 
 # Protocolo refeito das fontes do repositório para a sessão restaurada, como o
-# jangada-agente monta: grava a cópia atômica (mv -fT troca link simbólico em
-# vez de segui-lo) e preenche PROTOCOLO_ARQ e PROTOCOLO_TEXTO em memória, sem
+# jangada-agente monta: grava a cópia atômica (os.replace troca link simbólico
+# em vez de segui-lo) e preenche PROTOCOLO_ARQ e PROTOCOLO_TEXTO em memória, sem
 # reler da pasta agentes/ fora do isolamento.
 refazer_protocolo() {
-  local s="$1" dir="$2" delegar="$3" revisor="$4" base tmp texto
+  local s="$1" dir="$2" delegar="$3" revisor="$4" base texto
   PROTOCOLO_ARQ=""
   PROTOCOLO_TEXTO=""
   [[ "${5:-}" == codex ]] && delegar=codex
@@ -229,9 +367,7 @@ refazer_protocolo() {
     texto+=$'\n\n'"$(printf 'Revisão indisponível: %s não instalado. Execute os testes obrigatórios e o jangada-validar. Informe a revisão pendente; não declare aprovação.' \
       "$revisor")"
   fi
-  tmp="$(mktemp "$estado_dir/.protocolo-$s.XXXXXX")" || return 1
-  printf '%s\n' "$texto" >"$tmp" 2>/dev/null || { rm -f -- "$tmp"; return 1; }
-  mv -fT -- "$tmp" "$estado_dir/protocolo-$s.md" 2>/dev/null || { rm -f -- "$tmp"; return 1; }
+  printf '%s\n' "$texto" | gravar_atomico "$estado_dir/protocolo-$s.md" 2>/dev/null || return 1
   PROTOCOLO_ARQ="$estado_dir/protocolo-$s.md"
   PROTOCOLO_TEXTO="$texto"
 }
@@ -546,25 +682,119 @@ finally:
   marca_papel "$s" autor "$base"
   python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" registrar-inicio "$JANGADA_ESTADO" "$s" \
     || { echo "retomada bloqueada: falha ao preservar contexto; trabalho mantido" >&2; return 1; }
+  _gravar_atomico() {
+    local destino="$1" modo="${2:-}"
+    python3 -I - "$destino" "$modo" "${JANGADA_ESTADO:-}" "${JANGADA_ISOLADO:-}" <<'PY'
+import os
+import secrets
+import sys
+
+destino = os.path.abspath(sys.argv[1])
+modo = int(sys.argv[2], 8) if sys.argv[2] else 0o644
+estado = sys.argv[3]
+isolado = sys.argv[4]
+pasta, nome_destino = os.path.split(destino)
+if not nome_destino or nome_destino in (".", ".."):
+    sys.exit(1)
+
+dados = sys.stdin.buffer.read()
+dst_fd = -1
+staging_fd = -1
+nome_tmp = None
+use_fd = -1
+fd = -1
+try:
+    if os.path.realpath(pasta) != pasta:
+        sys.exit(1)
+    dst_fd = os.open(pasta, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    st_dst = os.fstat(dst_fd)
+    if st_dst.st_uid != os.getuid():
+        sys.exit(1)
+
+    if not isolado and estado:
+        estado_abs = os.path.abspath(estado)
+        if os.path.realpath(estado_abs) != estado_abs:
+            sys.exit(1)
+        rev_dir = os.path.join(estado_abs, "revisoes")
+        tmp_dir = os.path.join(rev_dir, ".tmp")
+        for p in (rev_dir, tmp_dir):
+            if os.path.islink(p):
+                sys.exit(1)
+            try:
+                os.mkdir(p, 0o700)
+            except FileExistsError:
+                pass
+            if os.path.islink(p) or os.path.realpath(p) != p:
+                sys.exit(1)
+        cand_fd = os.open(tmp_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            st_cand = os.fstat(cand_fd)
+            if st_cand.st_uid != os.getuid():
+                sys.exit(1)
+            if st_cand.st_dev == st_dst.st_dev:
+                staging_fd = cand_fd
+                cand_fd = -1
+        finally:
+            if cand_fd >= 0:
+                os.close(cand_fd)
+
+    use_fd = staging_fd if staging_fd >= 0 else dst_fd
+    for _ in range(32):
+        cand = f".tmp-{os.getpid()}-{secrets.token_hex(8)}"
+        try:
+            fd = os.open(
+                cand,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                modo,
+                dir_fd=use_fd,
+            )
+            nome_tmp = cand
+            break
+        except FileExistsError:
+            continue
+    if fd < 0 or nome_tmp is None:
+        sys.exit(1)
+    view = memoryview(dados)
+    escrito = 0
+    while escrito < len(view):
+        n = os.write(fd, view[escrito:])
+        if n <= 0:
+            raise OSError("escrita incompleta")
+        escrito += n
+    os.fsync(fd)
+    os.close(fd)
+    fd = -1
+    os.replace(nome_tmp, nome_destino, src_dir_fd=use_fd, dst_dir_fd=dst_fd)
+    nome_tmp = None
+except OSError:
+    sys.exit(1)
+finally:
+    if fd >= 0:
+        os.close(fd)
+    if nome_tmp is not None and use_fd >= 0:
+        try:
+            os.unlink(nome_tmp, dir_fd=use_fd)
+        except OSError:
+            pass
+    if staging_fd >= 0:
+        os.close(staging_fd)
+    if dst_fd >= 0:
+        os.close(dst_fd)
+PY
+  }
   _restaurar_sessao() {
-    local pasta_sessao="$1" anterior novo tmp agora
+    local pasta_sessao="$1" anterior novo agora
     [[ -d "$estado_dir" && ! -L "$estado_dir" ]] || return 1
     anterior="$(_ler_estado_seguro "$arq")" || return 1
     agora="$(jangada_data_iso)"
     novo="$(jq --arg e iniciado --arg m restaurada --arg a "$agora" \
       '.estado = $e | .mensagem = $m | .atualizado = $a' <<<"$anterior" 2>/dev/null)" || return 1
-    tmp="$(mktemp "$estado_dir/.estado-$s.XXXXXX")" || return 1
-    if ! printf '%s\n' "$novo" >"$tmp" 2>/dev/null || ! mv -fT -- "$tmp" "$arq" 2>/dev/null; then
-      rm -f -- "$tmp"
-      return 1
-    fi
+    printf '%s\n' "$novo" | _gravar_atomico "$arq" 2>/dev/null || return 1
     [[ "$pasta_sessao" == *';' ]] && pasta_sessao="${pasta_sessao%;}\\;"
     if ! "${JANGADA_TMUX[@]}" new-session -d -s "$s" -c "$pasta_sessao" "${amb_tmux[@]}" -- "${cmd_tmux[@]}" \
       \; set-option -w -t "=$s:" remain-on-exit failed "${marca_tmux[@]}" 9<&-; then
-      if tmp="$(mktemp "$estado_dir/.estado-$s.XXXXXX" 2>/dev/null)"; then
-        printf '%s\n' "$anterior" >"$tmp" 2>/dev/null \
-          && mv -fT -- "$tmp" "$arq" 2>/dev/null || rm -f -- "$tmp"
-      fi
+      "${JANGADA_TMUX[@]}" kill-session -t "=$s" >/dev/null 2>&1 9<&- || true
+      printf '%s\n' "$anterior" | _gravar_atomico "$arq" 2>/dev/null || true
       return 1
     fi
   }
@@ -580,16 +810,23 @@ finally:
 # no fim, sem repetição seguida.
 historico="$estado_dir/foco.historico"
 registrar_foco() {
-  local ultimo="" tmp
+  local ultimo="" conteudo nl=$'\n'
   [[ -d "$estado_dir" && ! -L "$estado_dir" && ! -L "$historico" ]] || return 0
-  [[ -f "$historico" ]] && ultimo="$(tail -n1 "$historico")"
-  [[ "$ultimo" == "$1" ]] && return 0
-  tmp="$(mktemp "$estado_dir/.foco.XXXXXX" 2>/dev/null)" || return 0
-  if { [[ -f "$historico" ]] && tail -n 19 "$historico"; printf '%s\n' "$1"; } >"$tmp" 2>/dev/null; then
-    mv -fT -- "$tmp" "$historico" 2>/dev/null || rm -f -- "$tmp"
-  else
-    rm -f -- "$tmp"
+  if [[ -f "$historico" ]]; then
+    ultimo="$(tail -n1 -- "$historico" 2>/dev/null || true)"
   fi
+  [[ "$ultimo" == "$1" ]] && return 0
+  if [[ -f "$historico" && ! -L "$historico" ]]; then
+    conteudo="$(tail -n 19 -- "$historico" 2>/dev/null || true)"
+    if [[ -n "$conteudo" ]]; then
+      conteudo+="${nl}$1"
+    else
+      conteudo="$1"
+    fi
+  else
+    conteudo="$1"
+  fi
+  printf '%s\n' "$conteudo" | gravar_atomico "$historico" 2>/dev/null || true
 }
 
 anterior() {

@@ -88,20 +88,109 @@ marca_papel() {
   marca_tmux=(\; set-option -t "=$1:" @jangada_papel "$2" \; set-option -t "=$1:" @jangada_provedor "$3")
 }
 
-# Grava stdin em DESTINO por temporário e mv -fT, sem seguir links simbólicos.
+# Grava stdin em DESTINO sem TOCTOU: valida o diretório por O_NOFOLLOW, cria o
+# temporário com O_CREAT|O_EXCL|O_NOFOLLOW em revisoes/.tmp fora do isolamento
+# (ou no próprio diretório se isolado ou em outro filesystem), sincroniza e
+# publica com os.replace por descritores. Uso: gravar_atomico DESTINO [MODO].
 gravar_atomico() {
-  local destino="$1" pasta tmp
-  pasta="$(dirname -- "$destino")"
-  [[ -d "$pasta" && ! -L "$pasta" ]] || { echo "jangada-agente: pasta inválida ou link simbólico: $pasta" >&2; return 1; }
-  tmp="$(mktemp "$pasta/.tmp-$(basename -- "$destino").XXXXXX")" || return 1
-  if ! cat >"$tmp"; then
-    rm -f -- "$tmp"
-    return 1
-  fi
-  if ! mv -fT -- "$tmp" "$destino"; then
-    rm -f -- "$tmp"
-    return 1
-  fi
+  local destino="$1" modo="${2:-}"
+  python3 -I - "$destino" "$modo" "${JANGADA_ESTADO:-}" "${JANGADA_ISOLADO:-}" <<'PY'
+import os
+import secrets
+import sys
+
+destino = os.path.abspath(sys.argv[1])
+modo = int(sys.argv[2], 8) if sys.argv[2] else 0o644
+estado = sys.argv[3]
+isolado = sys.argv[4]
+pasta, nome_destino = os.path.split(destino)
+if not nome_destino or nome_destino in (".", ".."):
+    sys.exit("jangada-agente: destino inválido para gravação atômica")
+
+dados = sys.stdin.buffer.read()
+dst_fd = -1
+staging_fd = -1
+nome_tmp = None
+use_fd = -1
+fd = -1
+try:
+    if os.path.realpath(pasta) != pasta:
+        sys.exit(f"jangada-agente: pasta atravessa link simbólico: {pasta}")
+    dst_fd = os.open(pasta, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    st_dst = os.fstat(dst_fd)
+    if st_dst.st_uid != os.getuid():
+        sys.exit(f"jangada-agente: pasta pertence a outro usuário: {pasta}")
+
+    if not isolado and estado:
+        estado_abs = os.path.abspath(estado)
+        if os.path.realpath(estado_abs) != estado_abs:
+            sys.exit(f"jangada-agente: estado atravessa link simbólico: {estado_abs}")
+        rev_dir = os.path.join(estado_abs, "revisoes")
+        tmp_dir = os.path.join(rev_dir, ".tmp")
+        for p in (rev_dir, tmp_dir):
+            if os.path.islink(p):
+                sys.exit(f"jangada-agente: pasta protegida é link simbólico: {p}")
+            try:
+                os.mkdir(p, 0o700)
+            except FileExistsError:
+                pass
+            if os.path.islink(p) or os.path.realpath(p) != p:
+                sys.exit(f"jangada-agente: pasta protegida atravessa link simbólico: {p}")
+        cand_fd = os.open(tmp_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            st_cand = os.fstat(cand_fd)
+            if st_cand.st_uid != os.getuid():
+                sys.exit(f"jangada-agente: pasta protegida pertence a outro usuário: {tmp_dir}")
+            if st_cand.st_dev == st_dst.st_dev:
+                staging_fd = cand_fd
+                cand_fd = -1
+        finally:
+            if cand_fd >= 0:
+                os.close(cand_fd)
+
+    use_fd = staging_fd if staging_fd >= 0 else dst_fd
+    for _ in range(32):
+        cand = f".tmp-{os.getpid()}-{secrets.token_hex(8)}"
+        try:
+            fd = os.open(
+                cand,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                modo,
+                dir_fd=use_fd,
+            )
+            nome_tmp = cand
+            break
+        except FileExistsError:
+            continue
+    if fd < 0 or nome_tmp is None:
+        sys.exit("jangada-agente: não foi possível criar temporário exclusivo")
+    view = memoryview(dados)
+    escrito = 0
+    while escrito < len(view):
+        n = os.write(fd, view[escrito:])
+        if n <= 0:
+            raise OSError("escrita incompleta")
+        escrito += n
+    os.fsync(fd)
+    os.close(fd)
+    fd = -1
+    os.replace(nome_tmp, nome_destino, src_dir_fd=use_fd, dst_dir_fd=dst_fd)
+    nome_tmp = None
+except OSError as erro:
+    sys.exit(f"jangada-agente: falha na gravação atômica de {destino}: {erro}")
+finally:
+    if fd >= 0:
+        os.close(fd)
+    if nome_tmp is not None and use_fd >= 0:
+        try:
+            os.unlink(nome_tmp, dir_fd=use_fd)
+        except OSError:
+            pass
+    if staging_fd >= 0:
+        os.close(staging_fd)
+    if dst_fd >= 0:
+        os.close(dst_fd)
+PY
 }
 
 # Divide argumentos em estilo shell sem eval, devolvendo em dividir_args_res.
@@ -439,31 +528,43 @@ if ((!anexar)); then
   fi
 fi
 
-# Desfaz a pasta e o ramo criados por esta chamada, quando a sessão é
-# recusada depois deles.
+# Desfaz a pasta (somente se criada por esta chamada) e o ramo novo criados
+# por esta chamada, quando a sessão é recusada depois deles.
 desfazer_worktree() {
-  ((worktree_novo)) || return 0
-  rm -rf -- "$worktree" || return 0
+  if ((worktree_criado)); then
+    rm -rf -- "$worktree" || true
+  fi
   if ((ramo_novo)); then git -C "$raiz" branch -d "$ramo" || true; fi
 }
 
 # A pasta da sessão é um clone próprio (jangada_clone_criar), com o ramo na
 # ponta que ele tem na raiz. Clone que falha no meio não fica para trás: a
-# pasta seguinte seria tomada por sessão reaproveitada.
+# pasta seguinte seria tomada por sessão reaproveitada. Nunca remove pasta que
+# já existia antes desta chamada.
 criar_clone() {
   local inicio ponta=""
-  [[ ! -e "$worktree" ]] || { echo "jangada-agente: $worktree já existe" >&2; desfazer_worktree; exit 1; }
+  [[ ! -e "$worktree" && ! -L "$worktree" ]] || {
+    echo "jangada-agente: $worktree já existe" >&2
+    desfazer_worktree
+    exit 1
+  }
   inicio="$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "refs/heads/$1^{commit}")" \
     || { echo "jangada-agente: o ramo $1 não tem commit em $raiz" >&2; desfazer_worktree; exit 1; }
   [[ "$base" == HEAD ]] || ponta="$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "refs/heads/$base^{commit}" || true)"
   if ! jangada_clone_criar "$raiz" "$worktree" "$1" "$inicio" "$base" "$ponta"; then
+    # Só remove se esta chamada chegou a iniciar um clone novo ali; se a pasta
+    # apareceu por fora sem .git, preserva intacta.
+    if [[ -d "$worktree" && ! -L "$worktree" && -d "$worktree/.git" ]]; then
+      rm -rf -- "$worktree" || true
+    fi
     desfazer_worktree
     echo "jangada-agente: não foi possível criar o clone da sessão em $worktree" >&2
     exit 1
   fi
+  worktree_criado=1
 }
 
-dir="$raiz"; worktree=""; ramo=""; base=""; worktree_novo=0; ramo_novo=0
+dir="$raiz"; worktree=""; ramo=""; base=""; worktree_criado=0; ramo_novo=0
 if ((eh_git)) && [[ -n "$nome" ]]; then
   worktree="$JANGADA_WORKTREES/$repo/$nome"
   ramo="agente/$nome"
@@ -472,7 +573,7 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
   ((anexar)) || git -C "$raiz" worktree prune --expire now
   if ((anexar)); then
     :
-  elif [[ -d "$worktree" ]]; then
+  elif [[ -d "$worktree" && -e "$worktree/.git" ]]; then
     echo "reaproveitando worktree existente: $worktree"
     # Worktree de antes de 30/10/2026: divide objetos e refs com a raiz e
     # segue assim até ser encerrado; não é convertido por baixo da sessão.
@@ -482,7 +583,6 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
     if git -C "$raiz" merge-base --is-ancestor "refs/heads/$ramo" "$base" 2>/dev/null; then
       echo "ramo $ramo já estava integrado em $base; reiniciado a partir do HEAD"
       git -C "$raiz" branch -f "$ramo" HEAD
-      worktree_novo=1
       criar_clone "$ramo"
     else
       novos="$(git -C "$raiz" log --oneline "$base..$ramo" 2>/dev/null | head -10 || true)"
@@ -497,13 +597,12 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
         case "${esc:-2}" in
           1)
             echo "retomando o ramo existente: $ramo"
-            worktree_novo=1
             criar_clone "$ramo"
             ;;
           2)
             idx=2
             novo_nome="$nome-$idx"
-            while git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" || [[ -d "$JANGADA_WORKTREES/$repo/$novo_nome" ]]; do
+            while git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" || [[ -e "$JANGADA_WORKTREES/$repo/$novo_nome" || -L "$JANGADA_WORKTREES/$repo/$novo_nome" ]]; do
               idx=$((idx + 1))
               novo_nome="$nome-$idx"
             done
@@ -511,7 +610,6 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
             ramo="agente/$nome"
             worktree="$JANGADA_WORKTREES/$repo/$nome"
             echo "criando novo ramo desambiguado: $ramo"
-            worktree_novo=1
             git -C "$raiz" branch "$ramo" HEAD
             ramo_novo=1
             criar_clone "$ramo"
@@ -524,7 +622,7 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
       else
         idx=2
         novo_nome="$nome-$idx"
-        while git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" || [[ -d "$JANGADA_WORKTREES/$repo/$novo_nome" ]]; do
+        while git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" || [[ -e "$JANGADA_WORKTREES/$repo/$novo_nome" || -L "$JANGADA_WORKTREES/$repo/$novo_nome" ]]; do
           idx=$((idx + 1))
           novo_nome="$nome-$idx"
         done
@@ -532,14 +630,12 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
         nome="$novo_nome"
         ramo="agente/$nome"
         worktree="$JANGADA_WORKTREES/$repo/$nome"
-        worktree_novo=1
         git -C "$raiz" branch "$ramo" HEAD
         ramo_novo=1
         criar_clone "$ramo"
       fi
     fi
   else
-    worktree_novo=1
     git -C "$raiz" branch "$ramo" HEAD
     ramo_novo=1
     criar_clone "$ramo"
@@ -547,7 +643,7 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
   # Só num worktree recém-criado: o reaproveitado já tem o que precisa, e o
   # que o agente mudou ali não pode ser sobrescrito. A confiança do agy fica
   # para a conferência adiante, que conhece os provedores da tarefa.
-  if ((worktree_novo)); then
+  if ((worktree_criado)); then
     "$JANGADA_CORE_PATH/bin/jangada-worktree-preparar" --sem-confianca "$raiz" "$worktree" \
       || { desfazer_worktree; exit 1; }
   fi
@@ -652,7 +748,7 @@ if ((sessao_nova)); then
       "$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-abortar "$sessao" \
         --execucao "$execucao" >/dev/null 2>&1 || true
     fi
-    if ((worktree_novo)); then
+    if ((worktree_criado)); then
       jangada_agy_ajustar_confianca remover "$worktree" >/dev/null 2>&1 || true
     fi
     desfazer_worktree
@@ -885,7 +981,7 @@ if ((sessao_nova)); then
       || [[ ! -d "$JANGADA_ESTADO/revisoes" || -L "$JANGADA_ESTADO/revisoes" ]] \
       || ! (umask 077; jq '{sessao, raiz, worktree, ramo, base, agente, perfil, desde, tarefa, inicio, revisor, delegar, execucao, atividade, tarefa_id, modelos_tarefa, coordenador_sessao, conta_agy}
              | with_entries(select(.value != null))' <<<"$registro" \
-           | gravar_atomico "$arq_revisao"); then
+           | gravar_atomico "$arq_revisao" 0600); then
       echo "jangada-agente: não foi possível gravar a cópia protegida em $arq_revisao" >&2
       desfazer_abertura
       exit 1
@@ -942,6 +1038,7 @@ if ((sessao_nova)); then
     printf '%s\n' "$registro" | gravar_atomico "$arq_estado" || return 1
     if ! "${JANGADA_TMUX[@]}" new-session -d -s "$sessao" -c "$pasta_sessao" "${amb_tmux[@]}" -- "${cmd_tmux[@]}" \
       \; set-option -w -t "=$sessao:" remain-on-exit failed "${marca_tmux[@]}" 9<&-; then
+      "${JANGADA_TMUX[@]}" kill-session -t "=$sessao" >/dev/null 2>&1 9<&- || true
       rm -f -- "$arq_estado"
       return 1
     fi

@@ -83,8 +83,16 @@ case " $* " in
   *" send-keys "*)
     printf '%s\n' "$*" >>"$FALSO_DIR/tmux.sendkeys"
     exit 99 ;;
+  *" kill-session "*)
+    printf '%s\n' "$*" >>"$FALSO_DIR/tmux.killed"
+    rm -f "$FALSO_DIR/tmux.sessao-viva"
+    exit 0 ;;
   *" new-session "*)
     [[ "${FALSO_TMUX_FALHAR:-0}" == 1 ]] && exit 1
+    if [[ "${FALSO_TMUX_FALHAR_POS:-0}" == 1 ]]; then
+      : >"$FALSO_DIR/tmux.sessao-viva"
+      exit 1
+    fi
     pasta=""; cmd=(); opcoes=(); modo=opts
     while (($#)); do
       if [[ "$modo" == opts ]]; then
@@ -396,6 +404,25 @@ conferir "falha em new-session: aborta, cancela execução e remove revisoes" ba
 conferir "falha em new-session: sem clone, ramo, estado ou confiança órfã" checar_limpo falha-tmux
 
 cp "$estado/contas/conta1/settings.json" "$tmp/antes1.json"
+antes=(FALSO_TMUX_FALHAR_POS=1); abrir --agente agy --nome falha-pos --prompt "teste"; rc=$?; antes=()
+conferir "falha pós new-session: chama kill-session, aborta execução e remove revisoes" bash -c '
+  [ "$1" != 0 ] && grep -q "kill-session -t =app--falha-pos" "$2/tmux.killed" \
+    && test ! -e "$2/tmux.sessao-viva" && grep -q "sessao-abortar" "$2/projeto.abortado" \
+    && test ! -e "$3/revisoes/app--falha-pos.json"' _ "$rc" "$tmp" "$estado"
+conferir "falha pós new-session: sem clone, ramo, estado ou confiança órfã" checar_limpo falha-pos
+
+# Pasta preexistente sem .git no caminho do worktree é preservada intacta na recusa.
+mkdir -p "$wts/preexistente"
+printf 'SENTINELA-INTACTA\n' >"$wts/preexistente/sentinela"
+abrir --agente agy --nome preexistente --prompt "teste"; rc=$?
+conferir "pasta preexistente no worktree: recusa e preserva pasta e arquivo sentinela" bash -c '
+  [ "$1" != 0 ] && grep -q "já existe" "$2" \
+    && [ -d "$3/preexistente" ] && [ "$(cat "$3/preexistente/sentinela")" = SENTINELA-INTACTA ] \
+    && ! git -C "$4" show-ref --verify --quiet refs/heads/agente/preexistente \
+    && test ! -e "$5/tmux.pasta"' _ "$rc" "$tmp/saida" "$wts" "$raiz" "$tmp"
+rm -rf "$wts/preexistente"
+
+cp "$estado/contas/conta1/settings.json" "$tmp/antes1.json"
 python3 -c 'print("a" * 105000, end="")' >"$tmp/prompt-grande.txt"
 abrir --agente agy --nome falha-grande --prompt-arquivo "$tmp/prompt-grande.txt"; rc=$?
 conferir "prompt acima de 100 KiB: recusa com erro claro e sem sobras" bash -c '
@@ -413,6 +440,11 @@ conferir "restauração com falha em registrar-inicio: retorna erro sem abrir se
 rodar FALSO_TMUX_FALHAR=1 "$core/bin/jangada-agentes" --restaurar app--t1; rc=$?
 conferir "restauração com falha em new-session: retorna erro e restaura estado anterior" bash -c '
   [ "$1" != 0 ] && [ "$(cat "$2")" = "$3" ]' _ "$rc" "$estado/agentes/app--t1.json" "$antes_estado"
+rodar FALSO_TMUX_FALHAR_POS=1 "$core/bin/jangada-agentes" --restaurar app--t1; rc=$?
+conferir "restauração com falha pós new-session: chama kill-session e restaura estado anterior" bash -c '
+  [ "$1" != 0 ] && grep -q "kill-session -t =app--t1" "$2/tmux.killed" \
+    && test ! -e "$2/tmux.sessao-viva" && [ "$(cat "$3")" = "$4" ]' \
+  _ "$rc" "$tmp" "$estado/agentes/app--t1.json" "$antes_estado"
 
 # Teste com tmux real em servidor privado (TMUX_TMPDIR temporário, nunca -L jangada do dono).
 mkdir -p "$tmp/bin-real"
