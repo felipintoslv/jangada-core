@@ -193,8 +193,7 @@ finally:
 # publica com os.replace por descritores. Uso: gravar_atomico DESTINO [MODO].
 gravar_atomico() {
   local destino="$1" modo="${2:-}"
-  python3 -I - "$destino" "$modo" "${JANGADA_ESTADO:-}" "${JANGADA_ISOLADO:-}" <<'PY'
-import os
+  python3 -I -c 'import os
 import secrets
 import sys
 
@@ -289,7 +288,7 @@ finally:
         os.close(staging_fd)
     if dst_fd >= 0:
         os.close(dst_fd)
-PY
+' "$destino" "$modo" "${JANGADA_ESTADO:-}" "${JANGADA_ISOLADO:-}"
 }
 
 # A trava é a mesma do jangada-hook-claude: leitura, alteração e troca do
@@ -684,8 +683,7 @@ finally:
     || { echo "retomada bloqueada: falha ao preservar contexto; trabalho mantido" >&2; return 1; }
   _gravar_atomico() {
     local destino="$1" modo="${2:-}"
-    python3 -I - "$destino" "$modo" "${JANGADA_ESTADO:-}" "${JANGADA_ISOLADO:-}" <<'PY'
-import os
+    python3 -I -c 'import os
 import secrets
 import sys
 
@@ -780,7 +778,7 @@ finally:
         os.close(staging_fd)
     if dst_fd >= 0:
         os.close(dst_fd)
-PY
+' "$destino" "$modo" "${JANGADA_ESTADO:-}" "${JANGADA_ISOLADO:-}"
   }
   _restaurar_sessao() {
     local pasta_sessao="$1" anterior novo agora

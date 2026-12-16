@@ -94,8 +94,7 @@ marca_papel() {
 # publica com os.replace por descritores. Uso: gravar_atomico DESTINO [MODO].
 gravar_atomico() {
   local destino="$1" modo="${2:-}"
-  python3 -I - "$destino" "$modo" "${JANGADA_ESTADO:-}" "${JANGADA_ISOLADO:-}" <<'PY'
-import os
+  python3 -I -c 'import os
 import secrets
 import sys
 
@@ -190,7 +189,7 @@ finally:
         os.close(staging_fd)
     if dst_fd >= 0:
         os.close(dst_fd)
-PY
+' "$destino" "$modo" "${JANGADA_ESTADO:-}" "${JANGADA_ISOLADO:-}"
 }
 
 # Divide argumentos em estilo shell sem eval, devolvendo em dividir_args_res.
@@ -542,23 +541,36 @@ desfazer_worktree() {
 # pasta seguinte seria tomada por sessão reaproveitada. Nunca remove pasta que
 # já existia antes desta chamada.
 criar_clone() {
-  local inicio ponta=""
-  [[ ! -e "$worktree" && ! -L "$worktree" ]] || {
-    echo "jangada-agente: $worktree já existe" >&2
+  local inicio ponta="" pai rc=0
+  pai="$(dirname -- "$worktree")"
+  if [[ -L "$pai" ]] || ! mkdir -p -- "$pai"; then
+    echo "jangada-agente: não foi possível preparar a pasta $pai" >&2
     desfazer_worktree
     exit 1
-  }
+  fi
   inicio="$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "refs/heads/$1^{commit}")" \
     || { echo "jangada-agente: o ramo $1 não tem commit em $raiz" >&2; desfazer_worktree; exit 1; }
   [[ "$base" == HEAD ]] || ponta="$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "refs/heads/$base^{commit}" || true)"
-  if ! jangada_clone_criar "$raiz" "$worktree" "$1" "$inicio" "$base" "$ponta"; then
-    # Só remove se esta chamada chegou a iniciar um clone novo ali; se a pasta
-    # apareceu por fora sem .git, preserva intacta.
-    if [[ -d "$worktree" && ! -L "$worktree" && -d "$worktree/.git" ]]; then
-      rm -rf -- "$worktree" || true
+  # Conferência de existência e criação rodam sob trava da pasta pai: uma
+  # abertura simultânea para o mesmo nome falha sem remover o clone da outra.
+  _criar_clone_sob_trava() {
+    local ramo_clone="$1"
+    if [[ -e "$worktree" || -L "$worktree" ]]; then
+      echo "jangada-agente: $worktree já existe" >&2
+      return 2
     fi
+    if ! jangada_clone_criar "$raiz" "$worktree" "$ramo_clone" "$inicio" "$base" "$ponta" 9<&-; then
+      if [[ -d "$worktree" && ! -L "$worktree" ]]; then
+        rm -rf -- "$worktree" || true
+      fi
+      echo "jangada-agente: não foi possível criar o clone da sessão em $worktree" >&2
+      return 3
+    fi
+  }
+  jangada_com_trava_dir "$pai" _criar_clone_sob_trava "$1" || rc=$?
+  if ((rc != 0)); then
+    ((rc == 2 || rc == 3)) || echo "jangada-agente: não foi possível travar $pai para criar $worktree" >&2
     desfazer_worktree
-    echo "jangada-agente: não foi possível criar o clone da sessão em $worktree" >&2
     exit 1
   fi
   worktree_criado=1
