@@ -512,6 +512,30 @@ conferir "concorrência real (falha + reversão): B espera reversão de A e abre
     && jq -e ".sessao == \"app--inter-falha\" and .tarefa == \"sucesso-b\"" "$6/revisoes/app--inter-falha.json" >/dev/null' \
   _ "$rc_a" "$rc_b" "$tmp" "$wts" "$raiz" "$estado"
 
+# Caso C: desambiguação (desamb -> desamb-2) migra a trava do fd 8 para o nome definitivo.
+git -C "$raiz" checkout -q -b agente/desamb
+git -C "$raiz" -c user.name=t -c user.email=t@t commit -qm desamb --allow-empty
+git -C "$raiz" checkout -q main
+rm -f "$tmp"/tmux.* "$tmp"/agy.* "$tmp/isolar" "$tmp/projeto.abortado" "$tmp/saida-a" "$tmp/saida-b"
+rodar_par "$tmp/saida-a" FALSO_TMUX_SESSAO_PERSISTE=1 FALSO_ATRASO_NEW=0.4 \
+  "$core/bin/jangada-agente" --projeto "$raiz" --agente agy --nome desamb --prompt "desambiguada" &
+pid_a=$!
+for _ in $(seq 1 100); do [[ -e "$tmp/tmux.em-andamento" ]] && break; sleep 0.05; done
+rodar_par "$tmp/saida-b" FALSO_TMUX_SESSAO_PERSISTE=1 \
+  "$core/bin/jangada-agente" --projeto "$raiz" --agente agy --nome desamb-2 --prompt "explicita" &
+pid_b=$!
+wait "$pid_a"; rc_a=$?
+wait "$pid_b"; rc_b=$?
+conferir "concorrência real (desambiguação): trava migra para desamb-2 e preserva vencedora" bash -c '
+  [ "$1" = 0 ] && [ "$2" = 0 ] && [ -e "$3/tmux.em-andamento" ] \
+    && [ -d "$4/desamb-2/.git" ] && git -C "$5" show-ref --verify --quiet refs/heads/agente/desamb-2 \
+    && jq -e --arg w "$(realpath "$4/desamb-2")" ".trustedWorkspaces | index(\$w) != null" "$6/contas/conta1/settings.json" >/dev/null \
+    && [ "$(cat "$6/agentes/prompt-app--desamb-2.md")" = desambiguada ] \
+    && jq -e ".sessao == \"app--desamb-2\" and .tarefa == \"desambiguada\"" "$6/agentes/app--desamb-2.json" >/dev/null \
+    && jq -e ".sessao == \"app--desamb-2\" and .tarefa == \"desambiguada\"" "$6/revisoes/app--desamb-2.json" >/dev/null \
+    && grep -q "já existe" "$3/saida-b"' \
+  _ "$rc_a" "$rc_b" "$tmp" "$wts" "$raiz" "$estado"
+
 # Recusa de gravar_atomico fora do isolamento sem staging protegido no mesmo filesystem.
 chamar_gravar() {
   local script="$1" est_env="$2" dest="$3"

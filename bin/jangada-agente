@@ -595,14 +595,9 @@ liberar_trava_abertura() {
 }
 trap 'liberar_trava_abertura' EXIT
 
-dir="$raiz"; worktree=""; ramo=""; base=""; worktree_criado=0; ramo_novo=0
-# Trava exclusiva por sessão no fd 8 antes de criar/reutilizar clone até o
-# término da abertura (ou da reversão via trap EXIT): evita que uma abertura
-# concorrente reaproveite clone de outra em curso ou apague clone/confiança de
-# sessão já ativa. Ordem fixa: fd 8 antes de fd 9 (jangada_com_trava_dir).
-if ((!anexar)); then
-  sessao_trava="$repo"
-  [[ -n "$nome" ]] && sessao_trava="$repo--$nome"
+adquirir_trava_abertura() {
+  local s_trava="$1" trava_base trava_arq umask_ant
+  liberar_trava_abertura
   if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
     trava_base="$JANGADA_ESTADO/revisoes/.travas"
   else
@@ -610,10 +605,7 @@ if ((!anexar)); then
   fi
   mkdir -p -- "$JANGADA_ESTADO"
   if ! python3 -I -c 'import os, stat, sys
-estado = os.path.abspath(sys.argv[1])
-base = os.path.abspath(sys.argv[2])
-nome = sys.argv[3]
-uid = os.getuid()
+estado, base, nome, uid = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), sys.argv[3], os.getuid()
 if os.path.realpath(estado) != estado:
     sys.exit(1)
 for p in (os.path.dirname(base), base):
@@ -640,11 +632,11 @@ try:
         os.close(fd)
 finally:
     os.close(dir_fd)
-' "$JANGADA_ESTADO" "$trava_base" "$sessao_trava.lock" 2>/dev/null; then
-    echo "jangada-agente: não foi possível preparar a trava da sessão $sessao_trava" >&2
+' "$JANGADA_ESTADO" "$trava_base" "$s_trava.lock" 2>/dev/null; then
+    echo "jangada-agente: não foi possível preparar a trava da sessão $s_trava" >&2
     exit 1
   fi
-  trava_arq="$trava_base/$sessao_trava.lock"
+  trava_arq="$trava_base/$s_trava.lock"
   if command -v flock >/dev/null 2>&1; then
     [[ ! -L "$trava_arq" ]] || { echo "jangada-agente: trava inválida: $trava_arq" >&2; exit 1; }
     umask_ant="$(umask)"
@@ -653,17 +645,61 @@ finally:
     umask "$umask_ant"
     trava_abertura_fd=1
     if ! flock -w 30 8; then
-      echo "jangada-agente: não foi possível travar a abertura da sessão $sessao_trava" >&2
+      echo "jangada-agente: não foi possível travar a abertura da sessão $s_trava" >&2
       exit 1
     fi
   else
-    trava_abertura_dir_fb="$trava_base/$sessao_trava.lock.d"
+    trava_abertura_dir_fb="$trava_base/$s_trava.lock.d"
     _jangada_trava_obter "$trava_abertura_dir_fb" || {
       trava_abertura_dir_fb=""
-      echo "jangada-agente: não foi possível travar a abertura da sessão $sessao_trava" >&2
+      echo "jangada-agente: não foi possível travar a abertura da sessão $s_trava" >&2
       exit 1
     }
   fi
+}
+
+# Troca a trava do fd 8 para o nome desambiguado antes de criar ramo e clone,
+# evitando disputa com uma chamada explícita para o mesmo sufixo.
+desambiguar_e_criar_clone() {
+  local interativo="${1:-0}" idx=2 novo_nome cand_sessao
+  while true; do
+    novo_nome="$nome-$idx"
+    cand_sessao="$repo--$novo_nome"
+    if git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" \
+      || [[ -e "$JANGADA_WORKTREES/$repo/$novo_nome" || -L "$JANGADA_WORKTREES/$repo/$novo_nome" ]] \
+      || "${JANGADA_TMUX[@]}" has-session -t "=$cand_sessao" 2>/dev/null 8<&-; then
+      idx=$((idx + 1))
+      continue
+    fi
+    adquirir_trava_abertura "$cand_sessao"
+    if git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" \
+      || [[ -e "$JANGADA_WORKTREES/$repo/$novo_nome" || -L "$JANGADA_WORKTREES/$repo/$novo_nome" ]] \
+      || "${JANGADA_TMUX[@]}" has-session -t "=$cand_sessao" 2>/dev/null 8<&-; then
+      idx=$((idx + 1))
+      continue
+    fi
+    if ((interativo)); then
+      echo "criando novo ramo desambiguado: agente/$novo_nome"
+    else
+      echo "aviso: o ramo $ramo tem commits não integrados; desambiguado para agente/$novo_nome" >&2
+    fi
+    nome="$novo_nome"
+    ramo="agente/$nome"
+    worktree="$JANGADA_WORKTREES/$repo/$nome"
+    git -C "$raiz" branch "$ramo" HEAD
+    ramo_novo=1
+    criar_clone "$ramo"
+    return 0
+  done
+}
+
+dir="$raiz"; worktree=""; ramo=""; base=""; worktree_criado=0; ramo_novo=0
+# Trava exclusiva por sessão no fd 8 antes de criar/reutilizar clone até o
+# término da abertura (ou da reversão via trap EXIT). Ordem: fd 8 antes de fd 9.
+if ((!anexar)); then
+  sessao_trava="$repo"
+  [[ -n "$nome" ]] && sessao_trava="$repo--$nome"
+  adquirir_trava_abertura "$sessao_trava"
   if "${JANGADA_TMUX[@]}" has-session -t "=$sessao_trava" 2>/dev/null 8<&-; then
     anexar=1
     if ((eh_git)) && [[ -n "$nome" && -d "$JANGADA_WORKTREES/$repo/$nome" ]]; then
@@ -707,40 +743,14 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
             echo "retomando o ramo existente: $ramo"
             criar_clone "$ramo"
             ;;
-          2)
-            idx=2
-            novo_nome="$nome-$idx"
-            while git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" || [[ -e "$JANGADA_WORKTREES/$repo/$novo_nome" || -L "$JANGADA_WORKTREES/$repo/$novo_nome" ]]; do
-              idx=$((idx + 1))
-              novo_nome="$nome-$idx"
-            done
-            nome="$novo_nome"
-            ramo="agente/$nome"
-            worktree="$JANGADA_WORKTREES/$repo/$nome"
-            echo "criando novo ramo desambiguado: $ramo"
-            git -C "$raiz" branch "$ramo" HEAD
-            ramo_novo=1
-            criar_clone "$ramo"
-            ;;
+          2) desambiguar_e_criar_clone 1 ;;
           *)
             echo "operação cancelada." >&2
             exit 1
             ;;
         esac
       else
-        idx=2
-        novo_nome="$nome-$idx"
-        while git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" || [[ -e "$JANGADA_WORKTREES/$repo/$novo_nome" || -L "$JANGADA_WORKTREES/$repo/$novo_nome" ]]; do
-          idx=$((idx + 1))
-          novo_nome="$nome-$idx"
-        done
-        echo "aviso: o ramo $ramo tem commits não integrados; desambiguado para agente/$novo_nome" >&2
-        nome="$novo_nome"
-        ramo="agente/$nome"
-        worktree="$JANGADA_WORKTREES/$repo/$nome"
-        git -C "$raiz" branch "$ramo" HEAD
-        ramo_novo=1
-        criar_clone "$ramo"
+        desambiguar_e_criar_clone 0
       fi
     fi
   else
