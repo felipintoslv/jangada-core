@@ -534,11 +534,11 @@ finally:
   local -a amb_tmux=() cmd_tmux=()
   local _arg
   for _arg in "${amb[@]}"; do
-    [[ "$_arg" == *';' && "$_arg" != *'\;' ]] && _arg="${_arg%;}\\;"
+    [[ "$_arg" == *';' ]] && _arg="${_arg%;}\\;"
     amb_tmux+=("$_arg")
   done
   for _arg in "${cmd_argv[@]}"; do
-    [[ "$_arg" == *';' && "$_arg" != *'\;' ]] && _arg="${_arg%;}\\;"
+    [[ "$_arg" == *';' ]] && _arg="${_arg%;}\\;"
     cmd_tmux+=("$_arg")
   done
 
@@ -558,7 +558,7 @@ finally:
       rm -f -- "$tmp"
       return 1
     fi
-    [[ "$pasta_sessao" == *';' && "$pasta_sessao" != *'\;' ]] && pasta_sessao="${pasta_sessao%;}\\;"
+    [[ "$pasta_sessao" == *';' ]] && pasta_sessao="${pasta_sessao%;}\\;"
     if ! "${JANGADA_TMUX[@]}" new-session -d -s "$s" -c "$pasta_sessao" "${amb_tmux[@]}" -- "${cmd_tmux[@]}" \
       \; set-option -w -t "=$s:" remain-on-exit failed "${marca_tmux[@]}" 9<&-; then
       if tmp="$(mktemp "$estado_dir/.estado-$s.XXXXXX" 2>/dev/null)"; then

@@ -80,7 +80,7 @@ case " $* " in
           modo=pos; shift
         else
           a="$1"
-          [[ "$a" == *'\;' && "$a" != *'\\;' ]] && a="${a%\\;};"
+          [[ "$a" == *'\;' ]] && a="${a%\\;};"
           cmd+=("$a"); shift
         fi
       else

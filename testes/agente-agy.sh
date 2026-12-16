@@ -99,7 +99,7 @@ case " $* " in
           modo=pos; shift
         else
           a="$1"
-          [[ "$a" == *'\;' && "$a" != *'\\;' ]] && a="${a%\\;};"
+          [[ "$a" == *'\;' ]] && a="${a%\\;};"
           cmd+=("$a"); shift
         fi
       else
@@ -182,6 +182,9 @@ conferir "sem pedido: vai o protocolo e a espera" recebeu --model gemini-4-neon-
 antes=(JANGADA_AGENTE_PROTOCOLO=0); abrir --agente agy --nome t3 --prompt "só o pedido"; antes=()
 conferir "protocolo desligado: vai só o pedido" recebeu --model gemini-4-neon-high --mode accept-edits \
   --settings "$permissoes" --prompt-interactive "só o pedido"
+antes=(JANGADA_AGENTE_PROTOCOLO=0); abrir --agente agy --nome t3b --prompt 'termina com \;'; antes=()
+conferir 'argumento terminado em \; preserva a barra invertida' recebeu --model gemini-4-neon-high --mode accept-edits \
+  --settings "$permissoes" --prompt-interactive 'termina com \;'
 
 # Modelo e conta pedidos; perfil do usuário.
 abrir --agente agy --nome hidro --conta-agy conta2 --autor-modelo gemini-4-hydrogen-high --revisor codex
@@ -492,7 +495,14 @@ for _ in $(seq 1 50); do
 done
 conferir "tmux real (restauração, saída 17): painel retido morto (pane_dead=1, status=17) com mensagem" \
   bash -c '[ "$1" = 1 ] && [ "$2" = 17 ] && [[ "$3" == *"falha-restaurar-17"* ]]' _ "$dead" "$status_dead" "$cap"
-rm -f "$tmp/real.exit" "$tmp/real.msg"
+rm -f "$tmp/real.exit" "$tmp/real.msg" "$tmp/agy.args"
+rodar_real JANGADA_AGENTE_PROTOCOLO=0 "$core/bin/jangada-agente" --projeto "$raiz" --agente agy --nome real-esc --prompt 'termina com \;'
+for _ in $(seq 1 40); do
+  [[ -s "$tmp/agy.args" ]] && break
+  sleep 0.1
+done
+conferir 'tmux real: argumento terminado em \; preserva a barra invertida' recebeu --model gemini-4-neon-high \
+  --mode accept-edits --settings "$permissoes" --prompt-interactive 'termina com \;'
 tr_tmux kill-server >/dev/null 2>&1 || true
 
 if ((falhas)); then

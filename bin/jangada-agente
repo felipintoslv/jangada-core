@@ -913,16 +913,16 @@ if ((sessao_nova)); then
   fi
   amb+=(-e "PATH=$PATH")
 
-  # Um argumento terminado em ";" literal sem "\" faz o tmux encerrar o comando
-  # ali e tentar executar os seguintes; escapar o ";" final evita a quebra.
+  # O tmux sempre remove uma barra invertida antes de ";" final e trata ";"
+  # sem escape como fim do comando; escapar todo ";" final preserva o texto.
   amb_tmux=()
   for _arg in "${amb[@]}"; do
-    [[ "$_arg" == *';' && "$_arg" != *'\;' ]] && _arg="${_arg%;}\\;"
+    [[ "$_arg" == *';' ]] && _arg="${_arg%;}\\;"
     amb_tmux+=("$_arg")
   done
   cmd_tmux=()
   for _arg in "${cmd_argv[@]}"; do
-    [[ "$_arg" == *';' && "$_arg" != *'\;' ]] && _arg="${_arg%;}\\;"
+    [[ "$_arg" == *';' ]] && _arg="${_arg%;}\\;"
     cmd_tmux+=("$_arg")
   done
 
@@ -938,7 +938,7 @@ if ((sessao_nova)); then
   # fechado para o servidor tmux e o cliente não herdarem a trava.
   _abrir_sessao() {
     local pasta_sessao="$1"
-    [[ "$pasta_sessao" == *';' && "$pasta_sessao" != *'\;' ]] && pasta_sessao="${pasta_sessao%;}\\;"
+    [[ "$pasta_sessao" == *';' ]] && pasta_sessao="${pasta_sessao%;}\\;"
     printf '%s\n' "$registro" | gravar_atomico "$arq_estado" || return 1
     if ! "${JANGADA_TMUX[@]}" new-session -d -s "$sessao" -c "$pasta_sessao" "${amb_tmux[@]}" -- "${cmd_tmux[@]}" \
       \; set-option -w -t "=$sessao:" remain-on-exit failed "${marca_tmux[@]}" 9<&-; then
