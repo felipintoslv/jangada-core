@@ -393,7 +393,21 @@ tm new-session -d -s tui3 -c "$repo_sintetico" \
 
 ask_pre=0
 for _ in $(seq 1 90); do
-  if grep -q '"ask_question"' "$hooks_log" 2>/dev/null; then
+  if [[ -s "$hooks_log" ]] && python3 -I - "$hooks_log" <<'PY'
+import json, sys
+for l in open(sys.argv[1], encoding="utf-8"):
+    if not l.strip():
+        continue
+    try:
+        r = json.loads(l)
+    except ValueError:
+        continue
+    tc = (r.get("payload") or {}).get("toolCall") or {}
+    if r.get("evento") == "PreToolUse" and tc.get("name") == "ask_question":
+        sys.exit(0)
+sys.exit(1)
+PY
+  then
     ask_pre=1
     break
   fi
