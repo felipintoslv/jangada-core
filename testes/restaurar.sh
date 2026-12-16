@@ -25,8 +25,9 @@ conferir() {
 }
 
 tmp="$(mktemp -d)"
+tmp_outro_fs=""
 erros_dos_pulados "$tmp"
-trap 'rm -rf "$tmp"' EXIT
+trap 'rm -rf "$tmp"; [[ -z "$tmp_outro_fs" ]] || rm -rf "$tmp_outro_fs"' EXIT
 estado="$tmp/state/jangada/agentes"
 jp="$tmp/jangada"
 log="$tmp/agente.log"
@@ -332,6 +333,46 @@ restaurar '{"mensagem":"antes-corrida"}' FALSO_TMUX_JA_EXISTE_NA_TRAVA=2; rc=$?
 conferir "caso 19: corrida na trava retorna 0 sem new-session, kill-session ou alteração do estado" \
   bash -c '[ "$1" = 0 ] && [ "$(cat "$2/has")" = 2 ] && test ! -e "$2/pasta" && test ! -e "$2/killed" && [ "$(jq -r .estado "$3")" = interrompido ] && [ "$(jq -r .mensagem "$3")" = antes-corrida ] && test ! -e "$2/sendkeys"' \
   _ "$rc" "$tmp" "$estado/s.json"
+
+# Caso 20: staging protegido comprometido (link simbólico ou arquivo regular em revisoes/.tmp) recusa restauração sem criar temporário em agentes/.
+rm -rf "$revisoes/.tmp"
+ln -s "$tmp/fora" "$revisoes/.tmp"
+restaurar '{"mensagem":"antes-stg-lnk"}'; rc=$?
+conferir "caso 20: revisoes/.tmp como link simbólico recusa restauração sem gravar temporário em agentes/" \
+  bash -c '[ "$1" != 0 ] && test ! -e "$2/pasta" && [ "$(jq -r .estado "$3")" = interrompido ] && [ "$(jq -r .mensagem "$3")" = antes-stg-lnk ] && [ -z "$(find "$4" -maxdepth 1 -name ".tmp-*" -print)" ]' \
+  _ "$rc" "$tmp" "$estado/s.json" "$estado"
+rm -f "$revisoes/.tmp"
+printf 'arquivo\n' >"$revisoes/.tmp"
+restaurar '{"mensagem":"antes-stg-arq"}'; rc=$?
+conferir "caso 20: revisoes/.tmp como arquivo regular recusa restauração sem gravar temporário em agentes/" \
+  bash -c '[ "$1" != 0 ] && test ! -e "$2/pasta" && [ "$(jq -r .estado "$3")" = interrompido ] && [ "$(jq -r .mensagem "$3")" = antes-stg-arq ] && [ -z "$(find "$4" -maxdepth 1 -name ".tmp-*" -print)" ]' \
+  _ "$rc" "$tmp" "$estado/s.json" "$estado"
+rm -f "$revisoes/.tmp"
+
+# Casos 21 e 22: gravar_atomico fora do isolamento recusa JANGADA_ESTADO vazio e outro filesystem sem fallback para agentes/.
+chamar_gravar_agentes() {
+  local est_env="$1" dest="$2"
+  sed -n '/^gravar_atomico() {$/,/^}$/p' "$repo_jangada/bin/jangada-agentes" >"$tmp/gravar-fn.sh"
+  printf 'NOVO\n' | env -u JANGADA_ISOLADO JANGADA_ESTADO="$est_env" \
+    bash -c 'source "$1"; gravar_atomico "$2"' _ "$tmp/gravar-fn.sh" "$dest" >/dev/null 2>&1
+}
+est_stg="$tmp/est-staging"
+mkdir -p "$est_stg/agentes"
+printf 'ORIGINAL\n' >"$est_stg/agentes/s.json"
+chamar_gravar_agentes "" "$est_stg/agentes/s.json"; rc=$?
+conferir "caso 21: gravar_atomico recusa JANGADA_ESTADO vazio fora do isolamento" \
+  bash -c '[ "$1" != 0 ] && [ "$(cat "$2/s.json")" = ORIGINAL ] && [ -z "$(find "$2" -maxdepth 1 -name ".tmp-*" -print)" ]' \
+  _ "$rc" "$est_stg/agentes"
+if [[ -d /dev/shm && -w /dev/shm ]] && [[ "$(stat -c %d /dev/shm 2>/dev/null || true)" != "$(stat -c %d "$tmp" 2>/dev/null || true)" ]]; then
+  tmp_outro_fs="$(realpath "$(mktemp -d /dev/shm/jangada-rest-XXXXXX)")"
+  mkdir -p "$tmp_outro_fs/revisoes"
+  chamar_gravar_agentes "$tmp_outro_fs" "$est_stg/agentes/s.json"; rc=$?
+  conferir "caso 22: gravar_atomico recusa revisoes/.tmp em outro filesystem sem fallback para agentes/" \
+    bash -c '[ "$1" != 0 ] && [ "$(cat "$2/s.json")" = ORIGINAL ] && [ -z "$(find "$2" -maxdepth 1 -name ".tmp-*" -print)" ]' \
+    _ "$rc" "$est_stg/agentes"
+  rm -rf "$tmp_outro_fs"
+  tmp_outro_fs=""
+fi
 
 if ((falhas)); then
   echo "$falhas falha(s); saídas em $tmp (mantido)"

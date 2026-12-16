@@ -189,7 +189,8 @@ finally:
 
 # Grava stdin em DESTINO sem TOCTOU: valida o diretório por O_NOFOLLOW, cria o
 # temporário com O_CREAT|O_EXCL|O_NOFOLLOW em revisoes/.tmp fora do isolamento
-# (ou no próprio diretório se isolado ou em outro filesystem), sincroniza e
+# (exigindo o mesmo sistema de arquivos, sem fallback para pasta gravável pelo
+# agente; apenas dentro do isolamento usa o diretório de destino), sincroniza e
 # publica com os.replace por descritores. Uso: gravar_atomico DESTINO [MODO].
 gravar_atomico() {
   local destino="$1" modo="${2:-}"
@@ -219,7 +220,9 @@ try:
     if st_dst.st_uid != os.getuid():
         sys.exit(f"jangada-agentes: pasta pertence a outro usuário: {pasta}")
 
-    if not isolado and estado:
+    if not isolado:
+        if not estado:
+            sys.exit("jangada-agentes: JANGADA_ESTADO ausente para gravação atômica fora do isolamento")
         estado_abs = os.path.abspath(estado)
         if os.path.realpath(estado_abs) != estado_abs:
             sys.exit(f"jangada-agentes: estado atravessa link simbólico: {estado_abs}")
@@ -239,14 +242,16 @@ try:
             st_cand = os.fstat(cand_fd)
             if st_cand.st_uid != os.getuid():
                 sys.exit(f"jangada-agentes: pasta protegida pertence a outro usuário: {tmp_dir}")
-            if st_cand.st_dev == st_dst.st_dev:
-                staging_fd = cand_fd
-                cand_fd = -1
+            if st_cand.st_dev != st_dst.st_dev:
+                sys.exit(f"jangada-agentes: pasta protegida em outro sistema de arquivos: {tmp_dir}")
+            staging_fd = cand_fd
+            cand_fd = -1
         finally:
             if cand_fd >= 0:
                 os.close(cand_fd)
-
-    use_fd = staging_fd if staging_fd >= 0 else dst_fd
+        use_fd = staging_fd
+    else:
+        use_fd = dst_fd
     for _ in range(32):
         cand = f".tmp-{os.getpid()}-{secrets.token_hex(8)}"
         try:
@@ -709,7 +714,9 @@ try:
     if st_dst.st_uid != os.getuid():
         sys.exit(1)
 
-    if not isolado and estado:
+    if not isolado:
+        if not estado:
+            sys.exit(1)
         estado_abs = os.path.abspath(estado)
         if os.path.realpath(estado_abs) != estado_abs:
             sys.exit(1)
@@ -729,14 +736,16 @@ try:
             st_cand = os.fstat(cand_fd)
             if st_cand.st_uid != os.getuid():
                 sys.exit(1)
-            if st_cand.st_dev == st_dst.st_dev:
-                staging_fd = cand_fd
-                cand_fd = -1
+            if st_cand.st_dev != st_dst.st_dev:
+                sys.exit(1)
+            staging_fd = cand_fd
+            cand_fd = -1
         finally:
             if cand_fd >= 0:
                 os.close(cand_fd)
-
-    use_fd = staging_fd if staging_fd >= 0 else dst_fd
+        use_fd = staging_fd
+    else:
+        use_fd = dst_fd
     for _ in range(32):
         cand = f".tmp-{os.getpid()}-{secrets.token_hex(8)}"
         try:

@@ -90,7 +90,8 @@ marca_papel() {
 
 # Grava stdin em DESTINO sem TOCTOU: valida o diretório por O_NOFOLLOW, cria o
 # temporário com O_CREAT|O_EXCL|O_NOFOLLOW em revisoes/.tmp fora do isolamento
-# (ou no próprio diretório se isolado ou em outro filesystem), sincroniza e
+# (exigindo o mesmo sistema de arquivos, sem fallback para pasta gravável pelo
+# agente; apenas dentro do isolamento usa o diretório de destino), sincroniza e
 # publica com os.replace por descritores. Uso: gravar_atomico DESTINO [MODO].
 gravar_atomico() {
   local destino="$1" modo="${2:-}"
@@ -120,7 +121,9 @@ try:
     if st_dst.st_uid != os.getuid():
         sys.exit(f"jangada-agente: pasta pertence a outro usuário: {pasta}")
 
-    if not isolado and estado:
+    if not isolado:
+        if not estado:
+            sys.exit("jangada-agente: JANGADA_ESTADO ausente para gravação atômica fora do isolamento")
         estado_abs = os.path.abspath(estado)
         if os.path.realpath(estado_abs) != estado_abs:
             sys.exit(f"jangada-agente: estado atravessa link simbólico: {estado_abs}")
@@ -140,14 +143,16 @@ try:
             st_cand = os.fstat(cand_fd)
             if st_cand.st_uid != os.getuid():
                 sys.exit(f"jangada-agente: pasta protegida pertence a outro usuário: {tmp_dir}")
-            if st_cand.st_dev == st_dst.st_dev:
-                staging_fd = cand_fd
-                cand_fd = -1
+            if st_cand.st_dev != st_dst.st_dev:
+                sys.exit(f"jangada-agente: pasta protegida em outro sistema de arquivos: {tmp_dir}")
+            staging_fd = cand_fd
+            cand_fd = -1
         finally:
             if cand_fd >= 0:
                 os.close(cand_fd)
-
-    use_fd = staging_fd if staging_fd >= 0 else dst_fd
+        use_fd = staging_fd
+    else:
+        use_fd = dst_fd
     for _ in range(32):
         cand = f".tmp-{os.getpid()}-{secrets.token_hex(8)}"
         try:
@@ -742,20 +747,12 @@ fi
 
 if ((sessao_nova)); then
   execucao=""
-  revisao_criada=0
-  estado_criado=0
-  protocolo_criado=0
-  prompt_criado=0
   arq_protocolo="$estado_dir/protocolo-$sessao.md"
   arq_prompt="$estado_dir/prompt-$sessao.md"
   arq_estado="$estado_dir/$sessao.json"
   arq_revisao="$JANGADA_ESTADO/revisoes/$sessao.json"
 
   desfazer_abertura() {
-    ((revisao_criada)) && rm -f -- "$arq_revisao" || true
-    ((estado_criado)) && rm -f -- "$arq_estado" || true
-    ((protocolo_criado)) && rm -f -- "$arq_protocolo" || true
-    ((prompt_criado)) && rm -f -- "$arq_prompt" || true
     if [[ -n "$execucao" ]]; then
       "$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-abortar "$sessao" \
         --execucao "$execucao" >/dev/null 2>&1 || true
@@ -937,26 +934,6 @@ if ((sessao_nova)); then
     exit 1
   fi
 
-  # 1. Grava protocolo e prompt atomicamente antes do registro protegido.
-  if [[ -n "$protocolo_texto" ]]; then
-    if ! printf '%s\n' "$protocolo_texto" | gravar_atomico "$arq_protocolo"; then
-      echo "jangada-agente: não foi possível gravar o protocolo da sessão $sessao" >&2
-      desfazer_abertura
-      exit 1
-    fi
-    protocolo_criado=1
-  fi
-  if [[ -n "$prompt" ]]; then
-    if ! printf '%s\n' "$prompt" | gravar_atomico "$arq_prompt"; then
-      echo "jangada-agente: não foi possível gravar o prompt da sessão $sessao" >&2
-      desfazer_abertura
-      exit 1
-    fi
-    prompt_criado=1
-  elif [[ ! -L "$estado_dir" ]]; then
-    rm -f -- "$arq_prompt"
-  fi
-
   # Tarefa aberta de dentro de uma sessão do jangada-coordenador: liga a
   # tarefa ao registro dele, que a consulta --coordenadores-json lê.
   coordenador_sessao="${JANGADA_COORDENADOR:-}"
@@ -985,28 +962,6 @@ if ((sessao_nova)); then
      + {delegar:$delegar, coordenador:$coordenador}
      + (if $coordenador_sessao != "" then {coordenador_sessao:$coordenador_sessao} else {} end)
      + (if $conta_agy != "" then {conta_agy:$conta_agy} else {} end)')" || { desfazer_abertura; exit 1; }
-
-  # 2. Cópia protegida em revisoes/, obrigatória fora do isolamento.
-  if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
-    if [[ -L "$JANGADA_ESTADO/revisoes" ]] \
-      || ! (umask 077; mkdir -p "$JANGADA_ESTADO/revisoes") \
-      || [[ ! -d "$JANGADA_ESTADO/revisoes" || -L "$JANGADA_ESTADO/revisoes" ]] \
-      || ! (umask 077; jq '{sessao, raiz, worktree, ramo, base, agente, perfil, desde, tarefa, inicio, revisor, delegar, execucao, atividade, tarefa_id, modelos_tarefa, coordenador_sessao, conta_agy}
-             | with_entries(select(.value != null))' <<<"$registro" \
-           | gravar_atomico "$arq_revisao" 0600); then
-      echo "jangada-agente: não foi possível gravar a cópia protegida em $arq_revisao" >&2
-      desfazer_abertura
-      exit 1
-    fi
-    revisao_criada=1
-  fi
-
-  # 3. Preserva pedido, protocolo e cópia protegida antes de abrir o painel.
-  if ! python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" registrar-inicio "$JANGADA_ESTADO" "$sessao"; then
-    echo "abertura bloqueada: falha ao preservar pedido e protocolo; trabalho mantido" >&2
-    desfazer_abertura
-    exit 1
-  fi
 
   amb=(-e "JANGADA_SESSAO=$sessao")
   for _v in "${PERFIL_AMBIENTE[@]}"; do
@@ -1041,25 +996,75 @@ if ((sessao_nova)); then
   done < <("${JANGADA_TMUX[@]}" show-environment -g 2>/dev/null | ambiente_do_coordenador)
   marca_papel "$sessao" autor "$base_agente"
 
-  # 4. Estado e criação do tmux sob a mesma trava de agentes/: evita corrida
-  # com a limpeza de órfãos, com abertura concorrente e com um hook
-  # SessionStart rápido. Descritor 9 vai fechado para o servidor tmux e o
-  # cliente não herdarem a trava.
+  # Toda a gravação de protocolo, prompt, revisão, início, estado e criação do
+  # tmux roda sob a mesma trava de agentes/: evita que abertura concorrente
+  # sobrescreva ou apague metadados da sessão vencedora, além de eliminar
+  # corrida com a limpeza de órfãos e com um hook SessionStart rápido.
+  # Descritor 9 vai fechado nas chamadas externas para não herdarem a trava.
   _abrir_sessao() {
     local pasta_sessao="$1" sessao_id=""
+    local proto_ok=0 prompt_ok=0 rev_ok=0 est_ok=0
+    _limpar_criados() {
+      ((est_ok)) && rm -f -- "$arq_estado" || true
+      ((rev_ok)) && rm -f -- "$arq_revisao" || true
+      ((prompt_ok)) && rm -f -- "$arq_prompt" || true
+      ((proto_ok)) && rm -f -- "$arq_protocolo" || true
+    }
     if "${JANGADA_TMUX[@]}" has-session -t "=$sessao" 2>/dev/null 9<&-; then
       return 2
     fi
+    if [[ -n "$protocolo_texto" ]]; then
+      if ! printf '%s\n' "$protocolo_texto" | gravar_atomico "$arq_protocolo" 9<&-; then
+        echo "jangada-agente: não foi possível gravar o protocolo da sessão $sessao" >&2
+        _limpar_criados
+        return 3
+      fi
+      proto_ok=1
+    fi
+    if [[ -n "$prompt" ]]; then
+      if ! printf '%s\n' "$prompt" | gravar_atomico "$arq_prompt" 9<&-; then
+        echo "jangada-agente: não foi possível gravar o prompt da sessão $sessao" >&2
+        _limpar_criados
+        return 3
+      fi
+      prompt_ok=1
+    elif [[ ! -L "$estado_dir" ]]; then
+      rm -f -- "$arq_prompt"
+    fi
+    if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
+      if [[ -L "$JANGADA_ESTADO/revisoes" ]] \
+        || ! (umask 077; mkdir -p "$JANGADA_ESTADO/revisoes") 9<&- \
+        || [[ ! -d "$JANGADA_ESTADO/revisoes" || -L "$JANGADA_ESTADO/revisoes" ]] \
+        || ! (umask 077; jq '{sessao, raiz, worktree, ramo, base, agente, perfil, desde, tarefa, inicio, revisor, delegar, execucao, atividade, tarefa_id, modelos_tarefa, coordenador_sessao, conta_agy}
+               | with_entries(select(.value != null))' <<<"$registro" \
+             | gravar_atomico "$arq_revisao" 0600) 9<&-; then
+        echo "jangada-agente: não foi possível gravar a cópia protegida em $arq_revisao" >&2
+        _limpar_criados
+        return 3
+      fi
+      rev_ok=1
+    fi
+    if ! python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" registrar-inicio "$JANGADA_ESTADO" "$sessao" 9<&-; then
+      echo "abertura bloqueada: falha ao preservar pedido e protocolo; trabalho mantido" >&2
+      _limpar_criados
+      return 3
+    fi
+    if ! printf '%s\n' "$registro" | gravar_atomico "$arq_estado" 9<&-; then
+      echo "jangada-agente: não foi possível gravar o estado da sessão $sessao" >&2
+      _limpar_criados
+      return 3
+    fi
+    est_ok=1
     [[ "$pasta_sessao" == *';' ]] && pasta_sessao="${pasta_sessao%;}\\;"
-    printf '%s\n' "$registro" | gravar_atomico "$arq_estado" || return 1
     if ! sessao_id="$("${JANGADA_TMUX[@]}" new-session -d -s "$sessao" -P -F '#{session_id}' -c "$pasta_sessao" "${amb_tmux[@]}" -- "${cmd_tmux[@]}" \
       \; set-option -w -t "=$sessao:" remain-on-exit failed "${marca_tmux[@]}" 9<&-)"; then
       sessao_id="${sessao_id%%$'\n'*}"
       if [[ "$sessao_id" =~ ^\$[0-9]+$ ]]; then
         "${JANGADA_TMUX[@]}" kill-session -t "$sessao_id" >/dev/null 2>&1 9<&- || true
       fi
-      rm -f -- "$arq_estado"
-      return 1
+      echo "jangada-agente: não foi possível criar a sessão $sessao" >&2
+      _limpar_criados
+      return 3
     fi
   }
   abertura_rc=0
@@ -1069,11 +1074,10 @@ if ((sessao_nova)); then
     desfazer_abertura
     exit 1
   elif ((abertura_rc != 0)); then
-    echo "jangada-agente: não foi possível criar a sessão $sessao" >&2
+    ((abertura_rc == 3)) || echo "jangada-agente: não foi possível travar $estado_dir para criar a sessão $sessao" >&2
     desfazer_abertura
     exit 1
   fi
-  estado_criado=1
 elif [[ -n "$prompt" ]]; then
   echo "a sessão $sessao já existe; o prompt não foi enviado" >&2
 fi

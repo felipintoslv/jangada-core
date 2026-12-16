@@ -24,8 +24,9 @@ jqok() { jq -e "$@" >/dev/null 2>&1; }
 
 tmp="$(realpath "$(mktemp -d)")"
 sock="$(mktemp -d /tmp/jangada-agy-tmux-XXXXXX)"
+tmp_outro_fs=""
 tmux_real="$(command -v tmux)"
-trap 'env -u TMUX TMUX_TMPDIR="$sock" "$tmux_real" -L jangada kill-server >/dev/null 2>&1 || true; rm -rf "$tmp" "$sock"' EXIT
+trap 'env -u TMUX TMUX_TMPDIR="$sock" "$tmux_real" -L jangada kill-server >/dev/null 2>&1 || true; rm -rf "$tmp" "$sock"; [[ -z "$tmp_outro_fs" ]] || rm -rf "$tmp_outro_fs"' EXIT
 core="$tmp/core"; estado="$tmp/state/jangada"; raiz="$tmp/projetos/app"
 wts="$tmp/home/.local/share/jangada-worktrees/app"
 perfis="$tmp/config/jangada/agentes"
@@ -426,18 +427,77 @@ conferir "falha pós new-session: chama kill-session pelo session_id, aborta exe
     && test ! -e "$3/revisoes/app--falha-pos.json"' _ "$rc" "$tmp" "$estado"
 conferir "falha pós new-session: sem clone, ramo, estado ou confiança órfã" checar_limpo falha-pos
 
-# Corrida na trava em abertura: sessão surge antes do new-session; não mata nem sobrescreve estado existente.
+# Corrida na trava em abertura: sessão surge antes do new-session; nenhum dos
+# 4 arquivos da sessão vencedora pode ser sobrescrito nem apagado.
 cp "$estado/contas/conta1/settings.json" "$tmp/antes1.json"
+mkdir -p "$estado/revisoes"
 printf '{"estado":"trabalhando","mensagem":"sessao-ativa"}\n' >"$estado/agentes/app--corrida.json"
+printf 'PROTOCOLO-VENCEDOR\n' >"$estado/agentes/protocolo-app--corrida.md"
+printf 'PROMPT-VENCEDOR\n' >"$estado/agentes/prompt-app--corrida.md"
+printf '{"sessao":"app--corrida","origem":"vencedora"}\n' >"$estado/revisoes/app--corrida.json"
 antes=(FALSO_TMUX_JA_EXISTE_NA_TRAVA=3); abrir --agente agy --nome corrida --prompt "teste"; rc=$?; antes=()
-conferir "corrida na trava em abertura: não cria nem mata sessão e preserva estado existente" bash -c '
+conferir "corrida na trava em abertura: preserva os 4 arquivos da sessão vencedora sem criar nem matar sessão" bash -c '
   [ "$1" != 0 ] && grep -q "já existe" "$2/saida" && [ "$(cat "$2/tmux.has")" = 3 ] \
     && test ! -e "$2/tmux.pasta" && test ! -e "$2/tmux.killed" \
     && [ "$(cat "$3/agentes/app--corrida.json")" = "{\"estado\":\"trabalhando\",\"mensagem\":\"sessao-ativa\"}" ] \
-    && test ! -e "$3/revisoes/app--corrida.json" && test ! -e "$4/corrida" \
+    && [ "$(cat "$3/agentes/protocolo-app--corrida.md")" = PROTOCOLO-VENCEDOR ] \
+    && [ "$(cat "$3/agentes/prompt-app--corrida.md")" = PROMPT-VENCEDOR ] \
+    && [ "$(cat "$3/revisoes/app--corrida.json")" = "{\"sessao\":\"app--corrida\",\"origem\":\"vencedora\"}" ] \
+    && grep -q "sessao-abortar" "$2/projeto.abortado" \
+    && test ! -e "$4/corrida" \
     && ! git -C "$5" show-ref --verify --quiet refs/heads/agente/corrida' \
   _ "$rc" "$tmp" "$estado" "$wts" "$raiz"
-rm -f "$estado/agentes/app--corrida.json"
+rm -f "$estado/agentes/app--corrida.json" "$estado/agentes/protocolo-app--corrida.md" \
+  "$estado/agentes/prompt-app--corrida.md" "$estado/revisoes/app--corrida.json"
+
+# Recusa de gravar_atomico fora do isolamento sem staging protegido no mesmo filesystem.
+chamar_gravar() {
+  local script="$1" est_env="$2" dest="$3"
+  sed -n '/^gravar_atomico() {$/,/^}$/p' "$script" >"$tmp/gravar-fn.sh"
+  printf 'NOVO-CONTEUDO\n' | env -u JANGADA_ISOLADO JANGADA_ESTADO="$est_env" \
+    bash -c 'source "$1"; gravar_atomico "$2"' _ "$tmp/gravar-fn.sh" "$dest" >/dev/null 2>&1
+}
+est_stg="$tmp/est-staging"
+mkdir -p "$est_stg/agentes" "$est_stg/revisoes" "$tmp/alvo-stg"
+printf 'ORIGINAL\n' >"$est_stg/agentes/alvo.json"
+ln -s "$tmp/alvo-stg" "$est_stg/revisoes/.tmp"
+for bin_nome in jangada-agente jangada-agentes; do
+  chamar_gravar "$repo_jangada/bin/$bin_nome" "$est_stg" "$est_stg/agentes/alvo.json"; rc=$?
+  conferir "$bin_nome: recusa gravar_atomico quando revisoes/.tmp é link simbólico" bash -c '
+    [ "$1" != 0 ] && [ "$(cat "$2/alvo.json")" = ORIGINAL ] && [ -z "$(find "$2" -maxdepth 1 -name ".tmp-*" -print)" ]' \
+    _ "$rc" "$est_stg/agentes"
+done
+rm -f "$est_stg/revisoes/.tmp"
+printf 'arquivo\n' >"$est_stg/revisoes/.tmp"
+for bin_nome in jangada-agente jangada-agentes; do
+  chamar_gravar "$repo_jangada/bin/$bin_nome" "$est_stg" "$est_stg/agentes/alvo.json"; rc=$?
+  conferir "$bin_nome: recusa gravar_atomico quando revisoes/.tmp é arquivo regular" bash -c '
+    [ "$1" != 0 ] && [ "$(cat "$2/alvo.json")" = ORIGINAL ] && [ -z "$(find "$2" -maxdepth 1 -name ".tmp-*" -print)" ]' \
+    _ "$rc" "$est_stg/agentes"
+done
+rm -f "$est_stg/revisoes/.tmp"
+for bin_nome in jangada-agente jangada-agentes; do
+  chamar_gravar "$repo_jangada/bin/$bin_nome" "" "$est_stg/agentes/alvo.json"; rc=$?
+  conferir "$bin_nome: recusa gravar_atomico fora do isolamento com JANGADA_ESTADO vazio" bash -c '
+    [ "$1" != 0 ] && [ "$(cat "$2/alvo.json")" = ORIGINAL ] && [ -z "$(find "$2" -maxdepth 1 -name ".tmp-*" -print)" ]' \
+    _ "$rc" "$est_stg/agentes"
+done
+if [[ -d /dev/shm && -w /dev/shm ]] && [[ "$(stat -c %d /dev/shm 2>/dev/null || true)" != "$(stat -c %d "$tmp" 2>/dev/null || true)" ]]; then
+  tmp_outro_fs="$(realpath "$(mktemp -d /dev/shm/jangada-stg-XXXXXX)")"
+  mkdir -p "$tmp_outro_fs/revisoes"
+  for bin_nome in jangada-agente jangada-agentes; do
+    chamar_gravar "$repo_jangada/bin/$bin_nome" "$tmp_outro_fs" "$est_stg/agentes/alvo.json"; rc=$?
+    conferir "$bin_nome: recusa gravar_atomico quando revisoes/.tmp está em outro filesystem" bash -c '
+      [ "$1" != 0 ] && [ "$(cat "$2/alvo.json")" = ORIGINAL ] && [ -z "$(find "$2" -maxdepth 1 -name ".tmp-*" -print)" ]' \
+      _ "$rc" "$est_stg/agentes"
+    chamar_gravar "$repo_jangada/bin/$bin_nome" "$tmp_outro_fs" "$est_stg/agentes/novo.json"; rc=$?
+    conferir "$bin_nome: recusa destino novo quando revisoes/.tmp está em outro filesystem" bash -c '
+      [ "$1" != 0 ] && test ! -e "$2/novo.json" && [ -z "$(find "$2" -maxdepth 1 -name ".tmp-*" -print)" ]' \
+      _ "$rc" "$est_stg/agentes"
+  done
+  rm -rf "$tmp_outro_fs"
+  tmp_outro_fs=""
+fi
 
 # Pasta preexistente sem .git no caminho do worktree é preservada intacta na recusa.
 mkdir -p "$wts/preexistente"
