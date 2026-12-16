@@ -328,9 +328,13 @@ if ((agente_ativo)) && kill -0 "$pid_agente" 2>/dev/null; then
   else
     falha "interfaces inesperadas no perfil verificacao: $verif_saida"
   fi
-  while IFS= read -r l; do
-    [[ -n "$l" ]] && ok "$l"
-  done < <(grep '^ferramenta:' <<<"$verif_saida" || true)
+  for f in pdftotext pdfinfo soffice; do
+    if grep -qx "ferramenta:$f=sim" <<<"$verif_saida"; then
+      ok "ferramenta:$f=sim"
+    else
+      falha "ferramenta:$f ausente no perfil verificacao"
+    fi
+  done
 else
   printf parar >"$agente_parar"
   kill "$pid_agente" >/dev/null 2>&1 || true

@@ -536,6 +536,33 @@ conferir "concorrência real (desambiguação): trava migra para desamb-2 e pres
     && grep -q "já existe" "$3/saida-b"' \
   _ "$rc_a" "$rc_b" "$tmp" "$wts" "$raiz" "$estado"
 
+# Caso D: abertura A concorre com --restaurar B sobre estado antigo de clone ausente.
+mkdir -p "$estado/revisoes"
+jq -n --arg dir "$wts/inter-rest" --arg raiz "$raiz" --arg wt "$wts/inter-rest" \
+  '{sessao:"app--inter-rest", dir:$dir, raiz:$raiz, worktree:$wt, ramo:"agente/inter-rest", base:"main", agente:"agy", estado:"interrompido", atualizado:(now | todate)}' \
+  >"$estado/agentes/app--inter-rest.json"
+jq -n --arg raiz "$raiz" --arg wt "$wts/inter-rest" \
+  '{sessao:"app--inter-rest", raiz:$raiz, worktree:$wt, ramo:"agente/inter-rest", base:"main", agente:"agy", delegar:"agy", revisor:"claude", conta_agy:"conta1"}' \
+  >"$estado/revisoes/app--inter-rest.json"
+rm -f "$tmp"/tmux.* "$tmp"/agy.* "$tmp/isolar" "$tmp/projeto.abortado" "$tmp/saida-a" "$tmp/saida-b"
+rodar_par "$tmp/saida-a" FALSO_TMUX_SESSAO_PERSISTE=1 FALSO_ATRASO_NEW=0.4 \
+  "$core/bin/jangada-agente" --projeto "$raiz" --agente agy --nome inter-rest --prompt "abertura-vencedora" &
+pid_a=$!
+for _ in $(seq 1 100); do [[ -e "$tmp/tmux.em-andamento" ]] && break; sleep 0.05; done
+rodar_par "$tmp/saida-b" FALSO_TMUX_SESSAO_PERSISTE=1 \
+  "$core/bin/jangada-agentes" --restaurar app--inter-rest &
+pid_b=$!
+wait "$pid_a"; rc_a=$?
+wait "$pid_b"; rc_b=$?
+conferir "concorrência real (abertura vs restaurar): preserva abertura vencedora" bash -c '
+  [ "$1" = 0 ] && [ "$2" = 0 ] && [ -e "$3/tmux.em-andamento" ] \
+    && [ -d "$4/inter-rest/.git" ] && git -C "$5" show-ref --verify --quiet refs/heads/agente/inter-rest \
+    && jq -e --arg w "$(realpath "$4/inter-rest")" ".trustedWorkspaces | index(\$w) != null" "$6/contas/conta1/settings.json" >/dev/null \
+    && [ "$(cat "$6/agentes/prompt-app--inter-rest.md")" = abertura-vencedora ] \
+    && jq -e ".sessao == \"app--inter-rest\" and .tarefa == \"abertura-vencedora\"" "$6/agentes/app--inter-rest.json" >/dev/null \
+    && jq -e ".sessao == \"app--inter-rest\" and .tarefa == \"abertura-vencedora\"" "$6/revisoes/app--inter-rest.json" >/dev/null' \
+  _ "$rc_a" "$rc_b" "$tmp" "$wts" "$raiz" "$estado"
+
 # Recusa de gravar_atomico fora do isolamento sem staging protegido no mesmo filesystem.
 chamar_gravar() {
   local script="$1" est_env="$2" dest="$3"

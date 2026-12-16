@@ -440,8 +440,50 @@ restaurar() {
     echo "pasta de estado é link simbólico: $estado_dir" >&2
     return 1
   fi
+  local trava_rest_fd=0 trava_rest_fb="" trava_base trava_arq umask_ant
+  _liberar_trava_rest() {
+    if ((trava_rest_fd)); then exec 8>&-; trava_rest_fd=0; fi
+    if [[ -n "$trava_rest_fb" ]]; then rmdir "$trava_rest_fb" 2>/dev/null || true; trava_rest_fb=""; fi
+  }
+  trap '_liberar_trava_rest; trap - RETURN' RETURN
+  if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
+    trava_base="$JANGADA_ESTADO/revisoes/.travas"
+  else
+    trava_base="$JANGADA_ESTADO/agentes/.travas"
+  fi
+  mkdir -p -- "$JANGADA_ESTADO"
+  python3 -I -c 'import os,stat,sys
+e,b,n,u=os.path.abspath(sys.argv[1]),os.path.abspath(sys.argv[2]),sys.argv[3],os.getuid()
+if os.path.realpath(e)!=e:sys.exit(1)
+for p in (os.path.dirname(b),b):
+ if os.path.islink(p):sys.exit(1)
+ try:os.mkdir(p,0o700)
+ except FileExistsError:pass
+ fd=os.open(p,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+ try:
+  if os.fstat(fd).st_uid!=u or os.path.realpath(p)!=p:sys.exit(1)
+ finally:os.close(fd)
+df=os.open(b,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+try:
+ fd=os.open(n,os.O_WRONLY|os.O_CREAT|os.O_NOFOLLOW,0o600,dir_fd=df)
+ try:
+  st=os.fstat(fd)
+  if not stat.S_ISREG(st.st_mode) or st.st_uid!=u:sys.exit(1)
+ finally:os.close(fd)
+finally:os.close(df)
+' "$JANGADA_ESTADO" "$trava_base" "$s.lock" 2>/dev/null || { echo "jangada-agentes: falha na trava de $s" >&2; return 1; }
+  trava_arq="$trava_base/$s.lock"
+  if command -v flock >/dev/null 2>&1; then
+    [[ ! -L "$trava_arq" ]] || { echo "jangada-agentes: trava inválida: $trava_arq" >&2; return 1; }
+    umask_ant="$(umask)"; umask 077; exec 8>>"$trava_arq"; umask "$umask_ant"
+    trava_rest_fd=1
+    flock -w 30 8 || { echo "jangada-agentes: falha ao travar $s" >&2; return 1; }
+  else
+    trava_rest_fb="$trava_base/$s.lock.d"
+    _jangada_trava_obter "$trava_rest_fb" || { trava_rest_fb=""; echo "jangada-agentes: falha ao travar $s" >&2; return 1; }
+  fi
   arq="$estado_dir/$s.json"
-  if "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null; then
+  if "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null 8<&-; then
     return 0
   fi
   [[ -f "$arq" && ! -L "$arq" ]] || { echo "sem estado para $s" >&2; return 1; }
@@ -576,7 +618,7 @@ finally:
   # sem registro válido a sessão volta, com o aviso e sem a conferência.
   if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
     if ! jangada_agy_registro_tarefa "$s" || jangada_agy_tarefa_usa "$s"; then
-      confianca "$s" 0 || true
+      confianca "$s" 0 8<&- || true
     fi
   fi
 
@@ -684,114 +726,62 @@ finally:
 
   local -a marca_tmux
   marca_papel "$s" autor "$base"
-  python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" registrar-inicio "$JANGADA_ESTADO" "$s" \
+  python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" registrar-inicio "$JANGADA_ESTADO" "$s" 8<&- \
     || { echo "retomada bloqueada: falha ao preservar contexto; trabalho mantido" >&2; return 1; }
   _gravar_atomico() {
     local destino="$1" modo="${2:-}"
-    python3 -I -c 'import os
-import secrets
-import sys
-
-destino = os.path.abspath(sys.argv[1])
-modo = int(sys.argv[2], 8) if sys.argv[2] else 0o644
-estado = sys.argv[3]
-isolado = sys.argv[4]
-pasta, nome_destino = os.path.split(destino)
-if not nome_destino or nome_destino in (".", ".."):
-    sys.exit(1)
-
-dados = sys.stdin.buffer.read()
-dst_fd = -1
-staging_fd = -1
-nome_tmp = None
-use_fd = -1
-fd = -1
+    python3 -I -c 'import os,secrets,sys
+d=os.path.abspath(sys.argv[1]);m=int(sys.argv[2],8) if sys.argv[2] else 0o644;e,iso=sys.argv[3],sys.argv[4]
+pa,nd=os.path.split(d)
+if not nd or nd in (".",".."):sys.exit(1)
+b=sys.stdin.buffer.read();df=sf=uf=f=-1;nt=None
 try:
-    if os.path.realpath(pasta) != pasta:
-        sys.exit(1)
-    dst_fd = os.open(pasta, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    st_dst = os.fstat(dst_fd)
-    if st_dst.st_uid != os.getuid():
-        sys.exit(1)
-
-    if not isolado:
-        if not estado:
-            sys.exit(1)
-        estado_abs = os.path.abspath(estado)
-        if os.path.realpath(estado_abs) != estado_abs:
-            sys.exit(1)
-        rev_dir = os.path.join(estado_abs, "revisoes")
-        tmp_dir = os.path.join(rev_dir, ".tmp")
-        for p in (rev_dir, tmp_dir):
-            if os.path.islink(p):
-                sys.exit(1)
-            try:
-                os.mkdir(p, 0o700)
-            except FileExistsError:
-                pass
-            if os.path.islink(p) or os.path.realpath(p) != p:
-                sys.exit(1)
-        cand_fd = os.open(tmp_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            st_cand = os.fstat(cand_fd)
-            if st_cand.st_uid != os.getuid():
-                sys.exit(1)
-            if st_cand.st_dev != st_dst.st_dev:
-                sys.exit(1)
-            staging_fd = cand_fd
-            cand_fd = -1
-        finally:
-            if cand_fd >= 0:
-                os.close(cand_fd)
-        use_fd = staging_fd
-    else:
-        use_fd = dst_fd
-    for _ in range(32):
-        cand = f".tmp-{os.getpid()}-{secrets.token_hex(8)}"
-        try:
-            fd = os.open(
-                cand,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                modo,
-                dir_fd=use_fd,
-            )
-            nome_tmp = cand
-            break
-        except FileExistsError:
-            continue
-    if fd < 0 or nome_tmp is None:
-        sys.exit(1)
-    view = memoryview(dados)
-    escrito = 0
-    while escrito < len(view):
-        n = os.write(fd, view[escrito:])
-        if n <= 0:
-            raise OSError("escrita incompleta")
-        escrito += n
-    os.fsync(fd)
-    os.close(fd)
-    fd = -1
-    os.replace(nome_tmp, nome_destino, src_dir_fd=use_fd, dst_dir_fd=dst_fd)
-    nome_tmp = None
-except OSError:
-    sys.exit(1)
+ if os.path.realpath(pa)!=pa:sys.exit(1)
+ df=os.open(pa,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW);sd=os.fstat(df)
+ if sd.st_uid!=os.getuid():sys.exit(1)
+ if not iso:
+  if not e:sys.exit(1)
+  ea=os.path.abspath(e)
+  if os.path.realpath(ea)!=ea:sys.exit(1)
+  rd=os.path.join(ea,"revisoes");td=os.path.join(rd,".tmp")
+  for p in (rd,td):
+   if os.path.islink(p):sys.exit(1)
+   try:os.mkdir(p,0o700)
+   except FileExistsError:pass
+   if os.path.islink(p) or os.path.realpath(p)!=p:sys.exit(1)
+  cf=os.open(td,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+  try:
+   sc=os.fstat(cf)
+   if sc.st_uid!=os.getuid() or sc.st_dev!=sd.st_dev:sys.exit(1)
+   sf=cf;cf=-1
+  finally:
+   if cf>=0:os.close(cf)
+  uf=sf
+ else:uf=df
+ for _ in range(32):
+  c=f".tmp-{os.getpid()}-{secrets.token_hex(8)}"
+  try:f=os.open(c,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,m,dir_fd=uf);nt=c;break
+  except FileExistsError:continue
+ if f<0 or nt is None:sys.exit(1)
+ v=memoryview(b);w=0
+ while w<len(v):
+  n=os.write(f,v[w:])
+  if n<=0:raise OSError("escrita incompleta")
+  w+=n
+ os.fsync(f);os.close(f);f=-1;os.replace(nt,nd,src_dir_fd=uf,dst_dir_fd=df);nt=None
+except OSError:sys.exit(1)
 finally:
-    if fd >= 0:
-        os.close(fd)
-    if nome_tmp is not None and use_fd >= 0:
-        try:
-            os.unlink(nome_tmp, dir_fd=use_fd)
-        except OSError:
-            pass
-    if staging_fd >= 0:
-        os.close(staging_fd)
-    if dst_fd >= 0:
-        os.close(dst_fd)
+ if f>=0:os.close(f)
+ if nt is not None and uf>=0:
+  try:os.unlink(nt,dir_fd=uf)
+  except OSError:pass
+ if sf>=0:os.close(sf)
+ if df>=0:os.close(df)
 ' "$destino" "$modo" "${JANGADA_ESTADO:-}" "${JANGADA_ISOLADO:-}"
   }
   _restaurar_sessao() {
     local pasta_sessao="$1" anterior novo agora sessao_id=""
-    if "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null 9<&-; then
+    if "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null 8<&- 9<&-; then
       return 2
     fi
     [[ -d "$estado_dir" && ! -L "$estado_dir" ]] || return 1
@@ -799,15 +789,15 @@ finally:
     agora="$(jangada_data_iso)"
     novo="$(jq --arg e iniciado --arg m restaurada --arg a "$agora" \
       '.estado = $e | .mensagem = $m | .atualizado = $a' <<<"$anterior" 2>/dev/null)" || return 1
-    printf '%s\n' "$novo" | _gravar_atomico "$arq" 2>/dev/null || return 1
+    printf '%s\n' "$novo" | _gravar_atomico "$arq" 2>/dev/null 8<&- 9<&- || return 1
     [[ "$pasta_sessao" == *';' ]] && pasta_sessao="${pasta_sessao%;}\\;"
     if ! sessao_id="$("${JANGADA_TMUX[@]}" new-session -d -s "$s" -P -F '#{session_id}' -c "$pasta_sessao" "${amb_tmux[@]}" -- "${cmd_tmux[@]}" \
-      \; set-option -w -t "=$s:" remain-on-exit failed "${marca_tmux[@]}" 9<&-)"; then
+      \; set-option -w -t "=$s:" remain-on-exit failed "${marca_tmux[@]}" 8<&- 9<&-)"; then
       sessao_id="${sessao_id%%$'\n'*}"
       if [[ "$sessao_id" =~ ^\$[0-9]+$ ]]; then
-        "${JANGADA_TMUX[@]}" kill-session -t "$sessao_id" >/dev/null 2>&1 9<&- || true
+        "${JANGADA_TMUX[@]}" kill-session -t "$sessao_id" >/dev/null 2>&1 8<&- 9<&- || true
       fi
-      printf '%s\n' "$anterior" | _gravar_atomico "$arq" 2>/dev/null || true
+      printf '%s\n' "$anterior" | _gravar_atomico "$arq" 2>/dev/null 8<&- 9<&- || true
       return 1
     fi
   }
