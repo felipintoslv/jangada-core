@@ -315,17 +315,24 @@ linhas = [json.loads(l) for l in open(sys.argv[1], encoding="utf-8") if l.strip(
 def cmds(ev):
     out = []
     for r in linhas:
-        if r.get("evento") == ev:
-            tc = (r.get("payload") or {}).get("toolCall") or {}
-            args = tc.get("args") or {}
-            out.append(str(args.get("CommandLine") or args.get("command") or ""))
+        if r.get("evento") != ev:
+            continue
+        tc = (r.get("payload") or {}).get("toolCall") or {}
+        if tc.get("name") != "run_command":
+            continue
+        args = tc.get("args") or {}
+        cmd = str(args.get("CommandLine") or args.get("command") or "").strip()
+        if cmd:
+            out.append(cmd)
     return out
 pre = cmds("PreToolUse")
 post = cmds("PostToolUse")
 print(f"PreToolUse={pre}")
 print(f"PostToolUse={post}")
-assert any("ls" in c for c in pre), "ls ausente em PreToolUse"
-assert any("SONDAGEM_NEGAR" in c for c in pre), "SONDAGEM_NEGAR ausente em PreToolUse"
+assert "ls" in pre, "ls ausente em PreToolUse"
+assert "echo SONDAGEM_NEGAR" in pre, "echo SONDAGEM_NEGAR ausente em PreToolUse"
+assert "echo SONDAGEM_ALLOW" in pre, "echo SONDAGEM_ALLOW ausente em PreToolUse"
+assert "ls" in post, "ls ausente em PostToolUse"
 assert not any("SONDAGEM_NEGAR" in c for c in post), "SONDAGEM_NEGAR não deveria aparecer em PostToolUse"
 assert not any("SONDAGEM_ALLOW" in c for c in post), "SONDAGEM_ALLOW não deveria aparecer em PostToolUse"
 PY
@@ -468,22 +475,66 @@ tm new-session -d -s tui5 -c "$repo_sintetico" \
 
 espera_pre=0
 for _ in $(seq 1 90); do
-  if grep -q 'SONDAGEM_ESPERA' "$hooks_log" 2>/dev/null; then
+  if [[ -s "$hooks_log" ]] && python3 -I - "$hooks_log" <<'PY'
+import json, sys
+for l in open(sys.argv[1], encoding="utf-8"):
+    if not l.strip():
+        continue
+    try:
+        r = json.loads(l)
+    except ValueError:
+        continue
+    if r.get("evento") != "PreToolUse":
+        continue
+    tc = (r.get("payload") or {}).get("toolCall") or {}
+    if tc.get("name") != "run_command":
+        continue
+    args = tc.get("args") or {}
+    cmd = str(args.get("CommandLine") or args.get("command") or "")
+    if "SONDAGEM_ESPERA" in cmd:
+        sys.exit(0)
+sys.exit(1)
+PY
+  then
     espera_pre=1
     break
   fi
   sleep 1
 done
 if ((espera_pre)); then
-  ok "espera de permissão: PreToolUse disparou antes do prompt"
+  ok "espera de permissão: PreToolUse de run_command disparou antes do prompt"
+  prompt_visivel=0
+  for _ in $(seq 1 15); do
+    tela="$(tm capture-pane -p -t =tui5: 2>/dev/null || true)"
+    if grep -Eqi 'SONDAGEM_ESPERA|Allow|Approve|Permission|Permitir' <<<"$tela"; then
+      prompt_visivel=1
+      break
+    fi
+    sleep 0.5
+  done
+  if ((prompt_visivel)); then
+    ok "espera de permissão: pedido de permissão visível na TUI"
+  else
+    falha "espera de permissão: pedido de permissão não apareceu visível na TUI"
+  fi
   sleep 3
   if python3 -I - "$hooks_log" <<'PY'
 import json, sys
 for l in open(sys.argv[1], encoding="utf-8"):
     if not l.strip():
         continue
-    r = json.loads(l)
-    if r.get("evento") == "PostToolUse" and "SONDAGEM_ESPERA" in l:
+    try:
+        r = json.loads(l)
+    except ValueError:
+        continue
+    if r.get("evento") != "PostToolUse":
+        continue
+    tc = (r.get("payload") or {}).get("toolCall") or {}
+    if tc.get("name") != "run_command":
+        continue
+    args = tc.get("args") or {}
+    cmd = str(args.get("CommandLine") or args.get("command") or "")
+    if "SONDAGEM_ESPERA" in cmd:
         sys.exit(1)
 sys.exit(0)
 PY
@@ -493,7 +544,7 @@ PY
     falha "espera de permissão: PostToolUse disparou sem aprovação"
   fi
 else
-  falha "espera de permissão: PreToolUse de SONDAGEM_ESPERA não apareceu no prazo"
+  falha "espera de permissão: PreToolUse de run_command com SONDAGEM_ESPERA não apareceu no prazo"
 fi
 tm kill-session -t =tui5 >/dev/null 2>&1 || true
 
