@@ -866,8 +866,8 @@ if ((sessao_nova)); then
 
   # O snapshot é do jangada-shell: sem o comando no PATH, a sessão segue sem ele.
   if ((snapshot)) && command -v jangada-snapshot >/dev/null 2>&1; then
-    jangada-snapshot --agente "antes do agente $sessao" 8<&- || true
-  fi
+    jangada-snapshot --agente "antes do agente $sessao" || true
+  fi 8<&-
 
   # A conta do agy sai da medida já gravada, depois da conferência de confiança
   # acima: não consulta o agy nem a rede. A linha mostra a conta e a medida
