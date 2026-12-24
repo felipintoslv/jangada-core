@@ -299,7 +299,8 @@ recusados = [c for linha in RECUSADOS.split('\n') for c in
 recusados = [c.replace('\0', '||').replace('\1', ' | ') for c in recusados]
 recusados += ['echo ok\nsudo id', "ls # it's\nsudo id # it's", 'su\\\ndo id', 'ls |& sudo tee x', 'ls >|x; sudo id',
               'ls | sudo tee x', "$'sudo' id; sudo x", "$\\\n'x\\' ; sudo id #'", 'sudo "a', 'jangada-agente-fim "', "git -c 'x=;' push \"a",
-              'jangada  update "', 'x --forcar "', 'x' * 40000 + '; sudo id']
+              'jangada  update "', 'x --forcar "', "$'' s\\udo id", "$'' 'su'do id", "$'' git p\"u\"sh", "$'' x --for\"\"car",
+              "$'' su\\\ndo id", '#' * 40000 + '\ns\\udo id', 'git --attr-source HEAD push', 'x' * 40000 + '; sudo id']
 passaram = [c for c in recusados if not h.proibido(c)[0]]
 conferir(f'lista vermelha recusa {len(recusados)} formas diretas', not passaram, passaram)
 livres = ['ls', 'echo sudo', 'echo "sudo id"', 'grep tmux a', 'git log push', 'git commit -m "git push"', 'git stash push',

@@ -43,7 +43,8 @@ CONTROLES_TEXTO = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f' + BIDI + ']')
 PROIBIDOS = {'jangada-agente-fim', 'jangada-update', 'jangada-assinar', 'jangada-migrar',
              'jangada-versao', 'install.sh', 'tmux', 'sudo', 'pacman'}
 CONTROLE = {'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', '!', '{', '}'}
-GIT_COM_VALOR = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env'}
+GIT_COM_VALOR = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env',
+                 '--attr-source'}
 # Mesma lista de jangada_agy_permissoes_argumentos: o resto pergunta na janela.
 P1_GIT = {'status', 'diff', 'log', 'show', 'add', 'commit'}
 METACARACTERES = re.compile(r'[&|;<>\\\r\n()`$]')
@@ -189,8 +190,13 @@ def proibido(comando):
             raise ValueError('comando longo')
         return any(segmento_proibido(s) for s in segmentos(comando)), True
     except ValueError:
-        git = BRUTA_GIT.search(comando)
-        return bool(BRUTA.search(comando) or (git and BRUTA_PUSH.search(comando, git.end()))), False
+        # Também sem aspas nem escapes: senão "$'' s\udo" trocaria a recusa
+        # do shlex por uma busca que não acha o nome.
+        for texto in (comando, re.sub(r'\\\n|\$(?=[\'"])|[\'"\\]', '', comando)):
+            git = BRUTA_GIT.search(texto)
+            if BRUTA.search(texto) or (git and BRUTA_PUSH.search(texto, git.end())):
+                return True, False
+        return False, False
 
 
 def na_lista_p1(comando):
