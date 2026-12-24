@@ -294,6 +294,42 @@ for opcao in ('--lista', '--lista-atualizada'):
     assert len(linha[0].split('\t')[5]) == 50
 (pasta / 'longa.json').unlink()
 (pasta / 'normal.json').unlink()
+# Espera do agy: os campos só aparecem quando o registro os tem, e o TSV não muda.
+from datetime import datetime, timedelta, timezone
+espera = pasta / 'espera.json'
+comum = dict(estado='trabalhando', atualizado=agora, pid=os.getpid(), mensagem='m')
+CHAVES = {'estado', 'dir', 'atualizado', 'ramo', 'tarefa', 'agente', 'raiz', 'mensagem', 'desde',
+          'coordenador', 'revisor', 'nome', 'projeto'}
+def lista_da_espera(**campos):
+    espera.write_text(json.dumps(dict(comum, **campos)))
+    r = consultar()
+    if r.returncode:
+        assert r.returncode == 1 and not r.stdout and r.stderr, r
+        return None
+    return next(s for s in json.loads(r.stdout)['sessoes'] if s['nome'] == 'espera')
+def ha(segundos):
+    return (datetime.now(timezone.utc) - timedelta(seconds=segundos)).isoformat()
+base = lista_da_espera()
+assert set(base) == CHAVES, base
+json_base, tsv_base = consultar().stdout, consultar('--lista').stdout
+assert lista_da_espera(motivo_espera=None, ferramenta_pendente=None) == base and consultar().stdout == json_base
+assert lista_da_espera(motivo_espera='ask_question') == dict(base, motivo_espera='ask_question')
+pendente = dict(nome='run_command', resumo='make ação', desde=ha(60), fora_da_lista=True)
+for mudanca, alerta in ((dict(), True), (dict(fora_da_lista=False), False), (dict(desde=ha(0)), False),
+                        (dict(desde=ha(-60)), False), (dict(resumo='r' * 200, nome='n' * 64), True)):
+    atual = dict(pendente, **mudanca)
+    assert lista_da_espera(ferramenta_pendente=atual) == dict(base, ferramenta_pendente=atual, alerta_permissao=alerta)
+assert consultar('--lista').stdout == tsv_base
+for ruim_campos in ([dict(motivo_espera=v) for v in (1, [], 'x' * 101, 'a\nb', 'a\x1b[1m', 'a\x9b', 'a\u202e', 'a\u061c')]
+                    + [dict(ferramenta_pendente=v) for v in ('x', [], {}, dict(pendente, extra=1),
+                       {k: v for k, v in pendente.items() if k != 'nome'})]
+                    + [dict(ferramenta_pendente=dict(pendente, **v)) for v in (
+                        dict(nome='n' * 65), dict(nome=1), dict(resumo='r' * 201), dict(resumo='a\tb'),
+                        dict(resumo='a\u2066'), dict(desde='ontem'), dict(desde='2026-12-23T10:00:00'), dict(desde=1),
+                        dict(fora_da_lista=1), dict(fora_da_lista='true'), dict(fora_da_lista=None))]):
+    assert lista_da_espera(**ruim_campos) is None, ruim_campos
+    assert consultar('--lista').stdout == tsv_base
+espera.unlink()
 # Core e fachada funcionam sem pastas Shell e Monitor.
 minimo = tmp / 'core-sem-interface'
 (minimo / 'bin').mkdir(parents=True)

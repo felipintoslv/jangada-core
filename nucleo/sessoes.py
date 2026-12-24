@@ -18,6 +18,9 @@ MARCA_CORTE = '\n[tarefa cortada na consulta]'
 NOME = re.compile(r'[A-Za-z0-9_.-]+')
 CAMPOS = ('estado', 'dir', 'atualizado', 'ramo', 'tarefa', 'agente',
           'raiz', 'mensagem', 'desde', 'coordenador', 'revisor')
+# Controles C0 e C1, que cobrem as sequências ANSI, e marcas de direção.
+INSEGURO = re.compile('[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]')
+PERMISSAO_ESPERA = 5
 
 
 def nome_valido(nome):
@@ -27,6 +30,34 @@ def nome_valido(nome):
 def eh_sessao(nome):
     return (nome.endswith('.json') and not nome.startswith(('revisao-', 'delegacao-'))
             and not re.fullmatch(r'validacao-.+-r[0-9]+\.contexto\.json', nome))
+
+
+def texto_curto(valor, limite):
+    return isinstance(valor, str) and len(valor) <= limite and not INSEGURO.search(valor)
+
+
+def espera(dados):
+    """Campos da espera do agy, gravados pelo hook numa pasta que o agente
+    alcança: fora do formato, a consulta recusa."""
+    campos = {}
+    motivo = dados.get('motivo_espera')
+    if motivo is not None:
+        if not texto_curto(motivo, 100):
+            raise ValueError('Motivo de espera inválido.')
+        campos['motivo_espera'] = motivo
+    pendente = dados.get('ferramenta_pendente')
+    if pendente is not None:
+        if (not isinstance(pendente, dict) or set(pendente) != {'nome', 'resumo', 'desde', 'fora_da_lista'}
+                or not texto_curto(pendente['nome'], 64) or not texto_curto(pendente['resumo'], 200)
+                or not texto_curto(pendente['desde'], 64) or type(pendente['fora_da_lista']) is not bool):
+            raise ValueError('Ferramenta pendente inválida.')
+        desde = datetime.fromisoformat(pendente['desde'])
+        if desde.tzinfo is None:
+            raise ValueError('Data da ferramenta pendente sem fuso.')
+        parada = (datetime.now().astimezone() - desde).total_seconds()
+        campos['ferramenta_pendente'] = pendente
+        campos['alerta_permissao'] = pendente['fora_da_lista'] and parada > PERMISSAO_ESPERA
+    return campos
 
 
 def registro(pasta_fd, nome, estrito):
@@ -58,6 +89,7 @@ def registro(pasta_fd, nome, estrito):
             pid = dados.get('pid')
             if pid is not None and (type(pid) is not int or pid <= 0 or pid > 2147483647):
                 raise ValueError('PID inválido.')
+            espera(dados)
         return dados
     except (OSError, ValueError, RecursionError):
         if estrito:
@@ -196,6 +228,7 @@ def selecionar(pasta, vivas, horas, horas_interrompido, estrito):
                 s['agente'] = s['agente'] or 'Não informado'
                 s['coordenador'] = s['coordenador'] or 'dono'
                 s['revisor'] = s['revisor'] or 'Não informado'
+                s.update(espera(dados))
                 tamanho += len(json.dumps(s, ensure_ascii=False).encode('utf-8'))
                 if tamanho > LIMITE:
                     raise ValueError('Resposta excedeu 1 MiB.')
