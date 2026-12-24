@@ -179,6 +179,9 @@ testes/versao.sh || falha "testes/versao.sh"
 passo "hooks com a configuração vazia ou inválida"
 testes/hooks.sh || falha "testes/hooks.sh"
 
+passo "guarda e visibilidade do autor agy"
+testes/hook-agy.sh || falha "testes/hook-agy.sh"
+
 printf '\n'
 pulados="$(wc -l <"$JANGADA_TESTES_PULADOS")"
 ((pulados == 0)) || echo "$((pulados)) caso(s) pulado(s) no isolamento"
