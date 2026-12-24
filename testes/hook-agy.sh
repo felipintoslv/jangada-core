@@ -141,8 +141,10 @@ conferir "ask_question avisa com o botão" igual "$(cat "$tmp/avisos")" \
 conferir "ask_question avisa a interface" grep -q 'RTMIN+10' "$tmp/sinais"
 conferir "ask_question entra no histórico" jq -e '.estado == "aguardando" and .projeto == "proj" and .agente == "agy"' \
   "$estado/eventos-agentes.jsonl"
-hook pos-tool '{"toolCall":{"name":"ask_question"}}' JANGADA_SESSAO=s1 >/dev/null
-conferir "a resposta volta a trabalhando" no_estado '.estado == "trabalhando" and (has("motivo_espera") | not)'
+hook pos-tool '{"conversationId":"99999999-2222-3333-4444-555555555555","toolCall":{"name":"ask_question"}}' \
+  JANGADA_SESSAO=s1 >/dev/null
+conferir "a resposta volta a trabalhando sem trocar a conversa" no_estado \
+  '.estado == "trabalhando" and (has("motivo_espera") or has("conversa") | not)'
 conferir "a volta entra no histórico" \
   igual "$(jq -r .estado "$estado/eventos-agentes.jsonl" | paste -sd' ')" "aguardando trabalhando"
 hook pre-tool '{"conversationId":"11111111-2222-3333-4444-555555555555","toolCall":{"name":"ask_question","args":{"questions":[]}}}' \
@@ -296,7 +298,7 @@ recusados = [c for linha in RECUSADOS.split('\n') for c in
              (linha.replace('||', '\0').replace(' | ', '\1').split('|'))]
 recusados = [c.replace('\0', '||').replace('\1', ' | ') for c in recusados]
 recusados += ['echo ok\nsudo id', "ls # it's\nsudo id # it's", 'su\\\ndo id', 'ls |& sudo tee x', 'ls >|x; sudo id',
-              'ls | sudo tee x', "$'sudo' id; sudo x", 'sudo "a', 'jangada-agente-fim "', "git -c 'x=;' push \"a",
+              'ls | sudo tee x', "$'sudo' id; sudo x", "$\\\n'x\\' ; sudo id #'", 'sudo "a', 'jangada-agente-fim "', "git -c 'x=;' push \"a",
               'jangada  update "', 'x --forcar "', 'x' * 40000 + '; sudo id']
 passaram = [c for c in recusados if not h.proibido(c)[0]]
 conferir(f'lista vermelha recusa {len(recusados)} formas diretas', not passaram, passaram)

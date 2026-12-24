@@ -113,7 +113,7 @@ def normalizar(comando):
             if c == aspas:
                 aspas = ''
         elif c in '\'"':
-            if saida and comando[i - 1] == '$':
+            if saida and saida[-1] == '$':
                 raise ValueError('aspas com cifrão')
             palavra = len(saida) if inicio else palavra
             aspas, inicio = c, False
@@ -365,7 +365,8 @@ def pos_tool(evento, estado, sessao):
 
     def mudar(dados):
         if dados.get('estado') == 'aguardando' and 'ask_question' in (dados.get('motivo_espera'), nome):
-            return transicao(dados, evento, 'trabalhando')
+            # Sem o evento: a ferramenta pode ser de um subagente, com outra conversa.
+            return transicao(dados, {}, 'trabalhando')
         return dados.pop('ferramenta_pendente', None) is not None
 
     feito = alterar(estado, sessao, mudar)
