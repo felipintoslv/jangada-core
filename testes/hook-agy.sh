@@ -151,6 +151,26 @@ hook pre-tool '{"conversationId":"11111111-2222-3333-4444-555555555555","toolCal
   JANGADA_SESSAO=s1 >/dev/null
 conferir "pergunta ilegível usa o texto fixo e grava a conversa" no_estado \
   '.mensagem == "pergunta na janela" and .conversa == "11111111-2222-3333-4444-555555555555"'
+principal=11111111-2222-3333-4444-555555555555
+subagente=99999999-2222-3333-4444-555555555555
+do_subagente() { jq -c --arg c "$subagente" '.conversationId = $c' <<<"$1"; }
+sessao_nova
+hook trabalhando "{\"conversationId\":\"$principal\"}" JANGADA_SESSAO=s1 >/dev/null
+conferir "o primeiro turno grava a conversa principal" no_estado ".conversa == \"$principal\""
+hook pre-tool "$(do_subagente "$(perguntou 'Qual?')")" JANGADA_SESSAO=s1 >/dev/null
+conferir "pergunta de subagente vira aguardando e mantém a conversa principal" no_estado \
+  ".estado == \"aguardando\" and .mensagem == \"pergunta na janela: Qual?\" and .conversa == \"$principal\""
+hook pos-tool "$(do_subagente '{"toolCall":{"name":"ask_question"}}')" JANGADA_SESSAO=s1 >/dev/null
+conferir "a resposta ao subagente mantém a conversa principal" no_estado \
+  ".estado == \"trabalhando\" and .conversa == \"$principal\""
+for evento in trabalhando concluido; do
+  hook "$evento" "$(do_subagente '{}')" JANGADA_SESSAO=s1 >/dev/null
+  conferir "$evento de subagente mantém a conversa principal" no_estado ".conversa == \"$principal\""
+done
+jq '.conversa = "../x"' "$arq" >"$tmp/x" && cp "$tmp/x" "$arq"
+hook trabalhando "{\"conversationId\":\"$principal\"}" JANGADA_SESSAO=s1 >/dev/null
+conferir "conversa registrada fora do formato é trocada" no_estado ".conversa == \"$principal\""
+hook pre-tool "$(perguntou 'Qual?')" JANGADA_SESSAO=s1 >/dev/null
 jq 'del(.motivo_espera)' "$arq" >"$tmp/x" && cp "$tmp/x" "$arq"
 hook pos-tool "$(comando ls)" JANGADA_SESSAO=s1 >/dev/null
 conferir "espera por outro motivo continua aguardando" no_estado '.estado == "aguardando"'

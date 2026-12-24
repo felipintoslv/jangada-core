@@ -299,10 +299,15 @@ def acao(*campos):
     sys.stdout.write('\x1f'.join(limpar(c) for c in campos) + '\n')
 
 
+def conversa_valida(valor):
+    return isinstance(valor, str) and bool(CONVERSA.fullmatch(valor))
+
+
 def transicao(dados, evento, novo, mensagem='', motivo=''):
-    conversa = evento.get('conversationId')
-    if isinstance(conversa, str) and CONVERSA.fullmatch(conversa):
-        dados['conversa'] = conversa
+    # O hook dispara também para subagentes, com a conversa deles. A primeira da
+    # sessão é a principal, que a restauração reabre: não se troca.
+    if not conversa_valida(dados.get('conversa')) and conversa_valida(evento.get('conversationId')):
+        dados['conversa'] = evento['conversationId']
     dados.pop('ferramenta_pendente', None)
     dados.pop('motivo_espera', None)
     dados.update(estado=novo, atualizado=agora())
@@ -371,7 +376,7 @@ def pos_tool(evento, estado, sessao):
 
     def mudar(dados):
         if dados.get('estado') == 'aguardando' and 'ask_question' in (dados.get('motivo_espera'), nome):
-            # Sem o evento: a ferramenta pode ser de um subagente, com outra conversa.
+            # Sem o evento: o fim de uma ferramenta não identifica a conversa principal.
             return transicao(dados, {}, 'trabalhando')
         return dados.pop('ferramenta_pendente', None) is not None
 

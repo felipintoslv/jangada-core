@@ -500,7 +500,9 @@ resultado.
     registro é gravável pelo agente: valem para exibição, não como prova.
 - `conversa` é o `sessionId` do Claude (nome do `.jsonl`) ou o
   `conversationId` do agy (nome do `.db`). É o único lugar que liga a sessão
-  do jangada à conversa.
+  do jangada à conversa. No agy, vale a primeira conversa válida da sessão:
+  o hook dispara também para subagentes, com o id deles. Uma conversa nova
+  aberta na mesma janela não troca o campo.
 - **Sobrescrito** a cada evento. Não tem histórico.
 - **Quem apaga:** `bin/jangada-agente-fim:264`, ao encerrar;
   `limpar_orfaos` em `bin/jangada-agentes:133` a `:159`, quando a sessão
