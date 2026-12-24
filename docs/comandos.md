@@ -25,10 +25,35 @@ Os comandos da área de trabalho (jangada-shell) e do painel e dos indicadores
 | `jangada-mapa [PASTA]` | mapa compacto do repositório (arquivos e assinaturas de funções) para dar contexto a um agente |
 | `jangada-worktree-preparar` | leva para um worktree novo os arquivos ignorados que o projeto precisa (chamado pelo `jangada-agente`) |
 | `jangada-validar` | confere a entrega localmente e manda o diff ao revisor configurado (Claude, agy ou Codex) e devolve `STATUS: APROVADO` ou `REVISAR`; ferramenta aplicável ausente, validação pulada e autorrevisão não aprovam; o agente chama antes de entregar |
-| `jangada-agentes` | lista as sessões de agentes, com estado, e permite abrir, integrar ou encerrar (`--proximo`, `--anterior`, `--restaurar`); `--limpar-antigos [--dias N]` lista os dados de sessões encerradas há mais de N dias (padrão 30) e, entrada por entrada, os sem prova de encerramento; com `--aplicar`, fora do isolamento e num terminal, apaga depois de o usuário digitar `apagar`, com registro em `limpezas.jsonl`; `--aprovadas` lê `$JANGADA_CONFIG/limpeza-aprovada.txt`, com nomes exatos aprovados pelo dono para dados sem prova, mantendo as demais travas; `JANGADA_SIMULAR=1` faz o `--aplicar` só listar |
+| `jangada-agentes` | lista as sessões de agentes, com estado, e permite abrir, integrar ou encerrar (`--proximo`, `--anterior`, `--restaurar`); `--ultimo-turno SESSAO [--json]` mostra, fora do isolamento, a última resposta do autor agy, marcada como dado não confiável; `--limpar-antigos [--dias N]` lista os dados de sessões encerradas há mais de N dias (padrão 30) e, entrada por entrada, os sem prova de encerramento; com `--aplicar`, fora do isolamento e num terminal, apaga depois de o usuário digitar `apagar`, com registro em `limpezas.jsonl`; `--aprovadas` lê `$JANGADA_CONFIG/limpeza-aprovada.txt`, com nomes exatos aprovados pelo dono para dados sem prova, mantendo as demais travas; `JANGADA_SIMULAR=1` faz o `--aplicar` só listar |
 | `jangada-coordenador` | abre ou retoma a atuação do projeto (`--projeto PASTA [--provedor claude\|codex\|agy] [--modelo MODELO] [--janela]`), preservando identidade e data original; um por projeto, sem worktree nem isolamento, com modelo forte explícito (`opus`, `gpt-6-astra` ou, no agy, `gemini-4-hydrogen-high` com conferência de catálogo e cota do grupo `gemini`); falhas mantêm o painel; outro provedor exige saída voluntária, conforme a [passagem manual](ciclo-da-tarefa.md#coordenador); `--finalizar SESSAO` encerra explicitamente após a saída, salva checkpoint e informa pendências; `--fim SESSAO` permanece compatível e também mata a sessão; `--onde-parou [--json]` lista, só lendo os registros, as atuações abertas da mais recente para a mais antiga, com projeto, provedor, sessão viva, data, comando de retomada e a seção "O que falta" da última resposta. Consulta: `jangada-agentes --coordenadores-json` |
 | `jangada-agente-fim` | encerra uma sessão e remove o worktree após conferência; `--integrar` exige aprovação independente protegida, confirmação humana e testes; mantém sessão, ramo e worktree. Veja [ciclo da tarefa](ciclo-da-tarefa.md#fim-da-sessão) |
 | `jangada-gancho` | roda os ganchos do usuário de um evento (chamado pelos outros comandos) |
+
+## Guarda dos comandos do autor agy
+
+O `jangada-hook-agy pre-tool` roda antes da permissão do agy na janela. Dentro
+do isolamento ele recusa:
+
+- `BypassSandbox` verdadeiro, que só o dono usa, fora do isolamento;
+- `jangada-agente-fim`, `jangada-update`, `jangada-assinar`, `jangada-migrar`,
+  `jangada-versao` (também como `jangada agente-fim`), `install.sh`, `tmux`,
+  `sudo`, `pacman`, `git push` e qualquer comando com `--forcar`;
+- evento ilegível ou falha do próprio hook.
+
+`JANGADA_HOOK_DESLIGADO` e a falta de `JANGADA_SESSAO` não desligam a recusa.
+Fora do isolamento a resposta é sempre a pergunta normal do agy, salvo
+evento ilegível ou falha do hook.
+
+É uma guarda de primeiro nível, sobre o comando escrito direto, inclusive
+depois de `;`, `&&`, `|`, quebra de linha, parêntese, atribuição ou
+redirecionamento. Ela não abre invólucros (`sh -c`, `eval`, `xargs`,
+`python3 -c`, `env`, texto entre aspas com `$(...)`) nem texto ofuscado: esses
+seguem para a pergunta do agy, marcados com `fora_da_lista`. Heredoc também
+não é interpretado, e uma linha do corpo que comece por comando proibido é
+recusada. Quem contém o resto é o `bwrap` do `jangada-isolar` e a permissão na
+janela para tudo fora dos oito comandos liberados (`git status`, `git diff`,
+`git log`, `git show`, `git add`, `git commit`, `ls` e `cat`).
 
 ## Diagnóstico do ambiente
 

@@ -432,6 +432,8 @@ resultado.
   `bin/jangada-hook-claude` (linha 82), `bin/jangada-hook-agy` e
   `bin/jangada-hook-codex` atualizam `estado`, `mensagem`, `atualizado` e
   `conversa`;
+  `bin/jangada-hook-agy` grava ainda `motivo_espera` e `ferramenta_pendente`,
+  por `nucleo/hook_agy.py`;
   `bin/jangada-validar:704` e `:786` gravam `validacao`; `bin/jangada-agentes` marca
   `interrompido` (função `marcar`).
 - **Exemplo:**
@@ -484,6 +486,18 @@ resultado.
   ou `JANGADA_AGY_CONTA` fixou) e passou ao `jangada-isolar --conta`. Vai
   também para a cópia em `revisoes/`, que vale; nulo ou texto. Sessão
   anterior não tem o campo.
+- `motivo_espera` e `ferramenta_pendente` são gravados a partir de 23/12/2026
+  só pelo hook do agy, e existem enquanto a espera dura:
+  - `motivo_espera`: `ask_question`, com `estado` `aguardando` e a pergunta
+    em `mensagem`, até 100 caracteres. Sai quando o dono responde.
+  - `ferramenta_pendente`: o `run_command` que o agy vai rodar. Objeto com
+    `nome`, `resumo` (até 100 caracteres do comando), `desde` (data) e
+    `fora_da_lista` (booleano: o comando não está entre os liberados sem
+    pergunta na abertura da sessão). Não muda o `estado`. Sai no
+    `PostToolUse`, no turno seguinte ou no fim do turno; comando que o dono
+    recusou na janela fica ali até um desses dois últimos.
+  - Os textos entram sem sequências ANSI, controles e marcas de direção. O
+    registro é gravável pelo agente: valem para exibição, não como prova.
 - `conversa` é o `sessionId` do Claude (nome do `.jsonl`) ou o
   `conversationId` do agy (nome do `.db`). É o único lugar que liga a sessão
   do jangada à conversa.

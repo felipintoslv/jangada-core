@@ -312,13 +312,13 @@ conferência de processo zumbi e o prazo; outros erros continuam sendo falhas.
 | `jangada-isolar` | roda o agente no bubblewrap: sistema somente leitura, pasta da tarefa gravável; `--mostrar` imprime a chamada ao `bwrap` |
 | `jangada-worktree-preparar` | copia para o worktree novo os ignorados do `.worktreeinclude`, liga o que está em `.jangada/links` e roda `.jangada/preparar.sh`; com `--so-confianca`, só sincroniza a confiança do agy |
 | `jangada-hook-claude` | chamado pelos hooks do Claude Code; grava o estado e notifica |
-| `jangada-hook-agy` | o mesmo para o agy, pelo `~/.gemini/config/hooks.json` (PreInvocation e Stop) |
+| `jangada-hook-agy` | o mesmo para o agy, pelo `~/.gemini/config/hooks.json` (PreInvocation, Stop, PreToolUse e PostToolUse); o `pre-tool` recusa o comando só do dono antes da janela (`nucleo/hook_agy.py`) |
 | `jangada-statusline-claude` | barra de status do Claude Code: mostra o restante das janelas de 5 horas e semanal e grava `cota-claude.json` para o `jangada-router cotas` |
 | `jangada-hook-leitor` | PreToolUse do leitor: só comandos de leitura no terminal; no Claude pelo frontmatter do agente, no agy (`--agy`) pelo `PreToolUse` do `run_command` no `~/.gemini/config/hooks.json` |
 | `jangada-filtrar` | condensa saídas longas de comandos no terminal para poupar tokens; atalho `resumir` no jangada shell |
 | `jangada-mapa` | extrai a estrutura de arquivos e assinaturas em Markdown; atalho `mapa` no jangada shell |
 | `jangada-validar` | revisão do diff por outro modelo ou pelo mesmo modelo isolado (claude ou agy), só leitura, chamada pelo agente antes de entregar; executa portão determinístico local antes (conflitos, script com byte nulo, sintaxe, lintr, gitleaks nas linhas acrescentadas; sem gitleaks reprova, inclusive com `JANGADA_VALIDAR_SEM_GITLEAKS=1`; `.gitleaks.toml`, `.gitleaksignore`, `AGENTS.md` e `CLAUDE.md` valem da base, e `.lintr` também quando a base tem um); só a primeira linha não vazia do parecer decide o status; pareceres em `validacao-<sessao>-rN.md`; a primeira linha tem de ser exatamente `STATUS: APROVADO` ou `STATUS: REVISAR`, e aprovação pelo autor, com autoria não comprovada fora do isolamento ou com validação local incompleta vira `REVISAR`; a revisão lê uma foto congelada da entrega, não o worktree vivo; depois de um APROVADO, `validacao-<sessao>.aprovado` (JSON) guarda commit, árvore, base e revisor, e a próxima entrega parte dele com as rodadas zeradas; cada rodada vira uma linha em `~/.local/state/jangada/validar.jsonl`, resumida por `--metricas` |
-| `jangada-agentes` | seletor, painel, módulo da barra, `--focar`, `--proximo`, `--anterior`, `--restaurar`; `--limpar-antigos [--dias N]` só lista os dados de sessões encerradas há mais de N dias; o `--aplicar` é do dono, num terminal fora do isolamento: o agente não o roda; `--aprovadas` só lê `$JANGADA_CONFIG/limpeza-aprovada.txt`, escrito pelo dono fora do isolamento, para nomes exatos sem prova; sessão viva, estado presente, dono em dúvida, modificação recente e impedimentos continuam retendo os dados |
+| `jangada-agentes` | seletor, painel, módulo da barra, `--focar`, `--proximo`, `--anterior`, `--restaurar`; `--ultimo-turno SESSAO [--json]` mostra ao dono, fora do isolamento, a última resposta do autor agy; `--limpar-antigos [--dias N]` só lista os dados de sessões encerradas há mais de N dias; o `--aplicar` é do dono, num terminal fora do isolamento: o agente não o roda; `--aprovadas` só lê `$JANGADA_CONFIG/limpeza-aprovada.txt`, escrito pelo dono fora do isolamento, para nomes exatos sem prova; sessão viva, estado presente, dono em dúvida, modificação recente e impedimentos continuam retendo os dados |
 | `jangada-agente-fim` | encerra e remove a worktree após conferência, mantendo o ramo; `--integrar` avança a base por `merge --ff-only` até o commit com parecer APROVADO independente em `revisoes/`, depois de confirmação humana (resposta `s` ou `--confirmacao` da Central) e de `testes/verificar.sh` sair com 0 fora do isolamento; se a base andou, refaz o ramo na worktree da tarefa e exige parecer do commit novo; recusa com cópia principal alterada e com `--sem-revisao`; não envia ao remoto, não assina, não atualiza a cópia instalada e mantém sessão, ramo e worktree |
 | `jangada-consumo` | consumo do Claude Code no bloco de 5 horas em andamento (`--curto`, `--json`); a barra de `jangada-agentes --waybar` o mostra |
 | `jangada-painel` | comando opcional, fora do Core por ora |
@@ -829,8 +829,9 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   pessoais acumuladas. A lista do autor fica só em
   `jangada_agy_permissoes_argumentos`. O modo com terminal não foi homologado.
 - O agy não tem opção de instrução de sistema: o protocolo do autor vai na
-  primeira mensagem (`--prompt-interactive`) e fica na conversa. Pedido de
-  permissão dele não aparece como `aguardando`: olhe a janela.
+  primeira mensagem (`--prompt-interactive`) e fica na conversa. Pergunta por
+  `ask_question` aparece como `aguardando`. Pedido de permissão não: o
+  `--lista-json` só dá o indício `alerta_permissao`; confirme na janela.
 - Na sondagem de 15/12/2026 com o agy 1.5.31 sob `bwrap` em um `HOME` novo, o
   cliente falhou com `mkdir ~/.gemini/config/projects: read-only file system`
   quando `~/.gemini/config/projects/default-cli-project.json` não existia. Para
@@ -876,7 +877,23 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   "failed to write agentapi script: read-only file system"; por isso o
   `jangada-isolar` a monta em camada temporária.
 - **Não registre `PreToolUse` respondendo `{}`**: o agy trata como recusa e a
-  ferramenta é negada ("tool call denied by pre-tool hook").
+  ferramenta é negada ("tool call denied by pre-tool hook"). O
+  `jangada-hook-agy` responde `{}` em todo evento, menos no `pre-tool`, que
+  sempre devolve `decision`, também quando o Python falha.
+- **O `shlex` do Python não lê o comando como o shell**, e cada diferença abre
+  um desvio na guarda do `pre-tool`. Com `commenters='#'`, `echo a#b; sudo id`
+  perde o `sudo`, e o comentário engole a quebra de linha que separa os
+  comandos. Barra invertida com quebra de linha vira texto em vez de juntar as
+  linhas, e a pontuação entre aspas sai igual a um operador. O `normalizar` de
+  `nucleo/hook_agy.py` trata esses casos antes do `shlex`; texto que ele não
+  lê cai na busca bruta, que recusa. O limite da guarda está em
+  `docs/comandos.md`.
+- O `PostToolUse` do agy não dispara para ferramenta recusada (sondagem de
+  15/12/2026): o `ferramenta_pendente` de um comando recusado só sai no
+  `PreInvocation` ou no `Stop` seguinte.
+- Ao ensaiar o hook à mão dentro de uma sessão, use `env -u JANGADA_SESSAO` ou
+  outro `XDG_STATE_HOME`: a variável herdada faz o ensaio gravar no registro
+  da própria sessão.
 - O Stop traz `fullyIdle`, `terminationReason` e `error`; não traz a última
   resposta. No jq, `.fullyIdle // true` dá `true` mesmo com `false`.
 - **Arquivo de configuração vazio passa calado pelo jq**: `jq FILTRO arq` com
@@ -938,7 +955,8 @@ Hooks do agy, testados em 28/09/2026:
 
 - `~/.gemini/config/hooks.json` agrupa por nome (`{"jangada": {EVENTO:
   [...]}}`). `PreInvocation` e `Stop` levam os comandos direto na lista;
-  `PreToolUse` leva `{"matcher": "run_command", "hooks": [{"command": ...}]}`.
+  `PreToolUse` e `PostToolUse` levam
+  `{"matcher": "run_command", "hooks": [{"command": ...}]}`.
 - O `PreToolUse` recebe JSON em camelCase (`conversationId`,
   `toolCall.name`, `toolCall.args.CommandLine`) e precisa responder JSON:
   `{"decision": "allow|deny|ask|force_ask", "reason": ...}`. `{}` conta como

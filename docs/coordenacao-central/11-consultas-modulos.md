@@ -119,6 +119,62 @@ Nome de sessão inválido ou número errado de argumentos sai com 2 e mensagem
 curta. Outra falha sai com 1, diagnóstico e stdout vazio. A consulta não
 cria, move nem apaga nada. `testes/rodadas.py` confere esses casos.
 
+## Espera do agy na lista de sessões
+
+`bin/jangada-agentes --lista-json` continua na versão 1. Uma sessão do autor
+agy pode trazer três campos a mais; sem eles no registro, a saída é igual à
+de antes, e o TSV de `--lista` nunca muda. Quem confere o conjunto exato de
+campos precisa aceitá-los.
+
+| Campo | Tipo e significado |
+|---|---|
+| `motivo_espera` | Texto até 100 caracteres: `ask_question` enquanto há pergunta na janela |
+| `ferramenta_pendente` | Objeto com exatamente `nome` (até 64), `resumo` (até 200), `desde` (ISO com fuso) e `fora_da_lista` (booleano) |
+| `alerta_permissao` | Booleano, só junto de `ferramenta_pendente`: `fora_da_lista` verdadeiro e mais de 5 segundos desde `desde` |
+
+`alerta_permissao` é indício de que o agy espera permissão na janela, não
+prova: o agy não tem evento de permissão, e um comando demorado já permitido
+também passa de 5 segundos. Controle, sequência ANSI, marca de direção, chave
+a mais ou a menos e tipo errado recusam a consulta inteira, como os demais
+campos inválidos.
+
+## Último turno do autor agy
+
+`bin/jangada-agentes --ultimo-turno SESSAO [--json]` mostra a última resposta
+em texto do autor agy. É do dono: dentro do isolamento sai com 1 e stdout
+vazio. Não cria, move nem apaga nada. Com `--json`:
+
+| Campo | Tipo e significado |
+|---|---|
+| `versao` | Inteiro 1 |
+| `sessao` | Nome solicitado |
+| `agente` | Agente da cópia protegida |
+| `conversa` | Id da conversa, ou nulo |
+| `disponivel` | Booleano |
+| `motivo` | Texto quando `disponivel` é falso; senão nulo |
+| `cortado` | Booleano: o texto passou de 4096 bytes ou só há a versão resumida |
+| `texto` | Resposta sanitizada, até 4096 bytes UTF-8; nula quando indisponível |
+
+Sem `--json`, o texto vem entre duas linhas com o mesmo `nonce` aleatório e o
+aviso de que é dado não confiável. O autor não conhece o `nonce`, então não
+consegue forjar o fim do bloco.
+
+`agente` e `conta_agy` vêm de `revisoes/SESSAO.json`, fora do alcance do
+agente isolado; a `conversa` vem de `agentes/SESSAO.json`. A transcrição fica
+em `provedores/agy-CONTA/SESSAO/brain/CONVERSA/.system_generated/logs/`. Vale o
+último passo `PLANNER_RESPONSE` com texto nos últimos 8 MiB de
+`transcript.jsonl`; quando ele vem cortado ou sem texto, o mesmo passo é
+buscado em `transcript_full.jsonl`.
+
+Autor que não é o agy, sessão sem conversa, conversa sem transcrição e
+transcrição sem resposta em texto saem com 0 e `disponivel: false`. Link em
+qualquer pasta ou arquivo, FIFO, ligação adicional, JSON inválido, `sessao`
+divergente e conta adulterada ou fora do catálogo saem com 1, sem cair na
+conta principal. Argumento ou nome inválido sai com 2.
+
+`testes/hook-agy.sh` confere o último turno; `testes/contratos-consulta.sh`,
+a espera na lista.
+
 ## Coordenadores
 
 `bin/jangada-agentes --coordenadores-json` lista os coordenadores abertos
