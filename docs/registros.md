@@ -35,16 +35,18 @@ as tarefas de cada um, lidas das cópias `revisoes/SESSAO.json`.
 
 ### sessoes/SESSAO/ (lida, ainda não criada)
 
-Desde 25/12/2026, os leitores em Python procuram os registros da sessão X
-primeiro em `$JANGADA_ESTADO/sessoes/X/`. Nenhum comando cria essa pasta
-ainda; sem ela, todos leem `agentes/`, como antes. O destino é cada agente
-isolado ver só a pasta da própria sessão. A regra fica num só lugar,
-`nucleo/pasta_sessao.py`, que não cria, não grava e não apaga.
+Desde 25/12/2026, o Core procura e altera os registros da sessão X primeiro em `$JANGADA_ESTADO/sessoes/X/`. Nenhum comando cria essa pasta
+ainda; sem ela, todos usam `agentes/`, como antes. O destino é cada agente
+isolado ver só a pasta da própria sessão. A regra está em
+`nucleo/pasta_sessao.py`, que não cria, não grava e não apaga, e em
+`jangada_pasta_sessao`, de `bin/jangada-config`, para os comandos e os hooks.
+`testes/pasta-sessao.py` confere que as duas dão a mesma resposta.
 
 - **Conteúdo:** os arquivos que hoje levam o nome da sessão em `agentes/`,
   com os mesmos nomes: `X.json`, `prompt-X.md`, `protocolo-X.md`,
   `validacao-X-rN.*` e `validacao-X.aprovado`. Continuam só em `agentes/`:
-  `projetos/`, `runtime/`, `implementacoes/`, as travas e `foco.historico`.
+  `projetos/`, `runtime/`, `implementacoes/`, as travas, `foco.historico`,
+  `fim-X.log` e os relatórios de delegação e pesquisa.
 - **Nos dois lugares:** vale `sessoes/X`, uma vez na lista. Se ela existe sem
   `X.json`, a sessão não tem registro aberto; o arquivo antigo não é usado.
 - **Só X.json vale em `sessoes/X/`**, e o campo `sessao` dele precisa ser X.
@@ -65,8 +67,20 @@ isolado ver só a pasta da própria sessão. A regra fica num só lugar,
 - **Evidências** (`revisoes/inicios/`, `revisoes/arquivo/`): as chaves dos
   documentos continuam `agentes/NOME`, venham de onde vierem.
 
-Ainda leem só `agentes/`: os comandos de `bin/`, os hooks,
-`nucleo/sessoes.py`, `nucleo/hook_agy.py` e a delegação.
+- **Lista de sessões:** o JSON recusa quando algum registro é ilegível, nos
+  dois lugares. O TSV avisa e mostra as outras; com `sessoes` inválida,
+  mostra só as sessões vivas, sem dados, porque `agentes/` não é lida.
+- **Comandos** recusam com mensagem quando a pasta é inválida; os hooks saem
+  sem gravar, com o código de sempre. `jangada-agente` recusa abrir sessão
+  com `sessoes/X` no disco: sessão nova ainda nasce em `agentes/`.
+- **Gravação:** sob o `flock` da pasta onde está o arquivo, por temporário e
+  troca atômica. Fora do isolamento, o temporário fica fora de `sessoes/X`.
+- **Limpeza e encerramento** apagam os arquivos pelo nome e deixam a pasta. A
+  limpeza de órfãos para inteira com `sessoes` inválida e pula
+  `agentes/X.json` quando há qualquer entrada `sessoes/X`.
+
+Ainda usam só `agentes/`: a montagem do `jangada-isolar`, a pasta extra do
+`jangada-codex` e os relatórios da delegação.
 
 ## 1. validar.jsonl
 

@@ -1,0 +1,380 @@
+#!/usr/bin/env bash
+# Testa os comandos de bin/ e os hooks com a pasta sessoes/SESSAO, que nada no
+# Core cria ainda: aqui ela é montada à mão. Os casos de "sem sessoes/" passam
+# também no código anterior a ela.
+#
+# Os comandos rodam de uma cópia do Core em que só a conferência do isolamento
+# responde "fora": assim o resultado é o mesmo dentro e fora do jangada-isolar.
+# tmux, claude, bwrap e jangada-isolar são falsos.
+#
+# Uso: testes/pasta-sessao.sh
+set -uo pipefail
+# shellcheck source=testes/ambiente.sh
+source "$(dirname "$0")/ambiente.sh"
+cd "$(dirname "$0")/.." || exit 1
+falhas=0
+ok()    { printf 'ok    %s\n' "$*"; }
+falha() { printf 'FALHA %s\n' "$*"; falhas=$((falhas + 1)); }
+conferir() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else falha "$d"; fi; }
+nao() { ! "$@"; }
+
+tmp="$(mktemp -d)"
+trap 'chmod -R u+rwx "$tmp" 2>/dev/null; rm -rf "$tmp"' EXIT
+nucleo_teste="$tmp/core"
+mkdir -p "$nucleo_teste" "$tmp/bin" "$tmp/casa" "$tmp/config/jangada" "$tmp/fora"
+cp -R agentes bin delegacao nucleo orquestracao provedores testes validacao "$nucleo_teste/"
+sed -i '/^def isolado():$/a\    return False' "$nucleo_teste/orquestracao/confianca.py"
+
+while IFS= read -r nome; do unset "$nome"; done < <(compgen -e | grep '^JANGADA_')
+unset TMUX HYPRLAND_INSTANCE_SIGNATURE
+export HOME="$tmp/casa" XDG_STATE_HOME="$tmp/state" XDG_CONFIG_HOME="$tmp/config" XDG_RUNTIME_DIR="$tmp/runtime"
+export GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+export JANGADA_CORE_PATH="$nucleo_teste" JANGADA_VALIDAR_SEM_GITLEAKS=1 FALSO_DIR="$tmp"
+: >"$GIT_CONFIG_GLOBAL"
+estado="$tmp/state/jangada"
+agentes="$estado/agentes"
+sessoes="$estado/sessoes"
+wts="$HOME/.local/share/jangada-worktrees"
+printf 'JANGADA_PROJETOS=%s\n' "$tmp/projetos" >"$tmp/config/jangada/jangada.conf"
+
+cat >"$tmp/bin/tmux" <<'FIM'
+#!/usr/bin/env bash
+case " $* " in
+  *" list-sessions "*) cat "$FALSO_DIR/vivas" ;;
+  *" has-session "*) s="${*: -1}"; grep -qxF "${s#=}" "$FALSO_DIR/vivas" ;;
+  *" new-session "*) echo "$*" >>"$FALSO_DIR/abertas"; [[ " $* " != *" -P "* ]] || echo '$9' ;;
+esac
+FIM
+cat >"$tmp/bin/claude" <<'FIM'
+#!/usr/bin/env bash
+cat >/dev/null
+printf 'STATUS: REVISAR\n1. nada\n'
+FIM
+printf '#!/bin/sh\nexit 0\n' | tee "$tmp/bin/notify-send" "$tmp/bin/waybar" >"$tmp/bin/pkill"
+printf '#!/usr/bin/env bash\n[[ "${1:-}" == -f ]] && shift\nexec "$@"\n' >"$tmp/bin/setsid"
+chmod +x "$tmp/bin/"*
+export PATH="$tmp/bin:$PATH"
+
+git init -q -b main "$tmp/projetos/proj"
+git -C "$tmp/projetos/proj" commit -q --allow-empty -m inicio
+proj="$tmp/projetos/proj"
+
+# Comando do Core com prazo: leitura que espere o outro lado de um FIFO falha
+# com 124 em vez de parar o teste.
+rodar() { timeout 20 "$nucleo_teste/bin/$1" "${@:2}" >"$tmp/saida" 2>&1; rc=$?; }
+novo_estado() {
+  chmod -R u+rwx "$estado" 2>/dev/null
+  rm -rf "$estado"
+  mkdir -p "$agentes" "$estado/revisoes"
+  : >"$tmp/vivas"; rm -f "$tmp/abertas"
+}
+# Registro, prompt, protocolo, parecer e aprovação da sessão, com a marca.
+gravar() { # PASTA SESSAO MARCA [CAMPOS]
+  mkdir -p "$1"
+  jq -n --arg s "$2" --arg m "$3" --arg d "$proj" --argjson x "${4:-{\}}" \
+    '{sessao: $s, tarefa: $m, dir: $d, raiz: $d, agente: "claude", estado: "trabalhando",
+      mensagem: ("mensagem " + $m), atualizado: (now | todate)} + $x' >"$1/$2.json"
+  echo "prompt $3" >"$1/prompt-$2.md"
+  echo "protocolo $3" >"$1/protocolo-$2.md"
+  echo "parecer $3" >"$1/validacao-$2-r1.md"
+  echo "$3" >"$1/validacao-$2.aprovado"
+}
+# Sessão x nos dois lugares; a cópia de agentes/ não pode ser lida nem mudar.
+dois() { novo_estado; gravar "$agentes" x ANTIGA; gravar "$sessoes/x" x NOVA "${1:-{\}}"; retrato_antiga; }
+# As travas do Core e os globais não são registro de sessão.
+digitais() { (cd "$1" && find . -name '*x*' ! -name '.travas' ! -name 'fim-*' -printf '%p %y %m %T@ %l\n' -type f -exec cksum {} + | sort); }
+retrato_antiga() { digitais "$agentes" >"$tmp/antes"; }
+antiga_intacta() { digitais "$agentes" | cmp -s "$tmp/antes" -; }
+sem_antiga() { nao grep -q ANTIGA "$tmp/saida"; }
+campo() { jq -r ".$2 // \"\"" "$1/x.json"; }
+igual() { [ "$1" = "$2" ]; }
+hook() { # NOME EVENTO JSON [AMBIENTE...]
+  printf '%s' "$3" | timeout 20 env JANGADA_SESSAO=x "${@:4}" "$nucleo_teste/bin/jangada-hook-$1" "$2" >"$tmp/saida" 2>&1
+  rc=$?
+}
+
+echo "== sem sessoes/"
+for h in claude codex agy; do
+  novo_estado; gravar "$agentes" x ANTIGA
+  hook "$h" concluido '{"fullyIdle": true}'
+  conferir "hook $h grava em agentes/" igual "$rc $(campo "$agentes" estado)" "0 concluido"
+done
+novo_estado; gravar "$agentes" x ANTIGA
+rodar jangada-agentes --lista-json
+conferir "a lista mostra a sessão" jq -e '.sessoes | length == 1 and .[0].nome == "x"' "$tmp/saida"
+rodar jangada-agentes --previa x
+conferir "a prévia mostra o parecer" grep -q 'parecer ANTIGA' "$tmp/saida"
+rodar jangada-agente-fim x
+conferir "o encerramento apaga os registros" igual "$rc $(find "$agentes" -name '*x*' ! -path '*/.travas*')" "0 "
+conferir "nada criou sessoes/" test ! -e "$sessoes"
+
+echo "== sessoes/x e agentes/x.json"
+for h in claude codex agy; do
+  dois
+  hook "$h" concluido '{"fullyIdle": true}'
+  conferir "hook $h grava em sessoes/x" igual "$rc $(campo "$sessoes/x" estado)" "0 concluido"
+  conferir "hook $h não toca agentes/x.json" antiga_intacta
+  conferir "hook $h não deixa temporário" igual "$(find "$estado" -name '*.json.*' -o -name '.registro*' -o -name '.tmp-*')" ""
+done
+# Sem X.json na pasta, o Claude cria o registro ali e não aproveita o antigo.
+dois; rm "$sessoes/x/x.json"
+hook claude trabalhando '{"cwd": "/w/x"}'
+conferir "hook claude cria o registro em sessoes/x" igual "$(campo "$sessoes/x" estado) $(campo "$sessoes/x" dir) $(campo "$sessoes/x" tarefa)" "trabalhando /w/x "
+conferir "e agentes/x.json fica como estava" antiga_intacta
+for h in codex agy; do
+  dois; rm "$sessoes/x/x.json"
+  hook "$h" concluido '{"fullyIdle": true}'
+  conferir "hook $h sem registro em sessoes/x não grava" igual "$rc $(ls "$sessoes/x"/x.json 2>/dev/null)" "0 "
+  conferir "hook $h sem registro não toca agentes/x.json" antiga_intacta
+done
+# O hook do agente isolado: o temporário fica na pasta da sessão, única que ele grava.
+dois; chmod a-w "$estado" "$agentes"
+hook claude concluido '{}' JANGADA_ISOLADO=1
+conferir "hook claude isolado grava em sessoes/x" igual "$rc $(campo "$sessoes/x" estado)" "0 concluido"
+conferir "hook claude isolado não deixa temporário" igual "$(find "$estado" -name '.registro*')" ""
+chmod u+w "$estado" "$agentes"
+
+dois '{"execucao": "exe-0123456789abcdef"}'
+# shellcheck disable=SC2016
+bash -c 'source "$1"; jangada_registrar_evento x proj claude trabalhando' _ "$nucleo_teste/bin/jangada-config"
+conferir "o evento leva a execução de sessoes/x" grep -rq exe-0123456789abcdef "$estado" --include='*.jsonl'
+
+dois
+for forma in --lista --lista-json; do
+  rodar jangada-agentes "$forma"
+  conferir "$forma traz a sessão uma vez, de sessoes/x" igual "$rc $(grep -oE '"nome": "x"|	x	' "$tmp/saida" | wc -l) $(grep -c NOVA "$tmp/saida")" "0 1 1"
+  conferir "$forma não lê agentes/x.json" sem_antiga
+done
+gravar "$agentes" y ANTIGA
+rodar jangada-agentes --lista
+conferir "a lista junta os dois lugares" igual "$(cut -f2 "$tmp/saida" | sort | paste -sd' ')" "x y"
+
+dois
+rodar jangada-agentes --previa x
+conferir "a prévia usa sessoes/x" bash -c 'grep -q "mensagem NOVA" "$1" && grep -q "parecer NOVA" "$1"' _ "$tmp/saida"
+conferir "a prévia não lê agentes/x.json" sem_antiga
+
+dois '{"agente": "", "dir": "/nada"}'
+rodar jangada-agentes --limpar-orfaos
+conferir "a limpeza apaga só X.json em sessoes/x" igual "$rc $(find "$sessoes/x" -type f -printf '%f\n' | sort | paste -sd' ')" \
+  "0 prompt-x.md protocolo-x.md validacao-x-r1.md validacao-x.aprovado"
+conferir "a limpeza pula agentes/x.json" antiga_intacta
+dois
+rodar jangada-agentes --limpar-orfaos
+conferir "a limpeza marca a restaurável em sessoes/x" igual "$rc $(campo "$sessoes/x" estado)" "0 interrompido"
+conferir "a marca não vai para agentes/x.json" antiga_intacta
+dois; rm "$sessoes/x/x.json"
+rodar jangada-agentes --limpar-orfaos
+conferir "sem registro em sessoes/x, agentes/x.json é pulado" antiga_intacta
+
+dois '{"estado": "interrompido"}'
+rodar jangada-agentes --restaurar x
+conferir "a restauração grava em sessoes/x ($rc)" igual "$rc $(campo "$sessoes/x" estado)" "0 iniciado"
+conferir "o protocolo refeito vai para sessoes/x" nao grep -q 'protocolo NOVA' "$sessoes/x/protocolo-x.md"
+conferir "a restauração não toca agentes/" antiga_intacta
+
+for propria in "" x; do
+  dois
+  JANGADA_SESSAO="$propria" rodar jangada-agente-fim x
+  modo="${propria:+em processo separado}"; modo="${modo:-direto}"
+  for ((i = 0; i < 50; i++)); do [[ -z "$(ls -A "$sessoes/x")" ]] && break; sleep 0.1; done
+  conferir "encerramento $modo limpa sessoes/x e mantém a pasta" igual "$rc $(ls -A "$sessoes/x") $(ls "$sessoes")" "0  x"
+  conferir "encerramento $modo não toca agentes/" antiga_intacta
+done
+conferir "o registro do encerramento fica em agentes/" test -f "$agentes/fim-x.log"
+
+# A recusa do jangada-delegar tem uma frase a mais quando a sessão é do Codex.
+dois '{"agente": "codex"}'
+JANGADA_SESSAO=x rodar jangada-delegar explorador p --destino agy
+conferir "jangada-delegar lê o agente de sessoes/x ($rc)" grep -q "nesta sessão do Codex" "$tmp/saida"
+conferir "jangada-delegar não altera registro" bash -c '[ "$(jq -r .estado "$1")" = trabalhando ]' _ "$sessoes/x/x.json"
+conferir "jangada-delegar não toca agentes/" antiga_intacta
+
+# A verificação local reprova o marcador de conflito antes de chamar o revisor.
+git -C "$proj" worktree add -q -b agente/x "$wts/proj/x"
+printf '%s\n' '<<<<<<< a' 1 ======= 2 '>>>>>>> b' >"$wts/proj/x/c.txt"
+git -C "$wts/proj/x" add c.txt; git -C "$wts/proj/x" commit -q -m c
+dois '{"base": "main"}'
+(cd "$wts/proj/x" && JANGADA_SESSAO=x rodar jangada-validar)
+conferir "jangada-validar grava o resultado em sessoes/x" igual "$(campo "$sessoes/x" validacao)" "r1: REVISAR (local)"
+conferir "jangada-validar não toca agentes/" antiga_intacta
+conferir "jangada-validar não deixa temporário" igual "$(find "$estado" -name '*.json.*' -o -name '.registro*')" ""
+
+# O bwrap falso faz o papel do agente isolado: grava o registro e espera o aviso.
+mkdir -p "$tmp/bwrap"
+printf '#!/bin/sh\nexit 0\n' >"$tmp/bwrap/bwrap"; chmod +x "$tmp/bwrap/bwrap"
+conversa_trazida() { [[ -f "$estado/provedores/claude/x/projects/$conversas/c.jsonl" ]]; }
+conversas="$(realpath "$wts/proj/x")"; conversas="${conversas//[^A-Za-z0-9]/-}"
+mkdir -p "$HOME/.claude/projects/$conversas"; echo c >"$HOME/.claude/projects/$conversas/c.jsonl"
+abrir_isolado() { (cd "$wts/proj/x" && PATH="$tmp/bwrap:$PATH" JANGADA_SESSAO=x rodar jangada-isolar --provedor claude -- true); }
+dois; rm "$agentes/x.json"
+abrir_isolado
+conferir "jangada-isolar traz a conversa da sessão registrada em sessoes/x" conversa_trazida
+conta="$HOME/.gemini/antigravity-cli"
+mkdir -p "$conta/conversations"; echo n >"$conta/conversations/conv-nova.db"; echo a >"$conta/conversations/conv-antiga.db"
+dois '{"conversa": "conv-nova"}'
+jq '.conversa = "conv-antiga"' "$agentes/x.json" >"$tmp/j" && cat "$tmp/j" >"$agentes/x.json"
+(cd "$wts/proj/x" && PATH="$tmp/bwrap:$PATH" JANGADA_SESSAO=x rodar jangada-isolar --provedor agy -- true)
+conferir "jangada-isolar traz do agy a conversa gravada em sessoes/x" \
+  igual "$(find "$estado/provedores" -name 'conv-*' -printf '%f\n')" conv-nova.db
+dois; rm "$sessoes/x/x.json"
+abrir_isolado
+conferir "e não a traz só pelo registro antigo em agentes/" bash -c '[ -d "$1" ] && [ ! -e "$2" ]' _ \
+  "$estado/provedores/claude/x" "$estado/provedores/claude/x/projects/$conversas/c.jsonl"
+
+if command -v inotifywait >/dev/null 2>&1; then
+  cat >"$tmp/bwrap/bwrap" <<FIM
+#!/usr/bin/env bash
+[[ "\${*: -1}" == ponto-do-teste ]] || exit 1
+sleep 0.3
+echo '{"sessao": "x"}' >"$sessoes/x/x.json"
+for ((i = 0; i < 50; i++)); do [[ -s "$tmp/sinais" ]] && break; sleep 0.1; done
+FIM
+  printf '#!/bin/sh\necho "$*" >>"%s"\n' "$tmp/sinais" >"$tmp/bwrap/pkill"
+  chmod +x "$tmp/bwrap/"*
+  dois; rm -f "$tmp/sinais"
+  (cd "$wts/proj/x" && PATH="$tmp/bwrap:$PATH" WAYLAND_DISPLAY=w JANGADA_SESSAO=x JANGADA_MARCA_ISOLADO="$tmp/.marca" \
+    rodar jangada-isolar -- ponto-do-teste)
+  conferir "o vigia do jangada-isolar avisa a mudança em sessoes/x" grep -q RTMIN+10 "$tmp/sinais"
+else
+  echo "pulado o vigia do jangada-isolar: sem inotifywait"
+fi
+
+echo "== abertura"
+novo_estado; mkdir -p "$sessoes/proj--t"
+find "$tmp/projetos" "$estado" -printf '%p %y %T@\n' | sort >"$tmp/antes-abrir"
+(cd "$proj" && rodar jangada-agente --projeto "$proj" --nome t --agente claude; echo "$rc" >"$tmp/rc")
+conferir "abertura com sessoes/SESSAO recusa" igual "$(cat "$tmp/rc")" 1
+conferir "a recusa diz a pasta" grep -q "$sessoes/proj--t" "$tmp/saida"
+conferir "a recusa não muda nada" bash -c 'find "$1" "$2" -printf "%p %y %T@\n" | sort | cmp -s "$3" -' _ "$tmp/projetos" "$estado" "$tmp/antes-abrir"
+
+# Hostil: cada comando sai antes do prazo, sem mostrar nem mudar o que está
+# atrás do link, e sem voltar a agentes/.
+echo "== pasta inválida"
+segredo="$tmp/fora/segredo"
+comandos_recusam() { # DESCRIÇÃO
+  local d="$1" c
+  find "$tmp/fora" -printf '%p %y %T@ %s\n' | sort >"$tmp/fora-antes"
+  for c in "jangada-agentes --previa x" "jangada-agentes --focar x" "jangada-agentes --restaurar x" \
+    "jangada-agente-fim x" "jangada-agente --projeto $proj --nome t --agente claude"; do
+    # shellcheck disable=SC2086
+    rodar $c
+    conferir "$d: $c recusa com mensagem" bash -c '((($1 > 0 && $1 < 124))) && [ -s "$2" ]' _ "$rc" "$tmp/saida"
+    conferir "$d: $c não lê a cópia antiga nem o destino" nao grep -q 'ANTIGA\|SEGREDO' "$tmp/saida"
+  done
+  (cd "$proj" && JANGADA_SESSAO=x rodar jangada-validar; echo "$rc" >"$tmp/rc")
+  conferir "$d: jangada-validar recusa" bash -c '[ "$(cat "$1")" = 1 ] && grep -q "pasta de registros" "$2"' _ "$tmp/rc" "$tmp/saida"
+  (cd "$proj" && JANGADA_SESSAO=x rodar jangada-delegar explorador p --destino local; echo "$rc" >"$tmp/rc")
+  conferir "$d: jangada-delegar recusa com 4" bash -c '[ "$(cat "$1")" = 4 ] && grep -q "pasta de registros" "$2"' _ "$tmp/rc" "$tmp/saida"
+  (cd "$proj" && JANGADA_SESSAO=x rodar jangada-isolar -- true; echo "$rc" >"$tmp/rc")
+  conferir "$d: jangada-isolar recusa" bash -c '[ "$(cat "$1")" = 1 ] && grep -q "pasta de registros" "$2"' _ "$tmp/rc" "$tmp/saida"
+  for c in claude codex agy; do
+    hook "$c" concluido '{"fullyIdle": true}'
+    conferir "$d: hook $c sai com 0" igual "$rc" 0
+  done
+  conferir "$d: agentes/ intacta" antiga_intacta
+  conferir "$d: nada mudou fora" bash -c 'find "$1" -printf "%p %y %T@ %s\n" | sort | cmp -s "$2" -' _ "$tmp/fora" "$tmp/fora-antes"
+}
+por() { # TIPO CAMINHO: põe no lugar um link, arquivo ou FIFO
+  rm -rf "$2"
+  case "$1" in
+    link) ln -s "$tmp/fora/pasta" "$2" ;;
+    arquivo) echo SEGREDO >"$2" ;;
+    fifo) mkfifo "$2" ;;
+  esac
+}
+gravar "$tmp/fora/pasta" x SEGREDO; gravar "$tmp/fora/pasta/x" x SEGREDO
+gravar "$tmp/fora/pasta/proj--t" proj--t SEGREDO
+for tipo in link arquivo fifo; do
+  dois; por "$tipo" "$sessoes"
+  gravar "$agentes" vencida ANTIGA '{"agente": "", "dir": "/nada"}'
+  comandos_recusam "sessoes como $tipo"
+  rodar jangada-agentes --limpar-orfaos
+  conferir "sessoes como $tipo: a limpeza para inteira" bash -c '[ "$1" -ne 0 ] && [ -f "$2" ]' _ "$rc" "$agentes/vencida.json"
+  rodar jangada-agentes --lista-json
+  conferir "sessoes como $tipo: --lista-json recusa" igual "$rc $(grep -c ANTIGA "$tmp/saida")" "1 0"
+  rodar jangada-agentes --lista
+  conferir "sessoes como $tipo: --lista avisa e não lê agentes/" \
+    bash -c '[ "$1" -eq 0 ] && grep -q "sessoes" "$2" && ! grep -q ANTIGA "$2"' _ "$rc" "$tmp/saida"
+  dois; por "$tipo" "$sessoes/x"; por "$tipo" "$sessoes/proj--t"
+  gravar "$agentes" vencida ANTIGA '{"agente": "", "dir": "/nada"}'
+  gravar "$sessoes/y" y OUTRA
+  comandos_recusam "sessoes/x como $tipo"
+  rodar jangada-agentes --lista
+  conferir "sessoes/x como $tipo: --lista mostra as outras" \
+    bash -c '[ "$1" -eq 0 ] && grep -q OUTRA "$2" && ! grep -q "SEGREDO\|ANTIGA" "$2"' _ "$rc" "$tmp/saida"
+  rodar jangada-agentes --lista-json
+  conferir "sessoes/x como $tipo: --lista-json recusa" igual "$rc" 1
+  rodar jangada-agentes --limpar-orfaos
+  conferir "sessoes/x como $tipo: a limpeza segue e pula x" \
+    bash -c '[ "$1" -eq 0 ] && [ ! -e "$2" ]' _ "$rc" "$agentes/vencida.json"
+  conferir "sessoes/x como $tipo: agentes/x.json fica" antiga_intacta
+done
+
+echo "== registro hostil"
+hostil() { # TIPO: troca x.json; "outra" é o registro que se diz da sessão y
+  rm -f "$sessoes/x/x.json"
+  case "$1" in
+    link) ln -s "$tmp/fora/pasta/x.json" "$sessoes/x/x.json" ;;
+    fifo) mkfifo "$sessoes/x/x.json" ;;
+    outra) jq '.sessao = "y" | .tarefa = "SEGREDO"' "$tmp/fora/pasta/x.json" >"$sessoes/x/x.json" ;;
+  esac
+}
+for tipo in link fifo outra; do
+  find "$tmp/fora" -printf '%p %y %T@ %s\n' | sort >"$tmp/fora-antes"
+  for c in "--previa x" "--focar x" "--restaurar x" "--lista" "--lista-json"; do
+    dois; hostil "$tipo"
+    # shellcheck disable=SC2086
+    rodar jangada-agentes $c
+    conferir "x.json $tipo: jangada-agentes $c não trava nem mostra" \
+      bash -c '[ "$1" -ne 124 ] && [ -s "$2" ] && ! grep -q "SEGREDO\|ANTIGA" "$2" && [ ! -e "$3" ]' _ "$rc" "$tmp/saida" "$tmp/abertas"
+    conferir "x.json $tipo: jangada-agentes $c não toca agentes/" antiga_intacta
+  done
+  for h in claude codex agy; do
+    dois; hostil "$tipo"
+    antes="$(stat -c '%i %y' "$sessoes/x/x.json")"
+    hook "$h" concluido '{"fullyIdle": true}'
+    conferir "x.json $tipo: hook $h sai com 0 sem gravar" igual "$rc $(stat -c '%i %y' "$sessoes/x/x.json")" "0 $antes"
+  done
+  dois; hostil "$tipo"
+  rodar jangada-agente-fim x
+  conferir "x.json $tipo: o encerramento recusa e nada sai" \
+    bash -c '[ "$1" = 1 ] && grep -q "ilegível" "$2" && [ -f "$3/prompt-x.md" ]' _ "$rc" "$tmp/saida" "$sessoes/x"
+  (cd "$proj" && JANGADA_SESSAO=x rodar jangada-validar; echo "$rc" >"$tmp/rc")
+  conferir "x.json $tipo: jangada-validar recusa" bash -c '[ "$(cat "$1")" = 1 ] && grep -q "ilegível" "$2"' _ "$tmp/rc" "$tmp/saida"
+  conferir "x.json $tipo: nada mudou fora" \
+    bash -c 'find "$1" -printf "%p %y %T@ %s\n" | sort | cmp -s "$2" -' _ "$tmp/fora" "$tmp/fora-antes"
+done
+
+dois; cp "$tmp/fora/pasta/x.json" "$sessoes/x/y.json"
+rodar jangada-agentes --lista
+conferir "y.json dentro de sessoes/x não entra na lista" igual "$(cut -f2 "$tmp/saida")" x
+rodar jangada-agentes --limpar-orfaos
+conferir "y.json dentro de sessoes/x não é apagado" test -f "$sessoes/x/y.json"
+
+for tipo in link fifo; do
+  documentos() {
+    local f
+    for f in validacao-x-r1.md prompt-x.md protocolo-x.md validacao-x.aprovado; do
+      rm "$sessoes/x/$f"
+      if [[ "$tipo" == link ]]; then ln -s "$segredo" "$sessoes/x/$f"; else mkfifo "$sessoes/x/$f"; fi
+    done
+  }
+  echo SEGREDO >"$segredo"
+  dois '{"estado": "interrompido"}'; documentos
+  rodar jangada-agentes --previa x
+  conferir "parecer $tipo: a prévia não trava nem mostra" \
+    bash -c '[ "$1" -eq 0 ] && grep -q "parecer ilegível" "$2" && ! grep -q SEGREDO "$2"' _ "$rc" "$tmp/saida"
+  rodar jangada-agentes --restaurar x
+  conferir "protocolo $tipo: a restauração troca a entrada, sem gravar no destino" \
+    bash -c '[ "$1" -ne 124 ] && [ "$(cat "$2")" = SEGREDO ] && ! grep -rq SEGREDO "$3"' _ "$rc" "$segredo" "$estado"
+  dois; documentos
+  rodar jangada-agente-fim x
+  conferir "documentos $tipo: o encerramento não trava nem lê o destino" \
+    bash -c '[ "$1" -ne 124 ] && [ "$(cat "$2")" = SEGREDO ] && ! grep -rq U0VHUkVETw "$3"' _ "$rc" "$segredo" "$estado/revisoes"
+done
+
+echo
+if ((falhas)); then echo "$falhas falha(s)"; exit 1; fi
+echo "tudo certo"
