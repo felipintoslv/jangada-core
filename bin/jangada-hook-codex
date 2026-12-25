@@ -53,8 +53,9 @@ exec 3>&1
   fi
   # Subagentes usam o id da sessão principal; não mudam o estado dela.
   [[ "$(jq -r '.agent_id // ""' <<<"$entrada")" == "" ]] || exit 0
-  arq="$JANGADA_ESTADO/agentes/$JANGADA_SESSAO.json"
-  [[ -f "$arq" ]] || exit 0
+  # Sem pasta confiável, nada é gravado e o agente segue.
+  pasta="$(jangada_pasta_sessao "$JANGADA_SESSAO")" || exit 0
+  jangada_registro_existe "$pasta" "$JANGADA_SESSAO" || exit 0
   conversa="$(jq -r '.session_id // ""' <<<"$entrada")"
   [[ "$conversa" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || conversa=""
   mensagem="$(jq -r '(.last_assistant_message // .tool_input.description // .prompt // "")
@@ -65,23 +66,22 @@ exec 3>&1
     concluido) mensagem="${mensagem:-turno concluído}" ;;
     fim) estado=concluido; mensagem="Codex encerrado" ;;
   esac
-  tmp="$(mktemp "$arq.XXXXXX")" || exit 0
   atualizar() {
-    local anterior projeto
-    anterior="$(jq -r '.estado // ""' "$arq")"
-    projeto="$(jq -r '(.raiz // .dir // "") | split("/") | last // ""' "$arq")"
-    jq --arg e "$estado" --arg m "$mensagem" --arg a "$(jangada_data_iso)" --arg c "$conversa" '
+    local registro anterior projeto
+    registro="$(jangada_ler_da_sessao "$pasta" "$JANGADA_SESSAO" "$JANGADA_SESSAO.json")" || return 1
+    anterior="$(jq -r '.estado // ""' <<<"$registro")"
+    projeto="$(jq -r '(.raiz // .dir // "") | split("/") | last // ""' <<<"$registro")"
+    jangada_regravar_registro "$pasta" "$JANGADA_SESSAO" --arg e "$estado" --arg m "$mensagem" --arg a "$(jangada_data_iso)" --arg c "$conversa" '
       .estado = $e | .atualizado = $a | .mensagem = $m
       | if $c != "" then .conversa = $c else . end
-    ' "$arq" >"$tmp" && mv "$tmp" "$arq" || return 1
+    ' || return 1
     if [[ "$evento" == inicio || "$evento" == fim || "$estado" != "$anterior" ]]; then
       jangada_registrar_evento "$JANGADA_SESSAO" "$projeto" codex "$evento"
     fi
   }
-  if jangada_com_trava_dir "$(dirname "$arq")" atualizar; then
+  if jangada_com_trava_dir "$pasta" atualizar; then
     jangada_avisar_interface estado-sessao
   fi
-  rm -f "$tmp"
   if [[ "$estado" == aguardando || "$evento" == concluido ]]; then
     jangada_notificar "Codex $estado: $JANGADA_SESSAO" "$mensagem"
   fi

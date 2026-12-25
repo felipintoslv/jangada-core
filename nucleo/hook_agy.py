@@ -13,6 +13,7 @@ histórico e o aviso à interface.
 
 from datetime import datetime
 import contextlib
+import errno
 import fcntl
 import json
 import os
@@ -22,6 +23,11 @@ import shlex
 import stat
 import sys
 import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+import pasta_sessao  # noqa: E402
 
 LIMITE = 1024 * 1024
 RESUMO_MAX = 100
@@ -225,26 +231,22 @@ def verdadeiro(valor):
 # --- estado da sessão ------------------------------------------------------
 
 @contextlib.contextmanager
-def pasta_agentes(estado):
-    """Descritor de agentes/ com a mesma trava do jangada_com_trava_dir."""
-    raiz = os.open(os.path.realpath(estado), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fd = os.open('agentes', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=raiz)
-    finally:
-        os.close(raiz)
-    try:
+def pasta_travada(estado, sessao):
+    """Pasta dos registros da sessão com a mesma trava do jangada_com_trava_dir,
+    mas com espera menor: o agy encerra o hook em 5 s."""
+    with pasta_sessao.resolver(estado, sessao) as pasta:
+        if pasta.fd is None:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), 'agentes')
         prazo = time.monotonic() + TRAVA_ESPERA
         while True:
             try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(pasta.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError:
                 if time.monotonic() > prazo:
                     raise
                 time.sleep(0.05)
-        yield fd
-    finally:
-        os.close(fd)
+        yield pasta
 
 
 def ler_sessao(fd, nome):
@@ -279,10 +281,10 @@ def gravar_sessao(fd, nome, dados):
 def alterar(estado, sessao, mudar):
     """Aplica mudar(dados) sob a trava. Devolve (estado anterior, dados), ou
     None quando não há sessão ou nada muda. Link, FIFO e JSON ruim levantam."""
-    with pasta_agentes(estado) as fd:
-        nome = sessao + '.json'
+    with pasta_travada(estado, sessao) as pasta:
+        fd, nome = pasta.fd, sessao + '.json'
         try:
-            dados = ler_sessao(fd, nome)
+            dados = pasta_sessao.registro(pasta, sessao) if pasta.propria else ler_sessao(fd, nome)
         except FileNotFoundError:
             return None
         anterior = dados.get('estado')

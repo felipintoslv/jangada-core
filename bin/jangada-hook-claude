@@ -46,8 +46,9 @@
   if [[ "$evento" == subagente-inicio || "$evento" == subagente-fim ]]; then
     sessao="${JANGADA_SESSAO:-}"
     [[ -n "$sessao" ]] || exit 0
-    arq="$JANGADA_ESTADO/agentes/$sessao.json"
-    projeto="$(jq -r '(.raiz // .dir // "") | split("/") | last // ""' "$arq" 2>/dev/null || true)"
+    pasta="$(jangada_pasta_sessao "$sessao")" || exit 0
+    projeto="$(jangada_ler_da_sessao "$pasta" "$sessao" "$sessao.json" \
+      | jq -r '(.raiz // .dir // "") | split("/") | last // ""' 2>/dev/null || true)"
     extra="$(jq -c '{subagente_id: (.agent_id // ""), subagente_tipo: (.agent_type // ""),
       conversa: (.session_id // "")}' <<<"$entrada" 2>/dev/null || true)"
     jangada_registrar_evento "$sessao" "${projeto:-$(basename "${cwd:-$PWD}")}" claude "$evento" "$extra"
@@ -95,27 +96,33 @@
   # criar a sessão tmux. Agentes abertos fora dele só geram o aviso, sem estado.
   sessao="${JANGADA_SESSAO:-}"
   if [[ -n "$sessao" ]]; then
-    estado_dir="$JANGADA_ESTADO/agentes"
-    mkdir -p "$estado_dir"
-    arq="$estado_dir/$sessao.json"
-    if [[ "$evento" == fim && ! -f "$arq" ]]; then
+    # Sem pasta confiável, nada é gravado e o agente segue.
+    pasta="$(jangada_pasta_sessao "$sessao")" || exit 0
+    if [[ "$evento" == fim ]] && ! jangada_registro_existe "$pasta" "$sessao"; then
       exit 0
     fi
     agora="$(jangada_data_iso)"
-    [[ -f "$arq" ]] || jq -n --arg s "$sessao" --arg d "${cwd:-$PWD}" '{sessao:$s, dir:$d}' >"$arq"
-    tmp="$(mktemp "$arq.XXXXXX")"
+    criar() { jq -n --arg s "$sessao" --arg d "${cwd:-$PWD}" '{sessao:$s, dir:$d}'; }
+    if [[ "$pasta" == "$JANGADA_ESTADO/agentes" ]]; then
+      mkdir -p "$pasta"
+      [[ -f "$pasta/$sessao.json" ]] || criar >"$pasta/$sessao.json"
+    elif ! jangada_registro_existe "$pasta" "$sessao"; then
+      criar | jangada_publicar_registro "$pasta" "$sessao"
+    fi
     atualizar() {
-      local anterior projeto
-      anterior="$(jq -r '.estado // ""' "$arq" 2>/dev/null || true)"
-      projeto="$(jq -r '(.raiz // .dir // "") | split("/") | last // ""' "$arq" 2>/dev/null || true)"
+      local registro anterior projeto
+      registro="$(jangada_ler_da_sessao "$pasta" "$sessao" "$sessao.json")" || return 1
+      anterior="$(jq -r '.estado // ""' <<<"$registro" 2>/dev/null || true)"
+      projeto="$(jq -r '(.raiz // .dir // "") | split("/") | last // ""' <<<"$registro" 2>/dev/null || true)"
       # A conversa é gravada em todo evento: instalações sem o SessionStart
       # também ficam com o id para o --restaurar.
       # shellcheck disable=SC2016  # variáveis do jq
-      jq --arg e "$estado" --arg m "$mensagem" --arg a "$agora" --arg c "$conversa" '
+      jangada_regravar_registro "$pasta" "$sessao" \
+        --arg e "$estado" --arg m "$mensagem" --arg a "$agora" --arg c "$conversa" '
         (if $c != "" then .conversa = $c else . end)
         | (if $e != "" then .estado = $e | .atualizado = $a else . end)
         | (if $e != "" and $m != "" then .mensagem = $m else . end)
-      ' "$arq" >"$tmp" 2>/dev/null && mv "$tmp" "$arq" || return 1
+      ' || return 1
       # Histórico para o painel: só a mudança de estado, porque o PostToolUse
       # repete "trabalhando" a cada ferramenta. Início e fim contam sempre.
       case "$evento" in
@@ -125,10 +132,9 @@
              && jangada_registrar_evento "$sessao" "${projeto:-$(basename "${cwd:-$PWD}")}" claude "$estado" ;;
       esac
     }
-    if jangada_com_trava_dir "$estado_dir" atualizar; then
+    if jangada_com_trava_dir "$pasta" atualizar; then
       jangada_avisar_interface estado-sessao
     fi
-    rm -f "$tmp"
   elif [[ -n "${JANGADA_COORDENADOR:-}" && -z "${JANGADA_ISOLADO:-}" ]]; then
     # Coordenador aberto pelo jangada-coordenador: estado e última linha no
     # registro dele. O /clear e o /compact não mudam o estado, e o lembrete
