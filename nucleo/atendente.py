@@ -57,6 +57,20 @@ class Encerrando(Exception):
     """O atendente já começou a sair e não abre outro processo."""
 
 
+def resta_no_grupo(grupo):
+    """Se há processo vivo no grupo, fora o líder que já saiu."""
+    for nome in os.listdir('/proc'):
+        if nome.isdigit():
+            try:
+                with open(f'/proc/{nome}/stat', 'rb') as arquivo:
+                    estado, _, do_grupo = arquivo.read().rpartition(b')')[2].split()[:3]
+            except (OSError, ValueError):
+                continue
+            if int(do_grupo) == grupo and estado not in (b'Z', b'X'):
+                return True
+    return False
+
+
 class Filhos:
     """Processos abertos pelo atendente, cada um líder do próprio grupo.
 
@@ -69,7 +83,7 @@ class Filhos:
         self.trava = threading.Lock()
         self.vazio = threading.Condition(self.trava)
         self.vivos = {}
-        self.fechado = False
+        self.fechado = self.matou = False
 
     def abrir(self, argumentos, **opcoes):
         with self.trava:
@@ -92,8 +106,14 @@ class Filhos:
             self._sinalizar(p, sinal)
 
     def colher(self, p):
-        """Recolhe um filho que já saiu, sem esperar por outro."""
+        """Recolhe um filho que já saiu, sem esperar por outro.
+
+        No encerramento, o líder só é recolhido com o grupo vazio ou depois do
+        SIGKILL: recolhido antes, o que ignorou o SIGTERM ficaria sem ele.
+        """
         with self.trava:
+            while self.fechado and not self.matou and resta_no_grupo(p.pid):
+                self.vazio.wait(0.05)
             p.wait()
             del self.vivos[p.pid]
             self.vazio.notify_all()
@@ -113,6 +133,7 @@ class Filhos:
             for sinal, prazo in ((signal.SIGTERM, PRAZO_TERM), (signal.SIGKILL, 2)):
                 for p in list(self.vivos.values()):
                     self._sinalizar(p, sinal)
+                self.matou = sinal == signal.SIGKILL
                 if self.vazio.wait_for(lambda: not self.vivos, prazo):
                     return
 

@@ -635,6 +635,26 @@ def caso_pedido_continuo():
     yield 'linha completa entregue depois do prazo é recusada', ler(0, 0.4) == 'pedido incompleto em 5 s'
 
 
+def caso_resto_da_revisao():
+    # O líder morre no SIGTERM. Dos filhos, um ignora o sinal e o outro limpa
+    # antes de sair; nenhum segura a saída da revisão.
+    limpa = ('import os,signal,sys,time; signal.signal(signal.SIGTERM, lambda *_: (time.sleep(0.5), '
+             'open(sys.argv[2],"w").write("1"), os._exit(0))); open(sys.argv[1],"w").write(str(os.getpid())); time.sleep(60)')
+    wt = tmp / 'resto/wt'
+    c = Caso('resto', validar=f"python3 -c '{TEIMOSO}' {wt}/teimoso >/dev/null 2>&1 &\n"
+             f"python3 -c '{limpa}' {wt}/limpa {wt}/limpou >/dev/null 2>&1 &\nwait")
+    rev = c.conectar(SHA.encode() + b'\n', 'soquete')
+    rev.shutdown(socket.SHUT_WR)
+    pids = [c.esperar('teimoso'), c.esperar('limpa')]
+    inicio = time.monotonic()
+    c.fim()
+    gasto = time.monotonic() - inicio
+    yield 'o que resta do grupo da revisão recebe SIGKILL 3 s depois', all(
+        ate(lambda p=p: morto(p), 1) for p in pids) and 2.8 < gasto < 5
+    yield 'antes dele, o resto do grupo pode limpar', (c.wt / 'limpou').exists()
+    rev.close()
+
+
 def caso_fim_lento():
     # Relógio encurtado: toda espera de trava com prazo vence 20 vezes antes,
     # e o 1 s de atraso na linha final equivale a 20 s de disco parado.
