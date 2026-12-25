@@ -366,13 +366,14 @@ prazo_vencido=0
 anotar_prazo() { (($1 != 124 && $1 != 137)) || prazo_vencido=1; }
 
 sessao="${JANGADA_SESSAO:-}"
-[[ "$sessao" =~ ^[A-Za-z0-9_.-]+$ ]] || sessao=""
 estado_dir="$JANGADA_ESTADO/agentes"
 if [[ -n "$sessao" ]]; then
   estado_dir="$(jangada_pasta_sessao "$sessao")" || { jangada_pasta_recusada jangada-validar "$sessao"; exit 1; }
 fi
 [[ "$estado_dir" != "$JANGADA_ESTADO/agentes" ]] || mkdir -p "$estado_dir"
-# pareceres_dir guarda pareceres e marca de aprovação.
+# pareceres_dir guarda pareceres e marca de aprovação. Só --metricas passa
+# daqui dentro do isolamento, e ela não grava parecer: a gravação direta em
+# "$saida" cai sempre em revisoes/, que o agente não alcança.
 pareceres_dir="$estado_dir"
 if ((fora)); then
   pareceres_dir="$revisoes_dir"

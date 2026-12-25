@@ -1157,6 +1157,10 @@ jangada_pasta_sessao() {
 
 # Mensagem de quem recusa por jangada_pasta_sessao. Uso: COMANDO SESSAO
 jangada_pasta_recusada() {
+  if ! [[ "$2" =~ ^[A-Za-z0-9_.-]{1,255}$ && "$2" != . && "$2" != .. ]]; then
+    printf '%s: nome de sessão inválido: %q. Nada foi feito.\n' "$1" "$2" >&2
+    return
+  fi
   printf '%s: sem pasta de registros confiável para a sessão %q; confira sessoes/ e agentes/ em %s. Nada foi feito.\n' \
     "$1" "$2" "$JANGADA_ESTADO" >&2
 }

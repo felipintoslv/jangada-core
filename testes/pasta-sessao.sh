@@ -322,6 +322,20 @@ for lugar in agentes sessoes; do
   conferir "$lugar, registro apagado: o hook do fim não o recria" igual "$(resultado sai) $(find "$estado" -name 'sai.json*')" "0 "
 done
 
+echo "== nome de sessão inválido"
+novo_estado
+for nome in a/b ../x .. 'a b' "$(printf 'a%.0s' {1..256})"; do
+  curto="${nome:0:8}"
+  (cd "$proj" && JANGADA_SESSAO="$nome" rodar jangada-validar; echo "$rc" >"$tmp/rc")
+  conferir "jangada-validar recusa '$curto'" bash -c '[ "$(cat "$1")" = 1 ] && grep -q "nome de sessão inválido" "$2"' _ "$tmp/rc" "$tmp/saida"
+  (cd "$proj" && JANGADA_SESSAO="$nome" rodar jangada-delegar explorador p --destino local; echo "$rc" >"$tmp/rc")
+  conferir "jangada-delegar recusa '$curto'" bash -c '[ "$(cat "$1")" = 4 ] && grep -q "nome de sessão inválido" "$2"' _ "$tmp/rc" "$tmp/saida"
+done
+conferir "nome inválido não deixa arquivo" igual "$(find "$estado" -type f)" ""
+printf '#!/bin/sh\nexit 0\n' >"$tmp/bwrap/bwrap"
+(cd "$wts/proj/x" && PATH="$tmp/bwrap:$PATH" JANGADA_SESSAO=a/b rodar jangada-isolar --provedor claude -- true; echo "$rc" >"$tmp/rc")
+conferir "jangada-isolar segue com pasta efêmera" igual "$(cat "$tmp/rc") $(grep -c 'nome de sessão' "$tmp/saida")" "0 0"
+
 echo "== abertura"
 novo_estado; mkdir -p "$sessoes/proj--t"
 find "$tmp/projetos" "$estado" -printf '%p %y %T@\n' | sort >"$tmp/antes-abrir"

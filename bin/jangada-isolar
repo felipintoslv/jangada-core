@@ -860,6 +860,9 @@ if [[ -n "${JANGADA_ISOLAR_DADOS+x}" ]]; then
   dados_chave="$JANGADA_ISOLAR_DADOS"
 fi
 # Pasta dos registros da sessão, para a conversa anterior e o vigia do estado.
+# Nome inválido não é recusado aqui: os dados são efêmeros e nenhum registro é
+# lido. JANGADA_ISOLAR_DADOS só vale sem JANGADA_SESSAO, então com pasta aqui
+# dados_chave é o nome da sessão ou efemera-PID, que dados_transicao recusa.
 pasta_registros=""
 if [[ "${JANGADA_SESSAO:-}" =~ ^[A-Za-z0-9_.-]+$ && "$JANGADA_SESSAO" != . && "$JANGADA_SESSAO" != .. ]]; then
   pasta_registros="$(jangada_pasta_sessao "$JANGADA_SESSAO")" \

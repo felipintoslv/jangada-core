@@ -58,7 +58,7 @@ set -euo pipefail
 agente_sessao="${JANGADA_AGENTE:-}"
 # shellcheck source=bin/jangada-config
 source "$(dirname "${BASH_SOURCE[0]}")/jangada-config"
-if [[ "${JANGADA_SESSAO:-}" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+if [[ -n "${JANGADA_SESSAO:-}" ]]; then
   pasta_registros="$(jangada_pasta_sessao "$JANGADA_SESSAO")" \
     || { jangada_pasta_recusada jangada-delegar "$JANGADA_SESSAO"; exit 4; }
   if jangada_registro_existe "$pasta_registros" "$JANGADA_SESSAO"; then
