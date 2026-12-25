@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Roda, de dentro da sessão isolada, uma ferramenta que o dono listou na
+# política do projeto. O comando roda fora desta sessão, em outro isolamento:
+# sem rede, sem login e sem o estado do jangada, gravando só na pasta da tarefa.
+#
+# Uso: jangada-rodar --ajuda | --listar
+#      jangada-rodar [--cwd SUBPASTA] [--timeout SEG] -- ID [ARGUMENTOS]
+#   --listar       mostra as regras da sessão, com o id de cada uma
+#   --cwd          subpasta da tarefa em que o comando roda (padrão: a raiz)
+#   --timeout      prazo em segundos, limitado pelo da política
+#
+# A saída, os erros e o código são os do comando. Códigos próprios: 1, fora do
+# isolamento, sem política de execução ou pedido recusado; 2, uso errado; 75,
+# outra execução da sessão em curso; 124, prazo vencido. A mensagem no stderr
+# começa por "jangada-rodar:". Interromper este comando encerra a execução.
+# O git falha em parte lá dentro: o .git é somente leitura e os objetos de fora
+# da pasta não aparecem.
+set -euo pipefail
+
+uso() {
+  echo "jangada-rodar: $1" >&2
+  echo "uso: jangada-rodar --ajuda | --listar | [--cwd SUBPASTA] [--timeout SEG] -- ID [ARGUMENTOS]" >&2
+  exit 2
+}
+acao=""; sub=""; prazo=""
+while (($#)); do
+  case "$1" in
+    -h|--ajuda|--help) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//p}' "$0"; exit 0 ;;
+    --listar) acao=listar; shift ;;
+    --cwd) (($# >= 2)) || uso "--cwd pede uma subpasta"; sub="$2"; shift 2 ;;
+    --timeout)
+      [[ "${2:-}" =~ ^[1-9][0-9]{0,8}$ ]] || uso "--timeout pede um número inteiro de segundos, a partir de 1"
+      prazo="$2"; shift 2 ;;
+    --) shift; [[ -z "$acao" ]] || uso "--listar não aceita comando"; acao=executar; break ;;
+    *) uso "opção desconhecida: $1 (o ID vem depois de --)" ;;
+  esac
+done
+case "$acao" in
+  "") uso "falta --listar ou -- ID" ;;
+  listar) (($# == 0)) && [[ -z "$sub$prazo" ]] || uso "--listar não aceita outras opções" ;;
+  executar) (($#)) || uso "falta o ID depois de --" ;;
+esac
+if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
+  echo "jangada-rodar: só funciona dentro de uma sessão isolada do jangada" >&2; exit 1
+fi
+if [[ -z "${JANGADA_RODAR_SOQUETE:-}" ]]; then
+  echo "jangada-rodar: esta sessão não tem política de execução; peça ao coordenador" >&2; exit 1
+fi
+
+exec python3 -I -c 'import json, shlex, socket, sys
+
+def sair(codigo, texto):
+    print("jangada-rodar: " + texto, file=sys.stderr)
+    sys.exit(codigo)
+
+soquete, acao, sub, prazo, *resto = sys.argv[1:]
+pedido = {"acao": acao}
+if acao == "executar":
+    # Sem --timeout vale o da política: 600 é o maior que ela aceita.
+    pedido.update(id=resto[0], args=resto[1:], cwd_rel=sub, timeout_s=int(prazo or 600))
+try:
+    linha = json.dumps(pedido, ensure_ascii=False).encode() + b"\n"
+except UnicodeEncodeError:
+    sair(2, "argumento fora do UTF-8")
+try:
+    con = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    con.settimeout(10)
+    con.connect(soquete)
+    # Um pedido grande demais é recusado antes de ser lido inteiro.
+    try:
+        con.sendall(linha)
+    except BrokenPipeError:
+        pass
+    con.settimeout(None)
+    # O fim do envio seria lido como desistência: a conexão fica aberta.
+    resposta = json.loads(con.makefile("rb").readline())
+    ok = resposta["ok"]
+except (OSError, ValueError, KeyError, TypeError):
+    sair(1, "o atendente não respondeu; peça ao coordenador")
+except KeyboardInterrupt:
+    sys.exit(130)
+if not ok:
+    ocupado = resposta.get("erro") == "OCUPADO"
+    sair(75 if ocupado else 1, ("ocupado: " if ocupado else "recusado: ") + str(resposta.get("motivo")))
+if acao == "listar":
+    maximo, saida = resposta["timeout_max_s"], resposta["saida_max_bytes"]
+    print(f"prazo máximo: {maximo} s; saída: os últimos {saida} bytes de cada fluxo")
+    for regra in resposta["regras"]:
+        proibe = "  (proíbe: " + shlex.join(regra["proibir_flags"]) + ")" if regra["proibir_flags"] else ""
+        print(regra["id"] + "\t" + shlex.join(regra["comando"]) + proibe)
+    sys.exit(0)
+sys.stdout.write(resposta["saida"])
+sys.stdout.flush()
+sys.stderr.write(resposta["erros"])
+if resposta["cortado"]:
+    print("\njangada-rodar: saída cortada; só o final de cada fluxo foi guardado", file=sys.stderr)
+if resposta["timeout"]:
+    sair(124, "prazo vencido; o comando foi encerrado")
+codigo = resposta["codigo"]
+sys.exit(codigo if 0 <= codigo <= 255 else 1)' "$JANGADA_RODAR_SOQUETE" "$acao" "$sub" "$prazo" "$@"
