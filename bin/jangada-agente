@@ -469,9 +469,12 @@ projeto="$(realpath "$projeto")"
 
 eh_git=0
 raiz="$projeto"
-if git -C "$projeto" rev-parse --show-toplevel >/dev/null 2>&1; then
+# Antes de clonar, criar ramo ou abrir direto: um .git forjado levaria a sessão
+# para outro repositório.
+jangada_git_da_pasta "$projeto" || { echo "jangada-agente: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
+if [[ -n "$JANGADA_GIT_DIR" ]] && jangada_git_seguro -C "$projeto" rev-parse --show-toplevel >/dev/null 2>&1; then
   eh_git=1
-  raiz="$(git -C "$projeto" rev-parse --show-toplevel)"
+  raiz="$JANGADA_GIT_RAIZ"
 fi
 repo="$(slug "$(basename "$raiz")")"
 vinculos=()
@@ -736,12 +739,13 @@ fi
 if ((eh_git)) && [[ -n "$nome" ]]; then
   worktree="$JANGADA_WORKTREES/$repo/$nome"
   ramo="agente/$nome"
-  base="$(git -C "$raiz" rev-parse --abbrev-ref HEAD)"
+  base="$(jangada_git_seguro -C "$raiz" rev-parse --abbrev-ref HEAD)"
   # Remove registros de worktrees cujas pastas foram apagadas à mão.
   ((anexar)) || git -C "$raiz" worktree prune --expire now
   if ((anexar)); then
     :
-  elif [[ -d "$worktree" && -e "$worktree/.git" ]]; then
+  elif [[ -d "$worktree" && ( -e "$worktree/.git" || -L "$worktree/.git" ) ]]; then
+    jangada_git_da_pasta "$worktree" || { echo "jangada-agente: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
     echo "reaproveitando worktree existente: $worktree"
     # Worktree de antes de 30/10/2026: divide objetos e refs com a raiz e
     # segue assim até ser encerrado; não é convertido por baixo da sessão.
