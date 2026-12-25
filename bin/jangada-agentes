@@ -127,7 +127,7 @@ listar() {
 # em "concluido" ou "aguardando" não é órfão: é resultado, e fica até alguém
 # encerrar a sessão no seletor ou até vencer o prazo.
 limpar_orfaos() {
-  local arq s vivas pasta rc=0
+  local arq s vivas pasta rc=0 ORFAO_OCUPADA="" ORFAO_ESTADO=""
   jangada_sessoes_conferir || rc=$?
   if ((rc == 1)); then
     echo "jangada-agentes: $JANGADA_ESTADO/sessoes não é uma pasta confiável (link, arquivo ou sem permissão); limpeza interrompida, nada foi apagado" >&2
@@ -157,29 +157,62 @@ limpar_orfaos() {
   done
 }
 
-# Uso: limpar_orfao PASTA SESSAO VIVAS
-limpar_orfao() {
-  local arq="$1/$2.json" registro pid estado atualizado
-  if grep -qxF -- "$2" <<<"$3"; then
-    return 0
-  fi
+# Diz em ORFAO_ESTADO o estado gravado e devolve o que fazer com o registro de
+# sessão que não está viva: 0 mantém, 2 apaga, 3 marca como interrompida.
+# Uso: destino_orfao PASTA SESSAO
+destino_orfao() {
+  local registro pid atualizado
   registro="$(jangada_ler_da_sessao "$1" "$2" "$2.json" || true)"
   pid="$(jq -r '.pid // empty' <<<"$registro" 2>/dev/null || true)"
   if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
     return 0
   fi
-  estado="$(jq -r '.estado // ""' <<<"$registro" 2>/dev/null || true)"
+  ORFAO_ESTADO="$(jq -r '.estado // ""' <<<"$registro" 2>/dev/null || true)"
   atualizado="$(jq -r '.atualizado // ""' <<<"$registro" 2>/dev/null || true)"
-  if guardado "$estado" "$atualizado"; then
+  if guardado "$ORFAO_ESTADO" "$atualizado"; then
     return 0
   fi
   # Sessão de agente (sem pid; o do par tem) que estava em andamento quando o
   # tmux morreu: vira interrompida em vez de sumir, para o --restaurar.
-  if [[ -z "$pid" ]] && [[ "$estado" != interrompido ]] && restauravel "$registro"; then
-    marcar "$arq" interrompido "tmux encerrado com o agente em $estado"
+  if [[ -z "$pid" ]] && [[ "$ORFAO_ESTADO" != interrompido ]] && restauravel "$registro"; then
+    return 3
+  fi
+  return 2
+}
+
+# A decisão sem trava só poupa a espera de quem fica. A que vale é refeita sob
+# a trava, porque o hook pode ter gravado um resultado no meio.
+# Uso: limpar_orfao PASTA SESSAO VIVAS
+limpar_orfao() {
+  local rc=0
+  if grep -qxF -- "$2" <<<"$3"; then
     return 0
   fi
-  rm -f "$arq"
+  destino_orfao "$1" "$2" || rc=$?
+  ((rc)) || return 0
+  _limpar_sob_trava() {
+    local destino=0
+    jangada_registro_existe "$1" "$2" || return 0
+    destino_orfao "$1" "$2" || destino=$?
+    case "$destino" in
+      2) rm -f "$1/$2.json" || return 4 ;;
+      3) marcar "$1/$2.json" interrompido "tmux encerrado com o agente em $ORFAO_ESTADO" || return 4
+         return 3 ;;
+    esac
+    return 0
+  }
+  # Uma espera por pasta: em agentes/ cada sessão esperaria a mesma trava.
+  rc=1
+  if [[ "${ORFAO_OCUPADA:-}" != "$1" ]]; then
+    rc=0
+    jangada_com_trava_dir "$1" _limpar_sob_trava "$1" "$2" || rc=$?
+  fi
+  case "$rc" in
+    1) ORFAO_OCUPADA="$1"
+       printf 'jangada-agentes: registros de %q ocupados por outro processo; sessão pulada na limpeza\n' "$2" >&2 ;;
+    3) jangada_avisar_interface estado-sessao ;;
+  esac
+  return 0
 }
 
 # Sessão que dá para reabrir: agente de terminal (o par não tem sessão no
@@ -325,29 +358,23 @@ finally:
 ' "$destino" "$modo" "${JANGADA_ESTADO:-}" "${JANGADA_ISOLADO:-}"
 }
 
-# A trava é a mesma do jangada-hook-claude: leitura, alteração e troca do
-# arquivo acontecem sem outro processo no meio, senão um sobrescreve o campo
-# que o outro acabou de gravar.
+# Quem chama segura a trava da pasta, a mesma do jangada-hook-claude: leitura,
+# alteração e troca do arquivo acontecem sem outro processo no meio, senão um
+# sobrescreve o campo que o outro acabou de gravar.
+# Uso: marcar ARQ ESTADO MENSAGEM
 marcar() {
-  local arq="$1" novo_estado="$2" nova_msg="$3" agora dir_arq sessao
+  local arq="$1" novo_estado="$2" nova_msg="$3" agora dir_arq sessao anterior novo
   dir_arq="$(dirname -- "$arq")"
   sessao="$(basename -- "$arq" .json)"
   agora="$(jangada_data_iso)"
-  _aplicar_marcar() {
-    local anterior novo
-    if [[ "$dir_arq" == "$estado_dir" ]]; then
-      anterior="$(ler_estado_seguro "$arq")" || return 1
-    else
-      anterior="$(jangada_ler_da_sessao "$dir_arq" "$sessao" "$sessao.json")" || return 1
-    fi
-    novo="$(jq --arg e "$novo_estado" --arg m "$nova_msg" --arg a "$agora" \
-      '.estado = $e | .mensagem = $m | .atualizado = $a' <<<"$anterior" 2>/dev/null)" || return 1
-    printf '%s\n' "$novo" | gravar_atomico "$arq" 2>/dev/null
-  }
-  if jangada_com_trava_dir "$dir_arq" _aplicar_marcar; then
-    jangada_avisar_interface estado-sessao
+  if [[ "$dir_arq" == "$estado_dir" ]]; then
+    anterior="$(ler_estado_seguro "$arq")" || return 1
+  else
+    anterior="$(jangada_ler_da_sessao "$dir_arq" "$sessao" "$sessao.json")" || return 1
   fi
-  return 0
+  novo="$(jq --arg e "$novo_estado" --arg m "$nova_msg" --arg a "$agora" \
+    '.estado = $e | .mensagem = $m | .atualizado = $a' <<<"$anterior" 2>/dev/null)" || return 1
+  printf '%s\n' "$novo" | gravar_atomico "$arq" 2>/dev/null
 }
 
 # Pasta em que uma sessão restaurada pode abrir. O caminho vem do estado, que o

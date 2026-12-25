@@ -78,7 +78,9 @@ confere que as duas dão a mesma resposta.
   troca atômica. Fora do isolamento, o temporário fica fora de `sessoes/X`.
 - **Limpeza e encerramento** apagam os arquivos pelo nome e deixam a pasta. A
   limpeza de órfãos para inteira com `sessoes` inválida e pula
-  `agentes/X.json` quando há qualquer entrada `sessoes/X`.
+  `agentes/X.json` quando há qualquer entrada `sessoes/X`. As duas conferem o
+  registro de novo sob a trava. Se ela não vem em 5 s, a limpeza pula a sessão
+  com aviso, e o encerramento mantém os registros e sai com código 1.
 
 Ainda usam só `agentes/`: a montagem do `jangada-isolar`, a pasta extra do
 `jangada-codex` e os relatórios da delegação.

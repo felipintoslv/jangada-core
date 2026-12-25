@@ -241,6 +241,87 @@ else
   echo "pulado o vigia do jangada-isolar: sem inotifywait"
 fi
 
+echo "== trava da pasta dos registros"
+# Segura a trava da PASTA até soltar.
+prender() { exec {preso}<"$1" && flock "$preso" && presos+=("$preso"); }
+soltar() { local fd; for fd in "${presos[@]}"; do exec {fd}<&-; done; presos=(); }
+presos=()
+# Espera haver N processos parados na trava da PASTA: já fizeram a primeira
+# leitura. O /proc/locks não mostra a fila dentro do isolamento; o flock do
+# jangada_com_trava_dir se acha pelo descritor 9.
+na_fila() {
+  local i p n
+  for ((i = 0; i < 40; i++)); do
+    n=0
+    for p in $(pgrep -x flock); do [[ "/proc/$p/fd/9" -ef "$1" ]] && n=$((n + 1)); done
+    ((n >= $2)) && return 0
+    sleep 0.1
+  done
+  return 1
+}
+# Os descritores presos não passam aos comandos: herdados, manteriam a trava.
+em_fundo() { # NOME COMANDO...
+  local nome="$1" fd; shift
+  ( for fd in "${presos[@]}"; do exec {fd}<&-; done
+    timeout 30 "$@" </dev/null >"$tmp/$nome.saida" 2>&1; echo "$?" >"$tmp/$nome.rc" ) &
+}
+gancho() { echo '{"cwd": "/w/x"}' | JANGADA_SESSAO="$1" "$nucleo_teste/bin/jangada-hook-claude" "$2"; }
+resultado() { cat "$tmp/$1.rc"; }
+for lugar in agentes sessoes; do
+  onde() { if [[ "$lugar" == agentes ]]; then echo "$agentes"; else echo "$sessoes/$1"; fi; }
+  sessoes_da_trava() { # orfa e parada: limpeza; enc: encerramento; nova e fim: hook
+    novo_estado
+    printf 'enc\nnova\nsai\n' >"$tmp/vivas"
+    gravar "$(onde orfa)" orfa ORFA '{"agente": "", "dir": "/nada"}'
+    gravar "$(onde parada)" parada PARADA
+    gravar "$(onde enc)" enc ENC
+    echo '{"sessao": "enc"}' >"$estado/revisoes/enc.json"
+    mkdir -p "$(onde nova)"; gravar "$(onde sai)" sai SAI
+    if [[ "$lugar" == agentes ]]; then prender "$agentes"
+    else for s in orfa parada enc nova sai; do prender "$sessoes/$s"; done; fi
+  }
+  iniciar() {
+    em_fundo limpeza "$nucleo_teste/bin/jangada-agentes" --limpar-orfaos
+    em_fundo enc "$nucleo_teste/bin/jangada-agente-fim" enc
+    export -f gancho; export nucleo_teste
+    em_fundo nova bash -c 'gancho nova trabalhando'
+    em_fundo sai bash -c 'gancho sai fim'
+  }
+
+  sessoes_da_trava; iniciar; wait
+  conferir "$lugar, trava presa: a limpeza pula as sessões com aviso" \
+    igual "$(resultado limpeza) $(grep -c 'pulada na limpeza' "$tmp/limpeza.saida")" "0 2"
+  conferir "$lugar, trava presa: a limpeza não altera os registros" \
+    igual "$(jq -r .estado "$(onde orfa)/orfa.json" "$(onde parada)/parada.json" | paste -sd' ')" "trabalhando trabalhando"
+  conferir "$lugar, trava presa: o encerramento avisa e sai com 1" \
+    bash -c '[ "$1" = 1 ] && grep -q "registros mantidos" "$2" && ! grep -q "sessão encerrada" "$2"' _ "$(resultado enc)" "$tmp/enc.saida"
+  conferir "$lugar, trava presa: o encerramento mantém os registros" \
+    igual "$(find "$(onde enc)" "$estado/revisoes/enc.json" -maxdepth 1 -name '*enc*' -type f ! -name 'fim-*' | wc -l)" 6
+  conferir "$lugar, trava presa: o hook sai com 0 sem criar registro" \
+    igual "$(resultado nova) $(find "$estado" -name 'nova.json*')" "0 "
+  soltar
+  rodar jangada-agente-fim enc
+  conferir "$lugar: repetido com a trava livre, o encerramento termina" \
+    igual "$rc $(find "$estado" -type f -name '*enc*' ! -path '*/revisoes/arquivo/*')" "0 "
+
+  sessoes_da_trava; iniciar
+  if [[ "$lugar" == agentes ]]; then conferir "$lugar: os quatro esperam a trava" na_fila "$agentes" 4
+  else for s in orfa enc nova sai; do conferir "$lugar: $s espera a trava" na_fila "$sessoes/$s" 1; done; fi
+  for s in orfa parada; do gravar "$(onde "$s")" "$s" MUDOU '{"agente": "", "dir": "/nada", "estado": "concluido"}'; done
+  gravar "$(onde enc)" enc OUTRA '{"desde": "2026-12-25T10:00:00-03:00"}'
+  gravar "$(onde nova)" nova PUBLICADA
+  rm "$(onde sai)/sai.json"
+  soltar; wait
+  conferir "$lugar, registro mudou: a limpeza mantém o resultado novo" \
+    igual "$(resultado limpeza) $(jq -r .estado "$(onde orfa)/orfa.json" "$(onde parada)/parada.json" | paste -sd' ')" "0 concluido concluido"
+  conferir "$lugar, registro mudou: o encerramento não apaga o da outra abertura" \
+    igual "$(resultado enc) $(jq -r .tarefa "$(onde enc)/enc.json") $(ls "$estado/revisoes/enc.json")" "1 OUTRA $estado/revisoes/enc.json"
+  conferir "$lugar, registro mudou: o encerramento avisa" grep -q 'mudou durante o encerramento' "$tmp/enc.saida"
+  conferir "$lugar, registro mudou: o hook aproveita o publicado" \
+    igual "$(resultado nova) $(jq -r '.tarefa + " " + .estado' "$(onde nova)/nova.json")" "0 PUBLICADA trabalhando"
+  conferir "$lugar, registro apagado: o hook do fim não o recria" igual "$(resultado sai) $(find "$estado" -name 'sai.json*')" "0 "
+done
+
 echo "== abertura"
 novo_estado; mkdir -p "$sessoes/proj--t"
 find "$tmp/projetos" "$estado" -printf '%p %y %T@\n' | sort >"$tmp/antes-abrir"

@@ -105,12 +105,19 @@
     criar() { jq -n --arg s "$sessao" --arg d "${cwd:-$PWD}" '{sessao:$s, dir:$d}'; }
     if [[ "$pasta" == "$JANGADA_ESTADO/agentes" ]]; then
       mkdir -p "$pasta"
-      [[ -f "$pasta/$sessao.json" ]] || criar >"$pasta/$sessao.json"
-    elif ! jangada_registro_existe "$pasta" "$sessao"; then
-      criar | jangada_publicar_registro "$pasta" "$sessao"
     fi
     atualizar() {
       local registro anterior projeto
+      # Conferido de novo sob a trava: outro processo pode ter publicado o
+      # registro, ou o encerramento pode tê-lo apagado.
+      if ! jangada_registro_existe "$pasta" "$sessao"; then
+        [[ "$evento" != fim ]] || return 1
+        if [[ "$pasta" == "$JANGADA_ESTADO/agentes" ]]; then
+          criar >"$pasta/$sessao.json"
+        else
+          criar | jangada_publicar_registro "$pasta" "$sessao"
+        fi || return 1
+      fi
       registro="$(jangada_ler_da_sessao "$pasta" "$sessao" "$sessao.json")" || return 1
       anterior="$(jq -r '.estado // ""' <<<"$registro" 2>/dev/null || true)"
       projeto="$(jq -r '(.raiz // .dir // "") | split("/") | last // ""' <<<"$registro" 2>/dev/null || true)"
