@@ -31,6 +31,9 @@ else
   echo "shellcheck ausente; etapa ignorada"
 fi
 
+passo "política de projeto"
+testes/politica-projeto.sh || falha "testes/politica-projeto.sh"
+
 passo "JSON"
 jq empty agentes/claude/hooks.json || falha "hooks.json"
 jq empty agentes/agy/hooks.json || falha "agy/hooks.json"

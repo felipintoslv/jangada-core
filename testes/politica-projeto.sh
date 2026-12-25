@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory() as t:
     for regra in regras_ruins:
         recusa(p.conferir, dict(politica, executar=[regra]), projeto)
     recusa(p.conferir, dict(politica, executar=[dict(id="a", binario="ls")]*2), projeto)
-    for dados in (b'{"versao":1,"versao":1}', b'\xff', b'NaN', b'{' , b' '*65537):
+    for dados in (b'{"versao":1,"versao":1}', b'{"executar":[{"id":"a","id":"b"}]}', b'\xff', b'NaN', b'{' , b' '*65537):
         arquivo.write_bytes(dados)
         recusa(p.ler, config, "app", projeto, True, True)
     gravar(politica)
@@ -103,6 +103,16 @@ with tempfile.TemporaryDirectory() as t:
     link = Path(t)/"config-link"
     link.symlink_to(config, target_is_directory=True)
     recusa(p.ler, link, "app", projeto)
+    recusa(p.ler, str(link)+"/", "app", projeto)
+    gravar(politica)
+    uid_original = os.getuid
+    try:
+        p.os.getuid = lambda: uid_original() + 1
+        recusa(p.ler, config, "app", projeto)
+        with arquivo.open("rb") as f:
+            recusa(p.seguro, f.fileno())
+    finally:
+        p.os.getuid = uid_original
     gravar(dict(politica, mediacao=True, executar=[dict(id="a", binario="python3"),
                                                  dict(id="b", script_relativo="testes/verificar.sh")]))
     congelada = p.ler(config, "app", projeto)
@@ -140,3 +150,253 @@ with tempfile.TemporaryDirectory() as t:
     p.conferir_registro(protegido, projeto)
 print(f"ok: política, {n} recusas e conferências de padrões, redução e congelamento")
 PY
+
+repo_jangada="$PWD"
+falhas=0
+ok()    { printf 'ok    %s\n' "$*"; }
+falha() { printf 'FALHA %s\n' "$*"; falhas=$((falhas + 1)); }
+conferir() { local d="$1"; shift; if "$@"; then ok "$d"; else falha "$d"; fi; }
+jqok() { jq -e "$@" >/dev/null 2>&1; }
+
+tmp="$(realpath "$(mktemp -d)")"
+sock="$(mktemp -d /tmp/jangada-agy-tmux-XXXXXX)"
+tmp_outro_fs=""
+tmux_real="$(command -v tmux)"
+trap 'env -u TMUX TMUX_TMPDIR="$sock" "$tmux_real" -L jangada kill-server >/dev/null 2>&1 || true; rm -rf "$tmp" "$sock"; [[ -z "$tmp_outro_fs" ]] || rm -rf "$tmp_outro_fs"' EXIT
+core="$tmp/core"; estado="$tmp/state/jangada"; raiz="$tmp/projetos/app"
+wts="$tmp/home/.local/share/jangada-worktrees/app"
+perfis="$tmp/config/jangada/agentes"
+mkdir -p "$core/bin" "$tmp/bin" "$tmp/home" "$perfis" "$estado/contas/conta1" "$estado/contas/conta2" "$raiz"
+
+for f in "$repo_jangada"/*; do
+  case "${f##*/}" in bin | orquestracao) ;; *) ln -s "$f" "$core/${f##*/}" ;; esac
+done
+for f in "$repo_jangada"/bin/*; do ln -s "$f" "$core/bin/${f##*/}"; done
+cp -R "$repo_jangada/orquestracao" "$core/orquestracao"
+printf 'import os, sys\nsys.exit(1 if os.environ.get("FALSO_CONFIANCA_FALHAR") == "1" else 0)\n' >"$core/orquestracao/confianca.py"
+rm "$core/bin/jangada-isolar" "$core/bin/jangada-projeto"
+cat >"$core/bin/jangada-projeto" <<'EOF'
+#!/usr/bin/env bash
+if [[ " $* " == *" sessao-abortar "* ]]; then
+  printf '%s\n' "$*" >>"$FALSO_DIR/projeto.abortado"
+  exit 0
+fi
+echo '{"execucao":"exe-0123456789abcdef"}'
+EOF
+cat >"$core/bin/jangada-isolar" <<'EOF'
+#!/usr/bin/env bash
+conta=""; delegar=""
+while [[ "$1" != -- ]]; do
+  case "$1" in --conta) conta="$2" ;; --delegar) delegar="$2" ;; *) exit 9 ;; esac
+  shift 2
+done
+shift
+if [[ "${2:-}" == models ]]; then
+  FALSO_CONTA="$conta" exec "$@"
+fi
+printf '%s|%s' "$conta" "$delegar" >"$FALSO_DIR/isolar"
+if [[ -e "$FALSO_DIR/real.exit" ]]; then
+  [[ ! -e "$FALSO_DIR/real.msg" ]] || cat "$FALSO_DIR/real.msg"
+  exit "$(cat "$FALSO_DIR/real.exit")"
+fi
+FALSO_CONTA="$conta" exec "$@"
+EOF
+cat >"$tmp/bin/agy" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == models ]]; then
+  [[ ! -e "$FALSO_DIR/sem-catalogo" ]] || exit 1
+  printf 'Fetching available models...\n'
+  [[ "$FALSO_CONTA" == conta2 ]] || printf 'gemini-4-neon-high\tGemini 4 Neon (High)\n'
+  printf 'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n'
+  exit 0
+fi
+pwd >"$FALSO_DIR/agy.pasta"
+printf '%s\0' "$@" >"$FALSO_DIR/agy.args"
+EOF
+cat >"$tmp/bin/tmux" <<'EOF'
+#!/usr/bin/env bash
+case " $* " in
+  *" has-session "*)
+    if [[ "${FALSO_TMUX_SESSAO_PERSISTE:-0}" == 1 && -f "$FALSO_DIR/tmux.sessao-viva" ]]; then
+      exit 0
+    fi
+    if [[ "${FALSO_TMUX_JA_EXISTE_NA_TRAVA:-0}" != 0 ]]; then
+      n=0
+      [[ -f "$FALSO_DIR/tmux.has" ]] && n="$(cat "$FALSO_DIR/tmux.has")"
+      n=$((n + 1))
+      printf '%s\n' "$n" >"$FALSO_DIR/tmux.has"
+      ((n >= FALSO_TMUX_JA_EXISTE_NA_TRAVA)) && exit 0
+    fi
+    exit 1 ;;
+  *" send-keys "*)
+    printf '%s\n' "$*" >>"$FALSO_DIR/tmux.sendkeys"
+    exit 99 ;;
+  *" kill-session "*)
+    printf '%s\n' "$*" >>"$FALSO_DIR/tmux.killed"
+    rm -f "$FALSO_DIR/tmux.sessao-viva"
+    exit 0 ;;
+  *" new-session "*)
+    if [[ -n "${FALSO_ATRASO_NEW:-}" ]]; then
+      : >"$FALSO_DIR/tmux.em-andamento"
+      sleep "$FALSO_ATRASO_NEW"
+    fi
+    [[ "${FALSO_TMUX_FALHAR:-0}" == 1 ]] && exit 1
+    imprimir_id=0
+    pasta=""; cmd=(); opcoes=(); modo=opts
+    while (($#)); do
+      if [[ "$modo" == opts ]]; then
+        case "$1" in
+          -P) imprimir_id=1; shift ;;
+          -F) printf '%s\n' "$2" >"$FALSO_DIR/tmux.formato"; shift 2 ;;
+          -c) pasta="$2"; printf '%s\n' "$2" >"$FALSO_DIR/tmux.pasta"; shift 2 ;;
+          -e) printf '%s\n' "$2" >>"$FALSO_DIR/tmux.ambiente"; shift 2 ;;
+          --) modo=cmd; shift ;;
+          *) shift ;;
+        esac
+      elif [[ "$modo" == cmd ]]; then
+        if [[ "$1" == ';' ]]; then
+          modo=pos; shift
+        else
+          a="$1"
+          [[ "$a" == *'\;' ]] && a="${a%\\;};"
+          cmd+=("$a"); shift
+        fi
+      else
+        opcoes+=("$1"); shift
+      fi
+    done
+    if [[ "${FALSO_TMUX_FALHAR_POS:-0}" == 1 ]]; then
+      : >"$FALSO_DIR/tmux.sessao-viva"
+      ((imprimir_id)) && printf '$99\n'
+      exit 1
+    fi
+    if [[ "${FALSO_TMUX_SESSAO_PERSISTE:-0}" == 1 ]]; then
+      : >"$FALSO_DIR/tmux.sessao-viva"
+    fi
+    ((imprimir_id)) && printf '$99\n'
+    printf '%s\0' "${cmd[@]}" >"$FALSO_DIR/tmux.cmd"
+    printf '%s\n' "${opcoes[*]}" >"$FALSO_DIR/tmux.opcoes"
+    (cd "$pasta" && "${cmd[@]}") ;;
+esac
+exit 0
+EOF
+printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/claude"
+cp "$tmp/bin/claude" "$tmp/bin/codex"
+chmod +x "$tmp/bin"/* "$core/bin/jangada-isolar" "$core/bin/jangada-projeto"
+git -C "$raiz" init -q -b main
+git -C "$raiz" -c user.name=t -c user.email=t@t commit -qm inicio --allow-empty
+
+printf '[{"nome":"conta1","pasta":"%s"},{"nome":"conta2","pasta":"%s"}]\n' \
+  "$estado/contas/conta1" "$estado/contas/conta2" >"$estado/contas/agy.json"
+contas_novas() {
+  local c
+  for c in conta1 conta2; do
+    jq -n --arg w "$raiz" '{model:"modelo-pessoal", permissions:{allow:["command(pkill)","command(rclone)"]},
+      trustedWorkspaces:[$w]}' >"$estado/contas/$c/settings.json"
+  done
+}
+contas_novas
+cp "$estado/contas/conta1/settings.json" "$tmp/conta-original.json"
+
+# rodar [VAR=valor...] COMANDO...
+rodar() {
+  rm -f "$tmp"/tmux.* "$tmp"/agy.* "$tmp/isolar" "$tmp/projeto.abortado"
+  env -u JANGADA_ISOLADO -u JANGADA_SESSAO -u JANGADA_DELEGAR -u JANGADA_VALIDAR_REVISOR -u JANGADA_VALIDAR_MODELO \
+    -u JANGADA_VALIDAR_ESFORCO -u JANGADA_AUTOR_MODELO -u JANGADA_AUTOR_ESFORCO \
+    -u JANGADA_AGY_SETTINGS -u JANGADA_AGY_CONTA -u JANGADA_AGY_CONTA_MONTADA -u JANGADA_AGY_PASTA \
+    -u TMUX -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE \
+    HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state" PATH="$tmp/bin:$PATH" \
+    JANGADA_CORE_PATH="$core" FALSO_DIR="$tmp" JANGADA_AGENTE_ESCOLHER=0 "$@" </dev/null >"$tmp/saida" 2>&1
+}
+abrir() { rodar "${antes[@]}" "$core/bin/jangada-agente" --projeto "$raiz" "$@"; }
+antes=()
+
+
+mkdir -p "$tmp/config/jangada/projetos"
+politica_arq="$tmp/config/jangada/projetos/app.json"
+# Sem política, opções redutoras preservam comando e campos dos registros.
+abrir --agente agy --direto
+cp "$tmp/tmux.cmd" "$tmp/comando-base"
+jq 'del(.desde,.atualizado,.execucao)' "$estado/agentes/app.json" >"$tmp/estado-base"
+jq 'del(.desde,.execucao)' "$estado/revisoes/app.json" >"$tmp/revisao-base"
+abrir --agente agy --direto --sem-mediacao --sem-politica-projeto
+cmp "$tmp/comando-base" "$tmp/tmux.cmd"
+jq 'del(.desde,.atualizado,.execucao)' "$estado/agentes/app.json" | cmp - "$tmp/estado-base"
+jq 'del(.desde,.execucao)' "$estado/revisoes/app.json" | cmp - "$tmp/revisao-base"
+ok "sem política: comando, settings e registros preservados"
+
+jq -n --arg raiz "$raiz" '{versao:1,raiz:$raiz,mediacao:true,executar:[{id:"python",binario:"python3"}]}' >"$politica_arq"
+abrir --agente agy --nome congelada
+jqok '.politica_sessao.mediacao and (.politica_sessao.executar | length == 1) and (.politica_sha256 | length == 64)' "$estado/revisoes/app--congelada.json"
+jqok '.politica_projeto and .mediacao and (has("politica_sessao") | not) and (has("politica_sha256") | not)' "$estado/agentes/app--congelada.json"
+cp "$estado/revisoes/app--congelada.json" "$tmp/congelada"
+cat >"$tmp/bin/jangada-terminal" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$FALSO_DIR/terminal.args"
+shift 3
+exec "$@"
+EOF
+chmod +x "$tmp/bin/jangada-terminal"
+antes=(WAYLAND_DISPLAY=falso)
+abrir --janela --agente agy --nome janela --sem-mediacao --sem-politica-projeto
+antes=()
+grep -qx -- --sem-mediacao "$tmp/terminal.args"
+grep -qx -- --sem-politica-projeto "$tmp/terminal.args"
+jqok '.politica_sessao.mediacao == false and .politica_sessao.executar == []' "$estado/revisoes/app--janela.json"
+
+printf '{}' >"$politica_arq"
+cmp "$tmp/congelada" "$estado/revisoes/app--congelada.json"
+recusou_sem_restos() {
+  if abrir --agente agy --nome recusada "$@"; then return 1; fi
+  test ! -e "$wts/recusada"
+  test ! -e "$estado/agentes/app--recusada.json"
+  test ! -e "$estado/revisoes/app--recusada.json"
+  ! git -C "$raiz" show-ref --quiet refs/heads/agente/recusada
+}
+recusou_sem_restos --sem-mediacao --sem-politica-projeto
+jq -n --arg raiz "$tmp/outro/app" '{versao:1,raiz:$raiz}' >"$politica_arq"
+recusou_sem_restos
+grep -q "$raiz" "$tmp/saida"
+grep -q "$tmp/outro/app" "$tmp/saida"
+jq -n --arg raiz "$raiz" '{versao:1,raiz:$raiz,mediacao:true,executar:[{id:"a",binario:"python3"}]}' >"$politica_arq"
+antes=(JANGADA_ISOLADO=1)
+recusou_sem_restos
+antes=()
+rm "$politica_arq"
+antes=(JANGADA_ISOLADO=1)
+recusou_sem_restos --sem-mediacao
+antes=()
+for ponto in 1 2 3; do
+  for opcao in --sem-mediacao --sem-politica-projeto; do
+    antes=(FALSO_TMUX_JA_EXISTE_NA_TRAVA="$ponto")
+    if abrir --agente agy --nome congelada "$opcao"; then falha "anexo no ponto $ponto aceitou $opcao"; fi
+    grep -q 'opções de política' "$tmp/saida"
+    cmp "$tmp/congelada" "$estado/revisoes/app--congelada.json"
+  done
+done
+antes=()
+ok "abertura: congelamento, homônimo, isolamento e anexo nos três pontos"
+
+# A configuração editada não participa da restauração; só a cópia protegida.
+for provedor in claude codex agy; do
+  jq --arg agente "$provedor" '.agente=$agente | del(.modelos_tarefa)' "$tmp/congelada" >"$estado/revisoes/app--congelada.json"
+  jq --arg agente "$provedor" --arg dir "$wts/congelada" '.dir=$dir | .agente=$agente | del(.modelos_tarefa) | .politica_sessao="adulterada" | .politica_sha256="falso"' "$estado/agentes/app--congelada.json" >"$tmp/estado"
+  cp "$tmp/estado" "$estado/agentes/app--congelada.json"
+  rodar "$core/bin/jangada-agentes" --restaurar app--congelada || { cat "$tmp/saida"; exit 1; }
+  test -e "$tmp/tmux.cmd"
+  for campo in politica_sessao politica_sha256; do
+    jq --arg campo "$campo" 'del(.[$campo])' "$tmp/congelada" >"$estado/revisoes/app--congelada.json"
+    if rodar "$core/bin/jangada-agentes" --restaurar app--congelada; then falha "restauração aceitou par incompleto"; fi
+    test ! -e "$tmp/tmux.cmd"
+  done
+  jq '.politica_sha256="adulterado"' "$tmp/congelada" >"$estado/revisoes/app--congelada.json"
+  if rodar "$core/bin/jangada-agentes" --restaurar app--congelada; then falha "restauração aceitou hash"; fi
+  test ! -e "$tmp/tmux.cmd"
+  cp "$tmp/congelada" "$estado/revisoes/app--congelada.json"
+  mkdir -p "$tmp/outro/app"
+  jq --arg dir "$tmp/outro/app" '.dir=$dir' "$tmp/estado" >"$estado/agentes/app--congelada.json"
+  if rodar "$core/bin/jangada-agentes" --restaurar app--congelada; then falha "restauração aceitou outra pasta"; fi
+  test ! -e "$tmp/tmux.cmd"
+done
+ok "restauração: três provedores, cópia protegida e pasta vinculada"
+test "$falhas" = 0

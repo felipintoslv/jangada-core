@@ -100,7 +100,7 @@ def seguro(fd, pasta=False):
 def ler(config, slug, raiz, sem_mediacao=False, sem_politica=False):
     exigir(isinstance(slug, str) and NOME.fullmatch(slug) and slug not in (".", ".."), "slug inválido")
     try:
-        cf = os.open(config, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        cf = os.open(os.fspath(config).rstrip("/") or "/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except FileNotFoundError:
         return {}
     try:
@@ -116,7 +116,8 @@ def ler(config, slug, raiz, sem_mediacao=False, sem_politica=False):
                 return {}
             try:
                 seguro(fd)
-                dados = os.read(fd, LIMITE + 1)
+                with os.fdopen(fd, "rb", closefd=False) as arquivo:
+                    dados = arquivo.read(LIMITE + 1)
                 exigir(len(dados) <= LIMITE, "arquivo excede 64 KiB")
             finally:
                 os.close(fd)

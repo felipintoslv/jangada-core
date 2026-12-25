@@ -23,6 +23,8 @@
 #   --prompt TEXTO    tarefa inicial, entregue ao agente ao abrir
 #   --prompt-arquivo ARQ  o mesmo, lida de um arquivo
 #   --conta-agy NOME  conta do agy da sessão (só com o catálogo contas/agy.json)
+#   --sem-politica-projeto  congela a política sem regras de execução
+#   --sem-mediacao    congela a política com mediação desligada
 #   --sem-isolar      opção antiga, ignorada com aviso; isolamento obrigatório
 #
 # Sem --agente nem --perfil, num terminal, um seletor pergunta qual agente
@@ -276,6 +278,7 @@ if [[ "${1:-}" == --capacidades-json ]]; then
   exit 0
 fi
 
+sem_politica=0; sem_mediacao=0; politica_opcoes=()
 janela=0; projeto=""; nome=""; nome_dado=0; direto=0; snapshot=0
 agente="$JANGADA_AGENTE"; extras=(); prompt=""; perfil=""; agente_dado=0
 revisor="${JANGADA_VALIDAR_REVISOR:-}"; revisor_dado=0
@@ -286,6 +289,8 @@ PERFIL_AMBIENTE=()
 autor_modelo=""; autor_esforco=""; revisor_modelo=""; revisor_esforco=""
 while (($#)); do
   case "$1" in
+    --sem-politica-projeto) sem_politica=1; politica_opcoes+=(--sem-politica-projeto); shift ;;
+    --sem-mediacao) sem_mediacao=1; politica_opcoes+=(--sem-mediacao); shift ;;
     --janela) janela=1; shift ;;
     --projeto) projeto="$2"; shift 2 ;;
     --nome) nome="$2"; nome_dado=1; shift 2 ;;
@@ -309,19 +314,19 @@ while (($#)); do
       [[ -r "$2" ]] || { echo "arquivo não encontrado: $2" >&2; exit 1; }
       prompt="$(<"$2")"; shift 2 ;;
     --) shift; extras=("$@"); break ;;
-    -h|--ajuda) sed -n '2,39s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--ajuda) sed -n '2,41s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) echo "argumento desconhecido: $1" >&2; exit 1 ;;
   esac
 done
 
 # Com --projeto, a central abre a sessão; sem tarefa, abre o formulário.
 if ((janela)) && [[ -z "$projeto$nome$perfil$prompt$delegacao_dada$conta_agy_dada$autor_modelo$autor_esforco$revisor_modelo$revisor_esforco" ]] && \
-    ((!direto && !snapshot && !agente_dado && !revisor_dado && !coordenador_dado && !isolar_dado && ${#extras[@]} == 0)); then
+    ((!sem_politica && !sem_mediacao && !direto && !snapshot && !agente_dado && !revisor_dado && !coordenador_dado && !isolar_dado && ${#extras[@]} == 0)); then
   jangada_abrir_central --nova
 fi
 
 if ((janela)); then
-  args=()
+  args=("${politica_opcoes[@]}")
   [[ -n "$projeto" ]] && args+=(--projeto "$projeto")
   [[ -n "$nome" ]] && args+=(--nome "$nome")
   ((direto)) && args+=(--direto)
@@ -509,6 +514,24 @@ else
   if ! "$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-conferir "preparacao-$$" \
     --executor "$(basename "${agente%% *}")" "${vinculos[@]}" >/dev/null; then
     echo "jangada-agente: o projeto não permite abrir esta sessão interativa; confira a política e o orçamento. Use a fila para execução controlada, respeitando essas restrições." >&2
+    exit 1
+  fi
+fi
+
+recusar_opcoes_anexo() {
+  if ((sem_politica || sem_mediacao)); then
+    echo 'as opções de política não podem alterar uma sessão existente' >&2
+    if declare -F desfazer_worktree >/dev/null; then desfazer_worktree; fi
+    exit 1
+  fi
+}
+politica='{}'
+if ((anexar)); then
+  recusar_opcoes_anexo
+else
+  politica="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/politica.py" ler "$JANGADA_CONFIG" "$repo" "$raiz" "${politica_opcoes[@]}")" || exit 1
+  if [[ -n "${JANGADA_ISOLADO:-}" ]] && { [[ "$politica" != '{}' ]] || ((sem_politica || sem_mediacao)); }; then
+    echo 'política de projeto exige abertura pelo controlador fora do isolamento' >&2
     exit 1
   fi
 fi
@@ -702,6 +725,7 @@ if ((!anexar)); then
   adquirir_trava_abertura "$sessao_trava"
   if "${JANGADA_TMUX[@]}" has-session -t "=$sessao_trava" 2>/dev/null 8<&-; then
     anexar=1
+    recusar_opcoes_anexo
     if ((eh_git)) && [[ -n "$nome" && -d "$JANGADA_WORKTREES/$repo/$nome" ]]; then
       worktree="$JANGADA_WORKTREES/$repo/$nome"
       dir="$worktree"
@@ -809,6 +833,7 @@ sessao_nova=$((!anexar))
 if ((sessao_nova)) && "${JANGADA_TMUX[@]}" has-session -t "=$sessao" 2>/dev/null 8<&-; then
   sessao_nova=0
   anexar=1
+  recusar_opcoes_anexo
 fi
 if ((sessao_nova)); then
   if [[ "$base_agente" == agy || "$delegar" == agy || "$revisor_efetivo" == agy ]]; then
@@ -1064,6 +1089,10 @@ if ((sessao_nova)); then
      + (if $coordenador_sessao != "" then {coordenador_sessao:$coordenador_sessao} else {} end)
      + (if $conta_agy != "" then {conta_agy:$conta_agy} else {} end)')" || { desfazer_abertura; exit 1; }
 
+  if [[ "$politica" != '{}' ]]; then
+    registro="$(jq --argjson politica "$politica" '. + $politica' <<<"$registro" 8<&-)" || { desfazer_abertura; exit 1; }
+  fi
+
   amb=(-e "JANGADA_SESSAO=$sessao")
   for _v in "${PERFIL_AMBIENTE[@]}"; do
     [[ "$_v" =~ ^JANGADA_(VALIDAR_REVISOR|DELEGAR)= ]] && continue
@@ -1136,7 +1165,7 @@ if ((sessao_nova)); then
       if [[ -L "$JANGADA_ESTADO/revisoes" ]] \
         || ! (umask 077; mkdir -p "$JANGADA_ESTADO/revisoes") 8<&- 9<&- \
         || [[ ! -d "$JANGADA_ESTADO/revisoes" || -L "$JANGADA_ESTADO/revisoes" ]] \
-        || ! (umask 077; jq '{sessao, raiz, worktree, ramo, base, agente, perfil, desde, tarefa, inicio, revisor, delegar, execucao, atividade, tarefa_id, modelos_tarefa, coordenador_sessao, conta_agy}
+        || ! (umask 077; jq '{sessao, raiz, worktree, ramo, base, agente, perfil, desde, tarefa, inicio, revisor, delegar, execucao, atividade, tarefa_id, modelos_tarefa, coordenador_sessao, conta_agy, politica_sessao, politica_sha256}
                | with_entries(select(.value != null))' <<<"$registro" \
              | gravar_atomico "$arq_revisao" 0600) 8<&- 9<&-; then
         echo "jangada-agente: não foi possível gravar a cópia protegida em $arq_revisao" >&2
@@ -1149,6 +1178,9 @@ if ((sessao_nova)); then
       echo "abertura bloqueada: falha ao preservar pedido e protocolo; trabalho mantido" >&2
       _limpar_criados
       return 3
+    fi
+    if [[ "$politica" != '{}' ]]; then
+      registro="$(jq '. + {politica_projeto:(.politica_sessao.executar | length > 0), mediacao:.politica_sessao.mediacao} | del(.politica_sessao, .politica_sha256)' <<<"$registro" 8<&- 9<&-)" || { _limpar_criados; return 3; }
     fi
     if ! printf '%s\n' "$registro" | gravar_atomico "$arq_estado" 8<&- 9<&-; then
       echo "jangada-agente: não foi possível gravar o estado da sessão $sessao" >&2
