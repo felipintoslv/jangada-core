@@ -58,9 +58,13 @@ set -euo pipefail
 agente_sessao="${JANGADA_AGENTE:-}"
 # shellcheck source=bin/jangada-config
 source "$(dirname "${BASH_SOURCE[0]}")/jangada-config"
-if [[ "${JANGADA_SESSAO:-}" =~ ^[A-Za-z0-9_.-]+$ && -f "$JANGADA_ESTADO/agentes/$JANGADA_SESSAO.json" ]]; then
-  agente_sessao="$(jq -r '.agente | select(type == "string")' \
-    "$JANGADA_ESTADO/agentes/$JANGADA_SESSAO.json" 2>/dev/null || true)"
+if [[ "${JANGADA_SESSAO:-}" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+  pasta_registros="$(jangada_pasta_sessao "$JANGADA_SESSAO")" \
+    || { jangada_pasta_recusada jangada-delegar "$JANGADA_SESSAO"; exit 4; }
+  if jangada_registro_existe "$pasta_registros" "$JANGADA_SESSAO"; then
+    agente_sessao="$(jangada_ler_da_sessao "$pasta_registros" "$JANGADA_SESSAO" "$JANGADA_SESSAO.json" \
+      | jq -r '.agente | select(type == "string")' 2>/dev/null || true)"
+  fi
 fi
 agente_sessao="${agente_sessao:-$JANGADA_AGENTE}"
 

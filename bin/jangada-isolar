@@ -859,6 +859,12 @@ if [[ -n "${JANGADA_ISOLAR_DADOS+x}" ]]; then
   }
   dados_chave="$JANGADA_ISOLAR_DADOS"
 fi
+# Pasta dos registros da sessão, para a conversa anterior e o vigia do estado.
+pasta_registros=""
+if [[ "${JANGADA_SESSAO:-}" =~ ^[A-Za-z0-9_.-]+$ && "$JANGADA_SESSAO" != . && "$JANGADA_SESSAO" != .. ]]; then
+  pasta_registros="$(jangada_pasta_sessao "$JANGADA_SESSAO")" \
+    || { jangada_pasta_recusada jangada-isolar "$JANGADA_SESSAO"; exit 1; }
+fi
 dados_pasta() {
   local raiz alvo
   [[ ! -L "$dados_raiz" && ! -L "$dados_raiz/$1" && ! -L "$dados_raiz/$1/$dados_chave" ]] || return 1
@@ -1028,8 +1034,9 @@ dados_limpar_mortos() {
 # pertence a uma única sessão. Só então a conversa anterior dela é trazida.
 dados_transicao() {
   [[ "$dados_chave" != efemera-* && ! -e "$dados_raiz/$1/$dados_chave" && ! -L "$dados_raiz/$1/$dados_chave" \
-     && -f "$JANGADA_ESTADO/agentes/$dados_chave.json" && ! -L "$JANGADA_ESTADO/agentes/$dados_chave.json" \
-     && "$pasta" == "$(realpath -m -- "$JANGADA_WORKTREES")"/* ]]
+     && -n "$pasta_registros" && -f "$pasta_registros/$dados_chave.json" && ! -L "$pasta_registros/$dados_chave.json" \
+     && "$pasta" == "$(realpath -m -- "$JANGADA_WORKTREES")"/* ]] \
+    && jangada_ler_da_sessao "$pasta_registros" "$dados_chave" "$dados_chave.json" >/dev/null
 }
 dados_abrir() {
   local alvo
@@ -1401,7 +1408,8 @@ dados_agy() {
   # Transição: a conversa anterior da sessão (o id gravado pelo hook) vem da
   # pasta da conta na primeira abertura, para o --conversation achá-la.
   id=""
-  ((!novo)) || id="$(jq -r '.conversa // "" | strings' "$JANGADA_ESTADO/agentes/$dados_chave.json" 2>/dev/null)" || id=""
+  ((!novo)) || id="$(jangada_ler_da_sessao "$pasta_registros" "$dados_chave" "$dados_chave.json" \
+    | jq -r '.conversa // "" | strings' 2>/dev/null)" || id=""
   if [[ "$id" =~ ^[A-Za-z0-9-]{1,80}$ ]]; then
     for f in "conversations/$id.db" "conversations/$id.db-wal" "conversations/$id.db-shm" \
              "brain/$id" "annotations/$id.pbtxt" "implicit/$id.pb"; do
@@ -1553,7 +1561,7 @@ if [[ "$codex_sessao" =~ ^[A-Za-z0-9_.-]+$ && "$codex_sessao" != . && "$codex_se
   (
     dados_travas_fechar
     exec {eventos_fd}< <(exec inotifywait -m -q -e moved_to,close_write,create,delete \
-      --format '%f' "$JANGADA_ESTADO/agentes")
+      --format '%f' "$pasta_registros")
     vigia_pid=$!
     trap 'kill "$vigia_pid" 2>/dev/null || true; wait "$vigia_pid" 2>/dev/null || true' EXIT
     trap 'exit 0' TERM INT

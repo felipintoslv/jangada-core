@@ -365,19 +365,22 @@ prazo_vencido=0
 # 124 é o prazo vencido; 137, o revisor que só saiu com o KILL.
 anotar_prazo() { (($1 != 124 && $1 != 137)) || prazo_vencido=1; }
 
+sessao="${JANGADA_SESSAO:-}"
+[[ "$sessao" =~ ^[A-Za-z0-9_.-]+$ ]] || sessao=""
 estado_dir="$JANGADA_ESTADO/agentes"
-mkdir -p "$estado_dir"
+if [[ -n "$sessao" ]]; then
+  estado_dir="$(jangada_pasta_sessao "$sessao")" || { jangada_pasta_recusada jangada-validar "$sessao"; exit 1; }
+fi
+[[ "$estado_dir" != "$JANGADA_ESTADO/agentes" ]] || mkdir -p "$estado_dir"
 # pareceres_dir guarda pareceres e marca de aprovação.
 pareceres_dir="$estado_dir"
 if ((fora)); then
   pareceres_dir="$revisoes_dir"
   (umask 077; mkdir -p "$revisoes_dir")
 fi
-sessao="${JANGADA_SESSAO:-}"
-[[ "$sessao" =~ ^[A-Za-z0-9_.-]+$ ]] || sessao=""
 arq_estado=""
-[[ -n "$sessao" && -f "$estado_dir/$sessao.json" ]] && arq_estado="$estado_dir/$sessao.json"
-# Metadados lidos: fora, os da cópia em revisoes/; o estado em agentes/ só
+[[ -n "$sessao" ]] && jangada_registro_existe "$estado_dir" "$sessao" && arq_estado="$estado_dir/$sessao.json"
+# Metadados lidos: fora, os da cópia em revisoes/; o estado da sessão só
 # recebe o resultado da rodada, que a lista mostra.
 arq_meta="$arq_estado"
 if ((fora)) && [[ -n "$sessao" ]]; then
@@ -398,18 +401,24 @@ if ((fora)); then
   flock -w 15 "$trava_revisoes" || { echo "revisão ocupada; tente novamente" >&2; exit 1; }
 fi
 
-tarefa=""; inicio=""; autor=""; criada=""; execucao=""
+tarefa=""; inicio=""; autor=""; criada=""; execucao=""; metadados=""
 if [[ -n "$arq_meta" ]]; then
-  [[ -n "$base" ]] || base="$(jq -r '.base // ""' "$arq_meta")"
-  tarefa="$(jq -r '.tarefa // ""' "$arq_meta")"
-  inicio="$(jq -r '.inicio // ""' "$arq_meta")"
+  if [[ "$arq_meta" == "$arq_estado" ]]; then
+    metadados="$(jangada_ler_da_sessao "$estado_dir" "$sessao" "$sessao.json")" \
+      || { echo "jangada-validar: registro ilegível ou de outra sessão em $arq_estado" >&2; exit 1; }
+  else
+    metadados="$(cat -- "$arq_meta")"
+  fi
+  [[ -n "$base" ]] || base="$(jq -r '.base // ""' <<<"$metadados")"
+  tarefa="$(jq -r '.tarefa // ""' <<<"$metadados")"
+  inicio="$(jq -r '.inicio // ""' <<<"$metadados")"
   # .inicio é o commit de partida; a data de criação da sessão é .desde.
-  criada="$(jq -r '.desde // ""' "$arq_meta")"
-  autor="$(jq -r '.agente // ""' "$arq_meta")"
-  execucao="$(jq -r '.execucao // ""' "$arq_meta")"
+  criada="$(jq -r '.desde // ""' <<<"$metadados")"
+  autor="$(jq -r '.agente // ""' <<<"$metadados")"
+  execucao="$(jq -r '.execucao // ""' <<<"$metadados")"
   autor="$(basename "${autor%% *}")"
   if ((!revisor_dado)); then
-    revisor="$(jq -r '.revisor // ""' "$arq_meta")"
+    revisor="$(jq -r '.revisor // ""' <<<"$metadados")"
   fi
 fi
 [[ -n "$revisor" ]] || revisor="${JANGADA_VALIDAR_REVISOR:-}"
@@ -433,8 +442,8 @@ fi
 if [[ -z "$revisor" ]]; then
   revisor="$(jangada_revisor "$autor")"
 fi
-if [[ -n "$arq_meta" ]] && jq -e 'has("modelos_tarefa")' "$arq_meta" >/dev/null; then
-  selecao="$(jq -c '.modelos_tarefa' "$arq_meta" | python3 "$JANGADA_CORE_PATH/delegacao/modelos.py" conferir "$autor" "$revisor")" || exit 1
+if [[ -n "$arq_meta" ]] && jq -e 'has("modelos_tarefa")' <<<"$metadados" >/dev/null; then
+  selecao="$(jq -c '.modelos_tarefa' <<<"$metadados" | python3 "$JANGADA_CORE_PATH/delegacao/modelos.py" conferir "$autor" "$revisor")" || exit 1
   if ((modelo_dado)) && [[ "$modelo" != "$(jq -r '.revisor.modelo' <<<"$selecao")" ]]; then
     echo 'modelo diverge do revisor forte selecionado na tarefa' >&2; exit 1
   fi
@@ -1327,9 +1336,7 @@ if ((!pular_local)) && [[ "${JANGADA_VALIDAR_TESTANDO:-0}" != "1" ]]; then
     } >"$saida"
     cat "$saida"
     if [[ -n "$arq_estado" ]]; then
-      tmp="$(mktemp "$arq_estado.XXXXXX")"
-      jangada_alterar_estado "$arq_estado" "$tmp" --arg v "r$rodada: REVISAR (local)" '.validacao = $v' || true
-      rm -f "$tmp"
+      jangada_alterar_registro "$estado_dir" "$sessao" --arg v "r$rodada: REVISAR (local)" '.validacao = $v' || true
     fi
     echo >&2
     echo "jangada-validar: REVISAR (parecer em $saida)" >&2
@@ -1614,9 +1621,7 @@ jq --arg revisor "$revisor" --arg modelo "$modelo" --arg status "$status" \
   || { echo "falha ao preservar decisão da revisão" >&2; exit 1; }
 ((auto_revisao)) && [[ "$status" == APROVADO ]] && veredito=APROVADO_AUTORREVISAO
 if [[ -n "$arq_estado" ]]; then
-  tmp="$(mktemp "$arq_estado.XXXXXX")"
-  jangada_alterar_estado "$arq_estado" "$tmp" --arg v "r$rodada: $veredito ($revisor)" '.validacao = $v' || true
-  rm -f "$tmp"
+  jangada_alterar_registro "$estado_dir" "$sessao" --arg v "r$rodada: $veredito ($revisor)" '.validacao = $v' || true
 fi
 echo >&2
 echo "jangada-validar: $veredito (parecer em $saida)" >&2
