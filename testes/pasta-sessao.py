@@ -8,6 +8,7 @@ cria essa pasta ainda. A limpeza é testada em testes/retencao.py.
 
 import ambiente
 import base64
+import errno
 import json
 import os
 from pathlib import Path
@@ -342,6 +343,79 @@ class Propria(Base):
             (self.sessoes / 'x').symlink_to(fora)
             self.assertTrue(pasta.propria)
             self.assertEqual(self.modulo.registro(pasta, 'x')['tarefa'], 'nova')
+
+    def test_falha_nos_metadados_de_uma_pasta_nao_esconde_as_outras(self):
+        self.gravar(self.agentes)
+        self.nova()
+        self.nova('y', 'outra')
+        real = os.stat
+
+        def falso(caminho, *args, **kwargs):
+            if caminho == 'x' and kwargs.get('dir_fd') is not None:
+                raise OSError(errno.EIO, os.strerror(errno.EIO), caminho)
+            return real(caminho, *args, **kwargs)
+
+        with patch.object(os, 'stat', falso):
+            listadas = self.listadas()
+            self.assertEqual(listadas['x'].erro.errno, errno.EIO)
+            self.assertEqual((listadas['x'].propria, listadas['x'].registro), (True, None))
+            self.assertEqual(listadas['y'].registro['tarefa'], 'outra')
+            consulta = consultas.consultar(self.estado)
+            observados = self.observados()
+        self.assertEqual([s['tarefa'] for s in consulta['sessoes']], ['outra'])
+        self.assertEqual(len(consulta['erros']), 1)
+        self.assertIn('x.json: ', consulta['erros'][0])
+        self.assertIn('sessoes/y', observados)
+        self.assertNotIn('sessoes/x', observados)
+
+    def test_registro_de_uma_sessao_nao_derruba_a_resposta(self):
+        self.gravar(self.agentes, 'y', 'outra')
+        registro = json.dumps(dict(sessao='x', raiz=str(self.projeto)))[:-1]
+        for pasta in (self.agentes, self.sessoes / 'x'):
+            pasta.mkdir(parents=True, exist_ok=True)
+            for nome, conteudo in (('x.json', '[' * 200000), ('x.json', registro + ', "a": NaN}'),
+                                   ('x.json', registro + ', "a": -Infinity}'),
+                                   ('x.json', registro + r', "tarefa": "\ud800"}')):
+                (pasta / nome).write_text(conteudo)
+                with self.subTest(pasta=pasta.name, conteudo=conteudo[-20:]):
+                    self.conferir_resposta(1)
+            (pasta / 'x.json').unlink()
+        for criar, desfazer, caminho in ((os.mkdir, os.rmdir, os.fsencode(self.sessoes) + b'/\xff'),
+                                         (os.mkfifo, os.unlink, os.fsencode(self.agentes) + b'/\xff.json')):
+            criar(caminho)
+            with self.subTest(caminho=caminho):
+                self.conferir_resposta(1)
+            desfazer(caminho)
+
+    def test_aninhamento_no_limite_cabe_na_resposta(self):
+        def registro(niveis):
+            dados = 1
+            for _ in range(niveis):
+                dados = {'k': dados}
+            return dados
+
+        def aceito(niveis):
+            try:
+                consultas.conferir_registro(registro(niveis))
+                return True
+            except RecursionError:
+                return False
+
+        # O limite do interpretador depende da pilha do processo: é achado aqui.
+        menor, maior = 100, 400000
+        self.assertTrue(aceito(menor))
+        self.assertFalse(aceito(maior))
+        while maior - menor > 1:
+            meio = (menor + maior) // 2
+            menor, maior = (meio, maior) if aceito(meio) else (menor, meio)
+        json.dumps({'sessoes': [{'sessao': 'x', 'a': registro(menor)}]}, ensure_ascii=False, allow_nan=False)
+
+    def conferir_resposta(self, erros):
+        consulta = consultas.consultar(self.estado)
+        self.assertEqual([s['sessao'] for s in consulta['sessoes']], ['y'])
+        self.assertEqual(len(consulta['erros']), erros)
+        # Como o jangada-projeto imprime.
+        json.dumps(consulta, ensure_ascii=False, allow_nan=False).encode('utf-8')
 
     def test_sem_pasta_nao_le_da_pasta_corrente(self):
         self.agentes.rmdir()

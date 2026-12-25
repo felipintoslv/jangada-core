@@ -144,6 +144,14 @@ def agregado(estados):
                  if e in estados), 'Bloqueada')
 
 
+def conferir_registro(dados):
+    """Recusa o que passa na leitura e derrubaria a resposta inteira na impressão:
+    NaN, texto fora do UTF-8 e aninhamento no limite, com folga para o envelope."""
+    for _ in range(32):
+        dados = [dados]
+    json.dumps(dados, ensure_ascii=False, allow_nan=False).encode('utf-8')
+
+
 def consultar(raiz, projeto=None):
     raiz = Path(raiz).resolve()
     filtro = str(Path(projeto).resolve()) if projeto is not None else None
@@ -225,6 +233,7 @@ def consultar(raiz, projeto=None):
             pertence = filtro is not None and str(Path(caminho).resolve()) == filtro
             if filtro and not pertence:
                 continue
+            conferir_registro(dados)
             p = next((p for p in resultado['projetos'] if p['caminho'] == caminho or p['id'] == chave(caminho)), None)
             if p is None:
                 p = dict(id=chave(caminho), caminho=caminho, nome=Path(caminho).name, politica={})
@@ -232,9 +241,10 @@ def consultar(raiz, projeto=None):
             resultado['sessoes'].append({**dados, 'projeto': p['id'],
                                          'estado_persistido': dados.get('estado'),
                                          'estado': SESSOES.get(dados.get('estado'), 'Bloqueada')})
-        except (OSError, ValueError, KeyError, TypeError) as erro:
+        except (OSError, ValueError, KeyError, TypeError, RecursionError) as erro:
             if filtro is None or pertence:
-                resultado['erros'].append(f'{sessao.nome}.json: {erro}')
+                nome = sessao.nome.encode('utf-8', 'backslashreplace').decode('utf-8')
+                resultado['erros'].append(f'{nome}.json: {erro}')
     for atividade in resultado['atividades']:
         estados = [t['estado'] for t in resultado['tarefas'] if t['projeto'] == atividade['projeto']
                    and t['atividade'] == atividade['id']]

@@ -55,7 +55,8 @@ isolado ver só a pasta da própria sessão. A regra fica num só lugar,
   dois lugares: a resposta não tem campo de erro.
 - **`jangada-projeto consultar`** traz o erro de cada sessão em `erros`; com
   filtro de projeto, registro ilegível que não se sabe de quem é não entra,
-  como em `agentes/`.
+  como em `agentes/`. Registro com `NaN` ou texto fora do UTF-8, que não
+  cabe na resposta, também é erro só daquela sessão, nos dois lugares.
 - **`jangada-projeto reassociar`** olha os dois lugares em separado e recusa
   também com `sessoes/X` ilegível, sem registro ou sem `raiz` absoluta.
 - **`--observacao-json`** inclui `sessoes/` e cada `sessoes/X`, sem listar o

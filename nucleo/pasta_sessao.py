@@ -112,6 +112,9 @@ def entradas(fd):
                 info = os.stat(nome, dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
                 continue
+            except OSError as falha:
+                yield nome, falha
+                continue
             if not nome_valido(nome):
                 erro = ValueError('Nome de sessão inválido.')
             elif not stat.S_ISDIR(info.st_mode):

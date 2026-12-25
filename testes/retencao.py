@@ -1259,6 +1259,23 @@ class Remocao(Base):
                     self.assertFalse(self.existe('codex/outra'))
                     self.assertTrue(os.path.lexists(pasta))
 
+    def test_metadados_de_uma_pasta_em_sessoes_protegem_so_ela(self):
+        self.encerrada('xis')
+        self.encerrada('outra')
+        (self.estado / 'sessoes/xis').mkdir(parents=True)
+        self.envelhecer()
+        real = os.stat
+
+        def falso(caminho, *args, **kwargs):
+            if caminho == 'xis' and real(kwargs['dir_fd']).st_ino == real(self.estado / 'sessoes').st_ino:
+                raise OSError(5, 'Input/output error', caminho)
+            return real(caminho, *args, **kwargs)
+
+        with mock.patch.object(os, 'stat', falso):
+            self.aplicar()
+        self.assertTrue(self.existe('codex/xis/sessions/a.jsonl'))
+        self.assertFalse(self.existe('codex/outra'))
+
     def test_sessoes_ilegivel_protege_todas(self):
         self.encerrada('xis')
         for criar in (lambda p: p.symlink_to(self.fora), lambda p: p.write_text(''), os.mkfifo):
