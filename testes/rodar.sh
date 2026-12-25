@@ -5,7 +5,8 @@
 #
 # O grupo do protocolo usa um isolador falso, que só roda o comando recebido.
 # Os outros usam o bwrap real; onde ele não cria o namespace, são pulados (com
-# JANGADA_TESTES_EXIGIR_ISOLAMENTO=1, isso vira falha).
+# JANGADA_TESTES_EXIGIR_ISOLAMENTO=1, isso vira falha). O mesmo vale para os
+# casos do jangada-rodar dentro da sessão quando o repositório está em /tmp.
 #
 # Para dar o mesmo resultado dentro e fora de uma sessão de agente, a sessão
 # inteira e o encerramento rodam numa árvore temporária em que confianca.py é
@@ -16,14 +17,22 @@ set -uo pipefail
 # shellcheck source=testes/ambiente.sh
 source "$(dirname "$0")/ambiente.sh"
 cd "$(dirname "$0")/.." || exit 1
-repo_jangada="$PWD"
+# shellcheck source=testes/isolamento.sh
+source testes/isolamento.sh
+repo_jangada="$(pwd -P)"
 exigir="${JANGADA_TESTES_EXIGIR_ISOLAMENTO:-}"
 for v in $(compgen -e); do
-  case "$v" in JANGADA_* | CLAUDE* | ANTHROPIC_* | CODEX_* | GEMINI_* | ANTIGRAVITY_* | DBUS_SESSION_BUS_ADDRESS) unset "$v" ;; esac
+  case "$v" in
+    JANGADA_TESTES_PULADOS) ;;
+    JANGADA_* | CLAUDE* | ANTHROPIC_* | CODEX_* | GEMINI_* | ANTIGRAVITY_* | DBUS_SESSION_BUS_ADDRESS) unset "$v" ;;
+  esac
 done
 ok()    { printf 'ok    %s\n' "$*"; }
 falha() { printf 'FALHA %s\n' "$*"; }
 conferir() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else falha "$d"; fi; }
+pular() {
+  if [[ "$exigir" == 1 ]]; then falha "$* (o isolamento real é exigido)"; else pulado_no_isolamento "$*"; fi
+}
 
 tmp="$(mktemp -d)"
 trap 'pkill -KILL -f "atendente\.py $tmp/" 2>/dev/null; rm -rf "$tmp"' EXIT
@@ -139,20 +148,8 @@ sys.exit(p.communicate()[0] != b"limpou\n" or p.returncode != 7)' "$isolar")
   conferir "p3: com SIGTERM no grupo, o comando ainda limpa antes de sair" [ $? = 0 ]
 }
 
-grupo_sessao() {
-  preparar sessao
-  local isolar="$tmp/core/bin/jangada-isolar" rodar="$tmp/core/bin/jangada-rodar" rc
-  mkdir -p "$t/alvo" "$wt/sub"; echo intacto >"$t/alvo/x"
-  ln -s "$t/alvo" "$wt/ligada"
-  # Visível lá dentro: o que barra a escrita é a montagem, não a ausência.
-  echo "JANGADA_ISOLAR_CASA_LER=$t/alvo" >"$t/config/jangada/jangada.conf"
-  printf '#!/bin/sh\npwd\necho "$@"\necho aviso >&2\nexit 5\n' >"$wt/script.sh"; chmod +x "$wt/script.sh"
-  printf '#!/bin/sh\necho x >"%s/x" || exit 3\n' "$t/alvo" >"$t/alvo/fora.sh"; chmod +x "$t/alvo/fora.sh"
-  ln -s "$t/alvo/fora.sh" "$wt/ligado.sh"
-  gravar_registro "$estado/revisoes/t.json" "$wt" '[{"id":"s","script_relativo":"script.sh","prefixo_obrigatorio":["fixo"]},
-    {"id":"l","script_relativo":"ligado.sh"},{"id":"py","binario":"python3"},{"id":"ls","binario":"ls"}]'
-  sessao() { (cd "$wt" && env "${ambiente[@]}" JANGADA_VALIDAR_SOQUETE=/velho JANGADA_RODAR_SOQUETE=/velho JANGADA_SESSAO="$1" \
-    "$isolar" -- "${@:2}" </dev/null); }
+# Parte do grupo_sessao, com as variáveis dele.
+sessao_de_dentro() {
   # shellcheck disable=SC2016
   sessao t bash -c 'r="$1"; echo "$JANGADA_RODAR_SOQUETE $JANGADA_VALIDAR_SOQUETE"
     "$r" --cwd sub -- s "a b" "\$(id)" 2>erros; echo "rc $?"
@@ -171,6 +168,32 @@ grupo_sessao() {
   conferir "sessão: falha do comando não vira falha de isolamento" test ! -e "$estado/revisoes/falhas-isolamento"
   conferir "sessão: seis execuções, com início e fim" \
     jq -es 'map([.numero, .fase]) == [range(1; 7) | [., "inicio"], [., "fim"]]' "$estado/revisoes/execucoes-t.jsonl"
+}
+
+grupo_sessao() {
+  preparar sessao
+  local isolar="$tmp/core/bin/jangada-isolar" rodar="$tmp/core/bin/jangada-rodar" rc
+  mkdir -p "$t/alvo" "$wt/sub"; echo intacto >"$t/alvo/x"
+  ln -s "$t/alvo" "$wt/ligada"
+  # Visível lá dentro: o que barra a escrita é a montagem, não a ausência.
+  echo "JANGADA_ISOLAR_CASA_LER=$t/alvo" >"$t/config/jangada/jangada.conf"
+  printf '#!/bin/sh\npwd\necho "$@"\necho aviso >&2\nexit 5\n' >"$wt/script.sh"; chmod +x "$wt/script.sh"
+  printf '#!/bin/sh\necho x >"%s/x" || exit 3\n' "$t/alvo" >"$t/alvo/fora.sh"; chmod +x "$t/alvo/fora.sh"
+  ln -s "$t/alvo/fora.sh" "$wt/ligado.sh"
+  gravar_registro "$estado/revisoes/t.json" "$wt" '[{"id":"s","script_relativo":"script.sh","prefixo_obrigatorio":["fixo"]},
+    {"id":"l","script_relativo":"ligado.sh"},{"id":"py","binario":"python3"},{"id":"ls","binario":"ls"}]'
+  sessao() { (cd "$wt" && env "${ambiente[@]}" JANGADA_VALIDAR_SOQUETE=/velho JANGADA_RODAR_SOQUETE=/velho JANGADA_SESSAO="$1" \
+    "$isolar" -- "${@:2}" </dev/null); }
+  # Com o repositório em /tmp, o jangada-rodar some lá dentro, onde o /tmp é
+  # outro; o que não muda nem aparece passaria sem prova.
+  if [[ "$repo_jangada/" == /tmp/* ]]; then
+    for d in "jangada-rodar de dentro, com link em --cwd e no script contidos" "o stderr do comando volta no stderr" \
+      "o alvo dos links não muda" "falha do comando não vira falha de isolamento" "seis execuções, com início e fim"; do
+      pular "sessão: $d (repositório em /tmp)"
+    done
+  else
+    sessao_de_dentro
+  fi
 
   # shellcheck disable=SC2016
   local mostra='echo "${JANGADA_RODAR_SOQUETE:-nenhum} ${JANGADA_VALIDAR_SOQUETE:-nenhum}"'
@@ -251,6 +274,8 @@ EOF
   conferir "fim: trava presa mantém as evidências" bash -c '[ -f "$1/p.json" ] && [ -f "$1/execucoes-p.jsonl" ] && [ -f "$2" ]' _ \
     "$revisoes" "$estado/agentes/p.json"
   kill "$pid"; wait "$pid" 2>/dev/null
+  # O wait devolve o sinal do flock, morto aqui de propósito.
+  return 0
 }
 
 grupo_uso() {
@@ -680,19 +705,24 @@ PY
 grupos=(uso protocolo)
 if bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --unshare-pid --unshare-net true 2>/dev/null; then
   grupos+=(p3 sessao fim)
-elif [[ "$exigir" == 1 ]]; then
-  falha "bwrap não cria o namespace (o isolamento real é exigido)" | tee "$tmp/saida.bwrap"
 else
-  echo "pulado p3, sessão e fim: sem bwrap utilizável"
+  pular "p3, sessão e fim: bwrap não cria namespace aqui" | tee "$tmp/saida.bwrap"
 fi
-for g in "${grupos[@]}"; do ( "grupo_$g" >"$tmp/saida.$g" 2>"$tmp/erro.$g"; echo "terminou" >>"$tmp/saida.$g" ) & done
+for g in "${grupos[@]}"; do ( "grupo_$g" >"$tmp/saida.$g" 2>"$tmp/erro.$g"; echo $? >"$tmp/codigo.$g" ) & done
 wait
 falhas="$(cat "$tmp"/saida.* | grep -c '^FALHA')"
 for g in "${grupos[@]}"; do
-  grep -v '^terminou$' "$tmp/saida.$g"
-  # Grupo que parou no meio não pode passar por falta de linha.
-  grep -qx terminou "$tmp/saida.$g" && grep -q '^ok' "$tmp/saida.$g" || { falha "$g: o grupo não chegou ao fim"; falhas=$((falhas + 1)); }
-  [[ "$(grep -c '^FALHA' "$tmp/saida.$g")" == 0 ]] || sed 's/^/      /' "$tmp/erro.$g"
+  cat "$tmp/saida.$g"
+  # Grupo que parou no meio não pode passar por falta de linha. Sem o arquivo,
+  # o próprio subshell morreu.
+  codigo="$(cat "$tmp/codigo.$g" 2>/dev/null || echo ausente)"
+  if [[ "$codigo" != 0 ]] || ! grep -q '^ok' "$tmp/saida.$g"; then
+    falha "$g: o grupo não chegou ao fim (código $codigo)"
+    falhas=$((falhas + 1))
+  elif ! grep -q '^FALHA' "$tmp/saida.$g"; then
+    continue
+  fi
+  sed 's/^/      /' "$tmp/erro.$g"
 done
 if ((falhas)); then
   echo "$falhas falha(s)"
