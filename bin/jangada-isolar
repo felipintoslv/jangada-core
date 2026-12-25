@@ -4,12 +4,18 @@
 #
 # Uso: jangada-isolar [--mostrar] [--conta NOME] [--provedor NOME]
 #                      [--delegar DESTINO] [--] COMANDO [ARGUMENTOS]
+#      jangada-isolar --p3 [--mostrar] [--] COMANDO [ARGUMENTOS]
 #   --mostrar      imprime a chamada ao bwrap, um argumento por linha, e sai
 #   --provedor     provedor cujo login o comando recebe (claude, agy, codex ou
 #                  nenhum); sem ele, vem do nome do comando
 #   --delegar      concede também o provedor para onde a sessão delega
 #                  (agy, claude, nativo ou local) e o Codex, se os modelos do
 #                  Codex econômico estão configurados
+#   --p3           executor da política do projeto (jangada-rodar): sem rede,
+#                  sem login, sem o estado do jangada e só a pasta atual
+#                  gravável, com o .git dela somente leitura. Vale mais que o
+#                  ambiente e o jangada.conf; não se combina com as opções
+#                  acima, salvo --mostrar, e é recusado dentro do isolamento
 #
 # Graváveis: a pasta atual (o clone da sessão, com .git próprio; num
 # worktree antigo, do .git comum só o que um commit precisa), as
@@ -66,18 +72,23 @@
 # jangada-validar de dentro manda por ele só o sha da cabeça e a resposta ao
 # parecer anterior; a revisão roda
 # fora, com os metadados e o limite de rodadas de fora, e só fora se grava.
-# O atendente acaba com a sessão.
+# O atendente acaba com a sessão. Se a cópia em revisoes/ traz política do
+# projeto e o atendente não abre, a sessão também não abre. Com regras de
+# execução na política, ele atende também o jangada-rodar, em rodar.sock
+# (JANGADA_RODAR_SOQUETE).
 set -euo pipefail
 # shellcheck source=bin/jangada-config
 source "$(dirname "${BASH_SOURCE[0]}")/jangada-config"
 
 mostrar=0
+p3=0
 conta_opt=""
 provedor_opt=""
 delegar_opt=""
 while (($#)); do
   case "$1" in
     --mostrar) mostrar=1; shift ;;
+    --p3) p3=1; shift ;;
     --conta) [[ $# -ge 2 && -n "$2" ]] || exit 2; conta_opt="$2"; shift 2 ;;
     --provedor) [[ $# -ge 2 && -n "$2" ]] || exit 2; provedor_opt="$2"; shift 2 ;;
     --delegar) [[ $# -ge 2 && -n "$2" ]] || exit 2; delegar_opt="$2"; shift 2 ;;
@@ -102,6 +113,20 @@ ja_isolado() {
   [[ -n "${JANGADA_ISOLADO:-}" ]] || return 1
   awk -v m="$marca" '$5 == m { achou = 1 } END { exit !achou }' /proc/self/mountinfo 2>/dev/null
 }
+
+# O --p3 só restringe: o que o ambiente ou o jangada.conf abririam é
+# descartado aqui, depois de os dois terem sido lidos.
+if ((p3)); then
+  if [[ -n "$conta_opt$provedor_opt$delegar_opt" ]]; then
+    echo "jangada-isolar: --p3 não aceita --conta, --provedor nem --delegar" >&2; exit 1
+  fi
+  if [[ -n "${JANGADA_ISOLADO:-}" ]] || JANGADA_ISOLADO=1 ja_isolado; then
+    echo "jangada-isolar: --p3 não vale dentro do isolamento" >&2; exit 1
+  fi
+  unset JANGADA_ISOLAR_ESCRITA JANGADA_ISOLAR_AMBIENTE_MANTER JANGADA_ISOLAR_PROVEDORES \
+    JANGADA_ISOLAR_FOTO JANGADA_ISOLAR_DADOS JANGADA_ISOLAR_KEYRING JANGADA_ISOLAR_KEYRING_ITEM
+  JANGADA_ISOLAR_PERFIL=verificacao JANGADA_ISOLAR_CASA=minima JANGADA_ISOLAR_AMBIENTE=minimo
+fi
 
 perfil="${JANGADA_ISOLAR_PERFIL:-agente}"
 case "$perfil" in
@@ -158,9 +183,13 @@ concedido() { [[ "$concedidos" == *" $1 "* ]]; }
 concedidos_lista="${concedidos# }"
 concedidos_lista="${concedidos_lista% }"
 
-contas_agy="$(jangada_contas_agy)" || exit 1
-if [[ -n "$conta_opt" ]]; then export JANGADA_AGY_CONTA="$conta_opt"; fi
-jangada_conta_agy || exit 1
+# Sem provedor, o --p3 não depende do catálogo de contas.
+contas_agy=""; CONTA_AGY_NOME=""
+if ((!p3)); then
+  contas_agy="$(jangada_contas_agy)" || exit 1
+  if [[ -n "$conta_opt" ]]; then export JANGADA_AGY_CONTA="$conta_opt"; fi
+  jangada_conta_agy || exit 1
+fi
 cli_agy="$HOME/.gemini/antigravity-cli"
 # Pasta do Claude: CLAUDE_CONFIG_DIR, se definida, senão ~/.claude. O agy
 # aceita variáveis que levam os dados para outra pasta, fora da montagem por
@@ -207,6 +236,8 @@ if [[ "$perfil" == agente ]] && ja_isolado \
   fi
   exec "$@"
 fi
+# Os soquetes do atendente são os desta abertura; os herdados são de outra.
+unset JANGADA_VALIDAR_SOQUETE JANGADA_RODAR_SOQUETE
 if [[ "$perfil" == agente && "$JANGADA_AGENTE_ISOLAR" == 0 ]]; then
   echo "jangada-isolar: isolamento obrigatório na correção P0; configuração sem isolamento ignorada" >&2
 fi
@@ -291,7 +322,8 @@ if [[ "$perfil" != implementacao && "$casa_modo" == inteira ]]; then
 fi
 if [[ "$perfil" != implementacao && "$casa_modo" == minima ]]; then
   args+=(--tmpfs "$HOME")
-  visiveis=("$JANGADA_CORE_PATH" "$JANGADA_CONFIG" "$JANGADA_ESTADO")
+  visiveis=("$JANGADA_CORE_PATH" "$JANGADA_CONFIG")
+  ((p3)) || visiveis+=("$JANGADA_ESTADO")
   IFS=: read -ra dirs_path <<<"$PATH"
   for p in "${dirs_path[@]}"; do
     [[ "$p" == "$HOME"/?* ]] && visiveis+=("$p")
@@ -553,6 +585,176 @@ for nome in os.listdir("/proc/self/fd"):
         try: os.close(fd)
         except OSError: pass
 os.execvp("bwrap", ["bwrap", *sys.argv[2:]])' "$dbus_sinc" "${args[@]}"
+fi
+
+# Preenche ocultos: a lista padrão, ou a de JANGADA_ISOLAR_OCULTAR no lugar
+# dela, mais os extras e o login de cada provedor não concedido. No --p3 as
+# duas listas valem juntas.
+listar_ocultos() {
+  ocultos=()
+  if [[ -n "${JANGADA_ISOLAR_OCULTAR+x}" ]]; then
+    IFS=: read -ra ocultos <<<"$JANGADA_ISOLAR_OCULTAR"
+  fi
+  if ((p3)) || [[ -z "${JANGADA_ISOLAR_OCULTAR+x}" ]]; then
+    ocultos+=(.ssh .gnupg .password-store .aws .azure .kube .docker .netrc .git-credentials
+             .config/gh .config/rclone .config/chromium .config/google-chrome .mozilla
+             .config/BraveSoftware .config/vivaldi .config/microsoft-edge .thunderbird
+             .config/gcloud .config/op .config/sops .config/Bitwarden .vault-token
+             .pgpass .my.cnf .pypirc .local/share/kwalletd
+             .local/share/keyrings "${XDG_CACHE_HOME:-$HOME/.cache}/cliphist")
+    # O banco do cliphist guarda tudo o que foi copiado, inclusive senhas, e o
+    # que o agente gravasse nele o usuário colaria depois pelo SUPER+V. A pasta
+    # é criada antes para ficar oculta mesmo numa instalação nova.
+    command -v cliphist >/dev/null 2>&1 \
+      && { [[ -d "${XDG_CACHE_HOME:-$HOME/.cache}/cliphist" ]] \
+           || mkdir -m 0700 "${XDG_CACHE_HOME:-$HOME/.cache}/cliphist" 2>/dev/null || true; }
+  fi
+  IFS=: read -ra ocultos_extra <<<"${JANGADA_ISOLAR_OCULTAR_EXTRA:-}"
+  ocultos+=("${ocultos_extra[@]}")
+  # Some o login de cada provedor não concedido. Fora do perfil de agente
+  # ninguém fala com provedor, e somem os três.
+  concedido claude || ocultos+=("$HOME/.claude" "$claude_casa" "$HOME/.claude.json" "$HOME/.config/claude")
+  concedido codex || ocultos+=("${CODEX_HOME:-$HOME/.codex}")
+  concedido agy || ocultos+=("$HOME/.gemini")
+}
+montar_ocultos() {
+  local p
+  for p in "${ocultos[@]}"; do
+    [[ -n "$p" ]] || continue
+    [[ "$p" == /* ]] || p="$HOME/$p"
+    if [[ -d "$p" ]]; then
+      args+=(--tmpfs "$p")
+    elif [[ -e "$p" ]]; then
+      args+=(--ro-bind /dev/null "$p")
+    fi
+  done
+}
+nome_de_credencial() {
+  [[ "${1^^}" =~ (TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|(^|_)AUTH(ORIZATION)?(_|$)|API_?KEY|PRIVATE_KEY|ACCESS_KEY|SENHA|(^|_)PAT$) ]]
+}
+# Ambiente mínimo (padrão): sai toda variável exportada que não está na
+# lista. Vai por nome (--unsetenv) e não por --clearenv com --setenv, que poria
+# os valores na linha de comando do bwrap e na saída do --mostrar. Em
+# qualquer modo, sai o nome que parece credencial (TOKEN, SECRET, PASSWORD,
+# SENHA, AUTH, API_KEY...), mesmo nas famílias da lista (LC_*, XDG_*, JANGADA_*,
+# MISE_*, NODE_*), e as variáveis de um provedor passam só quando ele é
+# concedido. JANGADA_ISOLAR_AMBIENTE_MANTER (nomes separados por ":") traz
+# de volta um nome, mas não o de provedor não concedido nem os da lista fixa
+# abaixo. JANGADA_ISOLAR_AMBIENTE=herdado mantém o resto, com aviso.
+filtrar_ambiente() {
+  local v dono
+  [[ "$ambiente_modo" != herdado ]] \
+    || echo "jangada-isolar: JANGADA_ISOLAR_AMBIENTE=herdado: o agente herda o ambiente exportado, menos as variáveis de credencial" >&2
+  credenciais=()
+  while IFS= read -r v; do
+    dono=""
+    case "$v" in
+      CLAUDE_* | ANTHROPIC_*) dono=claude ;;
+      CODEX_* | OPENAI_*) dono=codex ;;
+      GEMINI_* | GOOGLE_* | AGY_* | ANTIGRAVITY_*) dono=agy ;;
+    esac
+    if [[ -n "$dono" ]]; then
+      concedido "$dono" || credenciais+=(--unsetenv "$v")
+      continue
+    fi
+    [[ ":${JANGADA_ISOLAR_AMBIENTE_MANTER:-}:" != *":$v:"* ]] || continue
+    if nome_de_credencial "$v"; then
+      credenciais+=(--unsetenv "$v")
+      continue
+    fi
+    [[ "$ambiente_modo" == minimo ]] || continue
+    case "$v" in
+      HOME | USER | LOGNAME | SHELL | PATH | PWD | TERM | COLORTERM | LANG | LANGUAGE | TZ | TMPDIR) continue ;;
+      EDITOR | VISUAL | PAGER | NO_COLOR | DBUS_SESSION_BUS_ADDRESS | SSL_CERT_FILE | SSL_CERT_DIR) continue ;;
+      HTTP_PROXY | HTTPS_PROXY | NO_PROXY | ALL_PROXY | http_proxy | https_proxy | no_proxy | all_proxy) continue ;;
+      R_LIBS | R_LIBS_USER | R_LIBS_SITE | R_PROFILE_USER | R_ENVIRON_USER | R_LINTR_LINTER_FILE) continue ;;
+      GIT_AUTHOR_NAME | GIT_AUTHOR_EMAIL | GIT_COMMITTER_NAME | GIT_COMMITTER_EMAIL | GIT_CONFIG_GLOBAL | GIT_CONFIG_NOSYSTEM) continue ;;
+      LC_* | XDG_* | JANGADA_* | MISE_* | __MISE_* | NODE_*) continue ;;
+    esac
+    credenciais+=(--unsetenv "$v")
+  done < <(compgen -e)
+  for v in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITLAB_TOKEN AWS_ACCESS_KEY_ID \
+           AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AZURE_CLIENT_SECRET RCLONE_CONFIG_PASS \
+           VAULT_TOKEN PGPASSWORD MYSQL_PWD OP_SERVICE_ACCOUNT_TOKEN BW_SESSION \
+           SOPS_AGE_KEY NPM_TOKEN TWINE_PASSWORD; do
+    credenciais+=(--unsetenv "$v")
+  done
+  # Um coordenador que é sessão do Claude Code passa CLAUDECODE e CLAUDE_CODE_*
+  # a quem ele abre: com elas o Claude do agente não grava a conversa, e o par
+  # socket e token dá acesso à sessão do coordenador. Ficam o login, a escolha
+  # de provedor e os DISABLE_* que o usuário exporta no perfil do shell.
+  while IFS= read -r v; do
+    case "$v" in
+      CLAUDE_CODE_OAUTH_TOKEN | CLAUDE_CODE_USE_* | CLAUDE_CODE_DISABLE_*) ;;
+      CLAUDECODE | CLAUDE_CODE_*) credenciais+=(--unsetenv "$v") ;;
+    esac
+  done < <(compgen -e)
+}
+sem_sessao=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv SSH_AUTH_SOCK
+            --unsetenv HYPRLAND_INSTANCE_SIGNATURE --unsetenv HYPRLAND_CMD
+            --unsetenv WAYLAND_DISPLAY --unsetenv DISPLAY --unsetenv GPG_AGENT_INFO)
+
+# Executor da política. Nada daqui para baixo vale para ele: nem escrita extra,
+# nem dados de provedor, nem o bloco do git, que segue o gitdir de um .git
+# forjado e cria pastas nele. Este processo vira o bwrap, sem monitor e sem
+# registrar-falha.
+if ((p3)); then
+  estado_real="$(realpath -m -- "$JANGADA_ESTADO")"
+  antes=("${args[@]}" --bind "$pasta" "$pasta")
+  args=()
+  temporario "$HOME/.cache"
+  listar_ocultos
+  montar_ocultos
+  somente_leitura "$JANGADA_CORE_PATH"
+  somente_leitura "$JANGADA_CONFIG"
+  args+=(--ro-bind /dev/null /tmp/.jangada-sem-autoridade)
+  [[ -z "$agy_memoria" ]] || args+=(--remount-ro "$agy_memoria")
+  # Por último, para nenhuma montagem devolver parte do estado. Dentro da
+  # pasta gravável, um estado ausente seria criado no disco pelo bwrap.
+  [[ ! -d "$estado_real" && "$estado_real/" == "$pasta"/* ]] || args+=(--tmpfs "$estado_real")
+  filtrar_ambiente
+  args+=("${sem_sessao[@]}" "${credenciais[@]}" --unsetenv JANGADA_SESSAO
+         --setenv JANGADA_ISOLAR_CONCEDIDOS "" --setenv JANGADA_ISOLADO 1
+         --chdir "$pasta" -- env "--default-signal=INT,QUIT,TERM" "$@")
+  if ((mostrar)); then
+    git_p3=()
+    [[ ! -e "$pasta/.git" ]] || git_p3=(--ro-bind "$pasta/.git" "$pasta/.git")
+    printf '%s\n' bwrap "${antes[@]}" "${git_p3[@]}" "${args[@]}"
+    exit 0
+  fi
+  # O .git entra por descritor aberto sem seguir link: entre conferir o caminho
+  # e montar, o agente poderia trocá-lo por um link para fora da pasta. O bwrap
+  # ignora o SIGTERM, e o comando não: sem isso o bwrap morreria primeiro e
+  # levaria o comando antes de ele limpar o que abriu. O -I impede que um
+  # módulo da pasta da tarefa seja importado aqui fora.
+  exec python3 -I -c 'import os, signal, stat, sys
+estado, pasta, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+args = sys.argv[4:]
+for fd in range(3):
+    try:
+        modo, alvo = os.fstat(fd).st_mode, os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        continue
+    if stat.S_ISSOCK(modo) or alvo == estado or alvo.startswith(estado + "/"):
+        sys.exit("jangada-isolar: descritor padrão expõe o estado protegido ou um soquete")
+for nome in os.listdir("/proc/self/fd"):
+    if int(nome) > 2:
+        try:
+            os.close(int(nome))
+        except OSError:
+            pass
+try:
+    git = os.open(pasta + "/.git", os.O_PATH | os.O_NOFOLLOW)
+except FileNotFoundError:
+    git = None
+if git is not None:
+    modo = os.fstat(git).st_mode
+    if not (stat.S_ISDIR(modo) or stat.S_ISREG(modo)):
+        sys.exit("jangada-isolar: --p3 recusa .git que não é pasta nem arquivo regular")
+    os.set_inheritable(git, True)
+    args[n:n] = ["--ro-bind-fd", str(git), pasta + "/.git"]
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+os.execvp("bwrap", ["bwrap", *args])' "$estado_real" "$pasta" "${#antes[@]}" "${antes[@]}" "${args[@]}"
 fi
 
 gravavel "$pasta"
@@ -1057,29 +1259,7 @@ if gitdir="$(jangada_git_seguro -C "$pasta" rev-parse --path-format=absolute --a
   [[ -f "$raiz/.git" ]] && somente_leitura "$raiz/.git"
 fi
 
-if [[ -n "${JANGADA_ISOLAR_OCULTAR+x}" ]]; then
-  IFS=: read -ra ocultos <<<"$JANGADA_ISOLAR_OCULTAR"
-else
-  ocultos=(.ssh .gnupg .password-store .aws .azure .kube .docker .netrc .git-credentials
-           .config/gh .config/rclone .config/chromium .config/google-chrome .mozilla
-           .config/BraveSoftware .config/vivaldi .config/microsoft-edge .thunderbird
-           .config/gcloud .config/op .config/sops .config/Bitwarden .vault-token
-           .pgpass .my.cnf .pypirc .local/share/kwalletd
-           .local/share/keyrings "${XDG_CACHE_HOME:-$HOME/.cache}/cliphist")
-  # O banco do cliphist guarda tudo o que foi copiado, inclusive senhas, e o
-  # que o agente gravasse nele o usuário colaria depois pelo SUPER+V. A pasta
-  # é criada antes para ficar oculta mesmo numa instalação nova.
-  command -v cliphist >/dev/null 2>&1 \
-    && { [[ -d "${XDG_CACHE_HOME:-$HOME/.cache}/cliphist" ]] \
-         || mkdir -m 0700 "${XDG_CACHE_HOME:-$HOME/.cache}/cliphist" 2>/dev/null || true; }
-fi
-IFS=: read -ra ocultos_extra <<<"${JANGADA_ISOLAR_OCULTAR_EXTRA:-}"
-ocultos+=("${ocultos_extra[@]}")
-# Some o login de cada provedor não concedido. Fora do perfil de agente
-# ninguém fala com provedor, e somem os três.
-concedido claude || ocultos+=("$HOME/.claude" "$claude_casa" "$HOME/.claude.json" "$HOME/.config/claude")
-concedido codex || ocultos+=("$codex_casa")
-concedido agy || ocultos+=("$HOME/.gemini")
+listar_ocultos
 # O token do antigo painel fica oculto sempre, com ou sem a lista acima: sem
 # ele, um painel antigo ainda em execução abriria sessão ao agente. A pasta é
 # criada antes, para um token gravado depois não aparecer no isolamento.
@@ -1108,15 +1288,7 @@ if concedido agy; then
     ocultos+=("$HOME/.gemini/$p")
   done
 fi
-for p in "${ocultos[@]}"; do
-  [[ -n "$p" ]] || continue
-  [[ "$p" == /* ]] || p="$HOME/$p"
-  if [[ -d "$p" ]]; then
-    args+=(--tmpfs "$p")
-  elif [[ -e "$p" ]]; then
-    args+=(--ro-bind /dev/null "$p")
-  fi
-done
+montar_ocultos
 
 # A fila, políticas, recibos e objetos são autoridade do controlador. Esta
 # montagem vem depois dos extras, do cwd e dos ocultos: um extra não a reabre.
@@ -1171,64 +1343,7 @@ if [[ -n "$atendente_pasta" ]]; then
   exec {atendente_fd}<&-
 fi
 
-# Ambiente mínimo (padrão): sai toda variável exportada que não está na
-# lista. Vai por nome (--unsetenv) e não por --clearenv com --setenv, que poria
-# os valores na linha de comando do bwrap e na saída do --mostrar. Em
-# qualquer modo, sai o nome que parece credencial (TOKEN, SECRET, PASSWORD,
-# SENHA, AUTH, API_KEY...), mesmo nas famílias da lista (LC_*, XDG_*, JANGADA_*,
-# MISE_*, NODE_*), e as variáveis de um provedor passam só quando ele é
-# concedido. JANGADA_ISOLAR_AMBIENTE_MANTER (nomes separados por ":") traz
-# de volta um nome, mas não o de provedor não concedido nem os da lista fixa
-# abaixo. JANGADA_ISOLAR_AMBIENTE=herdado mantém o resto, com aviso.
-[[ "$ambiente_modo" != herdado ]] \
-  || echo "jangada-isolar: JANGADA_ISOLAR_AMBIENTE=herdado: o agente herda o ambiente exportado, menos as variáveis de credencial" >&2
-nome_de_credencial() {
-  [[ "${1^^}" =~ (TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|(^|_)AUTH(ORIZATION)?(_|$)|API_?KEY|PRIVATE_KEY|ACCESS_KEY|SENHA|(^|_)PAT$) ]]
-}
-credenciais=()
-while IFS= read -r v; do
-  dono=""
-  case "$v" in
-    CLAUDE_* | ANTHROPIC_*) dono=claude ;;
-    CODEX_* | OPENAI_*) dono=codex ;;
-    GEMINI_* | GOOGLE_* | AGY_* | ANTIGRAVITY_*) dono=agy ;;
-  esac
-  if [[ -n "$dono" ]]; then
-    concedido "$dono" || credenciais+=(--unsetenv "$v")
-    continue
-  fi
-  [[ ":${JANGADA_ISOLAR_AMBIENTE_MANTER:-}:" != *":$v:"* ]] || continue
-  if nome_de_credencial "$v"; then
-    credenciais+=(--unsetenv "$v")
-    continue
-  fi
-  [[ "$ambiente_modo" == minimo ]] || continue
-  case "$v" in
-    HOME | USER | LOGNAME | SHELL | PATH | PWD | TERM | COLORTERM | LANG | LANGUAGE | TZ | TMPDIR) continue ;;
-    EDITOR | VISUAL | PAGER | NO_COLOR | DBUS_SESSION_BUS_ADDRESS | SSL_CERT_FILE | SSL_CERT_DIR) continue ;;
-    HTTP_PROXY | HTTPS_PROXY | NO_PROXY | ALL_PROXY | http_proxy | https_proxy | no_proxy | all_proxy) continue ;;
-    R_LIBS | R_LIBS_USER | R_LIBS_SITE | R_PROFILE_USER | R_ENVIRON_USER | R_LINTR_LINTER_FILE) continue ;;
-    GIT_AUTHOR_NAME | GIT_AUTHOR_EMAIL | GIT_COMMITTER_NAME | GIT_COMMITTER_EMAIL | GIT_CONFIG_GLOBAL | GIT_CONFIG_NOSYSTEM) continue ;;
-    LC_* | XDG_* | JANGADA_* | MISE_* | __MISE_* | NODE_*) continue ;;
-  esac
-  credenciais+=(--unsetenv "$v")
-done < <(compgen -e)
-for v in GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITLAB_TOKEN AWS_ACCESS_KEY_ID \
-         AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AZURE_CLIENT_SECRET RCLONE_CONFIG_PASS \
-         VAULT_TOKEN PGPASSWORD MYSQL_PWD OP_SERVICE_ACCOUNT_TOKEN BW_SESSION \
-         SOPS_AGE_KEY NPM_TOKEN TWINE_PASSWORD; do
-  credenciais+=(--unsetenv "$v")
-done
-# Um coordenador que é sessão do Claude Code passa CLAUDECODE e CLAUDE_CODE_*
-# a quem ele abre: com elas o Claude do agente não grava a conversa, e o par
-# socket e token dá acesso à sessão do coordenador. Ficam o login, a escolha
-# de provedor e os DISABLE_* que o usuário exporta no perfil do shell.
-while IFS= read -r v; do
-  case "$v" in
-    CLAUDE_CODE_OAUTH_TOKEN | CLAUDE_CODE_USE_* | CLAUDE_CODE_DISABLE_*) ;;
-    CLAUDECODE | CLAUDE_CODE_*) credenciais+=(--unsetenv "$v") ;;
-  esac
-done < <(compgen -e)
+filtrar_ambiente
 # agy: a pasta do CLI inteira vem da pasta da sessão (conversas, cérebro,
 # conhecimento, bancos de resumo e histórico), e por cima voltam, da pasta da
 # conta, só o login e a configuração. O antigravity-oauth-token é regravado no
@@ -1331,10 +1446,7 @@ elif [[ "$perfil" == agente ]] && concedido agy && [[ -d "$CONTA_AGY_PASTA" ]]; 
 fi
 # Depois de todos os pontos de montagem criados nela.
 [[ -z "$agy_memoria" ]] || args+=(--remount-ro "$agy_memoria")
-args+=(--unsetenv TMUX --unsetenv TMUX_PANE --unsetenv SSH_AUTH_SOCK
-       --unsetenv HYPRLAND_INSTANCE_SIGNATURE --unsetenv HYPRLAND_CMD
-       --unsetenv WAYLAND_DISPLAY --unsetenv DISPLAY --unsetenv GPG_AGENT_INFO
-       "${credenciais[@]}"
+args+=("${sem_sessao[@]}" "${credenciais[@]}"
        --setenv JANGADA_ISOLAR_CONCEDIDOS "$concedidos_lista"
        --setenv JANGADA_ISOLADO 1 --chdir "$pasta" -- env "--default-signal=INT,QUIT" "$@")
 
