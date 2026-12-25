@@ -177,6 +177,19 @@ atualizar --so-core <<<s
 conferir "depois do reset: avança ($rc)" \
   bash -c '[ "$1" -eq 0 ] && [ "$(git -C "$2" rev-parse HEAD)" = "$(git -C "$3" rev-parse HEAD)" ]' _ "$rc" "$instalado" "$origem"
 
+echo "== aviso do código que roda fora do isolamento"
+
+# O jangada-isolar roda nucleo/atendente.py fora do isolamento.
+mkdir -p "$origem/nucleo"
+echo '# atendente' >"$origem/nucleo/atendente.py"
+git -C "$origem" add nucleo/atendente.py
+git -C "$origem" commit --quiet -m "feat(teste): atendente"
+atualizar --so-core <<<n
+conferir "mudança só em nucleo/atendente.py: avisa" \
+  grep -q 'mudam código que roda fora do isolamento (.*nucleo/)' "$tmp/saida"
+conferir "mudança só em nucleo/atendente.py: lista o arquivo" grep -qx '   nucleo/atendente.py' "$tmp/saida"
+atualizar --so-core <<<s
+
 echo "== opções"
 
 atualizar --ajuda

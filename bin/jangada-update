@@ -87,9 +87,9 @@ confirmar_novidades() {
   echo "commits novos na origem:"
   g log --oneline "$de..$ate" | tr -d '\000-\010\013-\037\177' | sed 's/^/   /'
   g diff --no-ext-diff --no-textconv --stat "$de..$ate" | tr -d '\000-\010\013-\037\177' | sed 's/^/   /'
-  sensiveis="$(g diff --no-ext-diff --no-textconv --name-only "$de..$ate" -- migrations install bin | tr -d '\000-\010\013-\037\177')"
+  sensiveis="$(g diff --no-ext-diff --no-textconv --name-only "$de..$ate" -- migrations install bin nucleo | tr -d '\000-\010\013-\037\177')"
   if [[ -n "$sensiveis" ]]; then
-    echo "!! mudam código que roda fora do isolamento (migrations/, install/, bin/):"
+    echo "!! mudam código que roda fora do isolamento (migrations/, install/, bin/, nucleo/):"
     printf '%s\n' "$sensiveis" | sed 's/^/   /'
   fi
   read -r -p "aplicar estas mudanças do jangada? [s/N] " r || r=""
