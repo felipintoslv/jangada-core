@@ -598,11 +598,9 @@ jangada_git_da_pasta() {
     return 1
   fi
 
-  # Nada é criado nem montado através de link dentro do .git. A pasta do ramo
-  # entra porque o agente grava em refs/heads/agente e no HEAD do worktree: um
-  # link ali levaria a montagem gravável a outro lugar.
-  for nome in commondir config config.worktree refs/heads/backup logs/refs/heads/backup worktrees modules \
-              objects/info/alternates rr-cache reftable; do
+  # Nada é criado nem montado através de link dentro do .git.
+  for nome in commondir config config.worktree worktrees modules objects/info/alternates rr-cache reftable \
+              packed-refs index; do
     nomes+=("$comum" "$nome")
   done
   if [[ "$gitdir" != "$comum" ]]; then
@@ -610,7 +608,6 @@ jangada_git_da_pasta() {
     ramo="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
       jangada_git_seguro --git-dir="$gitdir" symbolic-ref -q HEAD 2>/dev/null)" || ramo=""
     [[ "$ramo" == refs/heads/* ]] || ramo=""
-    [[ -z "$ramo" ]] || nomes+=("$comum" "${ramo%/*}" "$comum" "logs/${ramo%/*}")
   fi
   set -- "${nomes[@]}"
   while (($#)); do
@@ -622,6 +619,14 @@ jangada_git_da_pasta() {
       return 1
     done
   done
+  # Refs e logs, até o último nível: o agente grava neles e no HEAD do worktree.
+  # Um link levaria para fora a montagem gravável da pasta do ramo ou o que o
+  # git branch do jangada-agente, que roda fora, grava na ref e no log.
+  alvo="$(find "$comum/refs" "$comum/logs" -type l -print -quit 2>/dev/null)" || true
+  if [[ -n "$alvo" ]]; then
+    _jangada_git_recusa "$pasta" "$alvo é link para $(readlink -- "$alvo")"
+    return 1
+  fi
   # O hooks pode ser link para uma pasta versionada do próprio repositório. O
   # isolamento não o monta: o bwrap recusa destino que é link.
   if [[ -L "$comum/hooks" ]]; then

@@ -147,6 +147,19 @@ ln -s ../.. "$p/.git/refs/heads/agente/x"
 echo "ref: refs/heads/agente/x/heads/main" >"$p/.git/worktrees/w-ref/HEAD"
 recusado "link na pasta do ramo de um worktree" "$t/projetos/w-ref" "$p/.git/refs/heads/agente/x"
 
+
+# O git branch do jangada-agente roda fora do isolamento e seguiria o link.
+for nome in logs/refs/heads/agente/x refs/heads/agente packed-refs index; do
+  repo_novo
+  rm -f "$p/.git/$nome"; mkdir -p "$(dirname "$p/.git/$nome")"
+  ln -s "$t/fora/alvo" "$p/.git/$nome"
+  recusado "$nome como link para fora" "$p" "$t/fora/alvo"
+done
+antes="$(retrato)"
+"$repo_jangada/bin/jangada-agente" --agente claude --projeto "$p" --nome x </dev/null >"$tmp/saida" 2>&1; rc=$?
+conferir "jangada-agente com link no .git: recusa ($rc)" bash -c '[ "$1" = 1 ] && grep -q "é link para" "$2"' _ "$rc" "$tmp/saida"
+conferir "jangada-agente com link no .git: nada muda" test "$(retrato)" = "$antes"
+
 echo "== --separate-git-dir"
 git init -q -b main --separate-git-dir="$t/separado" "$t/projetos/sep"
 recusado "--separate-git-dir" "$t/projetos/sep" "$t/separado"

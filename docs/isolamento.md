@@ -416,8 +416,9 @@ casos:
 Nos dois últimos, a prova está no destino, que o agente não grava.
 
 - Link dentro do `.git` também é recusado em `config`, `commondir`,
-  `config.worktree`, `logs`, `refs`, `worktrees`, `modules`, `objects`,
-  `rr-cache`, `reftable`, no `alternates` e na pasta do ramo de um worktree. O
+  `config.worktree`, `worktrees`, `modules`, `objects`, `rr-cache`,
+  `reftable`, `packed-refs`, `index`, no `alternates` e em qualquer nível de
+  `refs` e `logs`, onde grava também o git que roda fora do isolamento. O
   `hooks` pode ser link para uma pasta do próprio repositório: a sessão em
   clone abre, mas direto no repositório o `bwrap` recusa montar sobre o link.
 - Pasta sem git abre como antes. Um `.git` regular que o git não lê é
