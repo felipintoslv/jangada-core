@@ -379,8 +379,8 @@ O agente aberto pelo `jangada-agente` roda no bubblewrap, com
   `commondir` com `.` quando falta, porque um bind sobre arquivo ausente
   deixaria no disco um arquivo vazio, e commondir vazio quebra o git.
   `git config` e mudança em `.git/hooks` falham nos dois modos.
-- `.git` que é link ou que leva a outro repositório é recusado na abertura e na
-  restauração (`jangada_git_da_pasta`; "Dono do .git" em
+- `.git` que é link, que tem link dentro (fora das pastas `hooks`) ou que leva a
+  outro repositório é recusado na abertura e na restauração (`jangada_git_da_pasta`; "Dono do .git" em
   `docs/isolamento.md`). `git init --separate-git-dir` cai na recusa, porque
   não grava `core.worktree` no destino. O `--show-toplevel` não prova o dono:
   ele segue o `core.worktree` do repositório apontado. O sparse-checkout num

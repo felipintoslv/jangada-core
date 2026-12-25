@@ -415,17 +415,15 @@ casos:
 
 Nos dois últimos, a prova está no destino, que o agente não grava.
 
-- Link dentro do `.git` também é recusado em `config`, `commondir`,
-  `config.worktree`, `worktrees`, `modules`, `objects`, `rr-cache`,
-  `reftable`, `packed-refs`, `index`, no `alternates` e em qualquer nível de
-  `refs` e `logs`, onde grava também o git que roda fora do isolamento. No
-  gitdir da pasta (o próprio `.git` ou, num worktree, a pasta dele em
-  `worktrees/`), valem também `FETCH_HEAD`, `COMMIT_EDITMSG`, `MERGE_MSG`,
-  `MERGE_MODE`, `MERGE_RR`, `SQUASH_MSG`, `info/sparse-checkout` e qualquer
-  nível de `rebase-merge`, `rebase-apply` e `sequencer`: o git os regrava
-  seguindo o link. `HEAD` e `ORIG_HEAD` ele troca por rename, sem seguir. O
-  `hooks` pode ser link para uma pasta do próprio repositório: a sessão em
-  clone abre, mas direto no repositório o `bwrap` recusa montar sobre o link.
+- Nenhum link é aceito dentro do `.git` comum nem do gitdir, em nível algum. O
+  git que roda fora do isolamento segue o link: o `git worktree prune` do
+  `jangada-agente` chega a apagar o conteúdo da pasta apontada. Se a busca não
+  consegue ler uma pasta do `.git`, a abertura também é recusada.
+- A exceção são as pastas `hooks`, que o git não grava. Dentro da `hooks` da
+  raiz, link é livre; ela mesma pode ser link para uma pasta do próprio
+  repositório (a sessão em clone abre, mas direto no repositório o `bwrap`
+  recusa montar sobre o link). Nas `hooks` de `modules/` e `worktrees/`, vale
+  link para arquivo.
 - Pasta sem git abre como antes. Um `.git` regular que o git não lê é
   ignorado, e nada de fora é montado.
 - O `--p3` e o perfil do implementador não montam o git de fora e não passam
@@ -440,6 +438,14 @@ projeto. Rode-os só se o destino mostrado for mesmo o desta pasta:
 |---|---|
 | `git init --separate-git-dir`, que não deixa prova no destino | `git config --file DESTINO/config core.worktree RAIZ` |
 | worktree movido à mão | `git -C RAIZ worktree repair` |
+
+Usos legítimos de link que passam a ser recusados, e a saída:
+
+| Link | Saída |
+|---|---|
+| `HEAD` como link simbólico, a forma antiga do git | `git symbolic-ref HEAD "$(git symbolic-ref HEAD)"`, que troca o link por arquivo |
+| `objects`, ou parte dele, em outro disco | pasta de objetos citada em `objects/info/alternates`, ou o outro disco montado no lugar (`mount --bind`) |
+| `info/exclude` apontando para um arquivo pessoal | `core.excludesFile` na configuração global do git |
 
 Limites:
 
