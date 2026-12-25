@@ -343,6 +343,14 @@ class Propria(Base):
             self.assertTrue(pasta.propria)
             self.assertEqual(self.modulo.registro(pasta, 'x')['tarefa'], 'nova')
 
+    def test_sem_pasta_nao_le_da_pasta_corrente(self):
+        self.agentes.rmdir()
+        self.gravar(self.tmp / 'corrente')
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp / 'corrente')
+        with self.modulo.resolver(self.estado, 'x') as pasta, self.assertRaises(FileNotFoundError):
+            self.modulo.registro(pasta, 'x')
+
     def test_nome_invalido(self):
         for nome in ('..', '.', '', 'a/b', '../agentes', 'a b', 'x' * 256):
             with self.assertRaises(ValueError), self.modulo.resolver(self.estado, nome):

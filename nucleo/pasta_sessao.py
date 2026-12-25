@@ -6,6 +6,7 @@ em sessoes/X, então ali só X.json vale, e só como registro da sessão X.
 """
 
 import contextlib
+import errno
 import json
 import os
 from pathlib import Path
@@ -96,6 +97,9 @@ def conferir(pasta, sessao, dados):
 
 
 def registro(pasta, sessao):
+    if pasta.fd is None:
+        # dir_fd=None abriria o nome na pasta corrente do processo.
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), sessao + '.json')
     return conferir(pasta, sessao, objeto(pasta.fd, sessao + '.json'))
 
 
