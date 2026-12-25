@@ -3,6 +3,10 @@
 Só leitura: nada aqui cria, grava ou apaga. A raiz do estado é a âncora; abaixo
 dela cada componente é aberto por descritor, sem seguir link. O agente X grava
 em sessoes/X, então ali só X.json vale, e só como registro da sessão X.
+
+Uso pelos comandos de bin/: pasta_sessao.py ESTADO SESSAO NOME, que imprime o
+arquivo NOME de sessoes/SESSAO. A regra da pasta, para eles, é
+jangada_pasta_sessao em bin/jangada-config.
 """
 
 import contextlib
@@ -15,8 +19,9 @@ import sys
 from typing import NamedTuple
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from sessoes import LIMITE, eh_sessao, nome_valido
+from sessoes import LIMITE, eh_sessao, nome_valido  # noqa: E402
 
 FALHAS = (OSError, ValueError, RecursionError)
 
@@ -61,7 +66,11 @@ def ler(fd, nome):
 
 
 def objeto(fd, nome):
-    dados = json.loads(ler(fd, nome))
+    return como_objeto(ler(fd, nome))
+
+
+def como_objeto(texto):
+    dados = json.loads(texto)
     if not isinstance(dados, dict):
         raise ValueError('Registro deve ser objeto JSON.')
     return dados
@@ -192,3 +201,23 @@ def listar(raiz, ler_agentes=registro_agentes):
                     erro = falha
                 if dados is not None or erro is not None:
                     yield Sessao(nome, False, dados, erro)
+
+
+def texto_proprio(raiz, sessao, nome):
+    """Arquivo de sessoes/SESSAO; sem essa pasta recusa, em vez de ler agentes/."""
+    if not nome_valido(nome):
+        raise ValueError('Nome de arquivo inválido.')
+    with resolver(raiz, sessao) as pasta:
+        if not pasta.propria:
+            raise ValueError('sessoes/' + sessao + ' não existe.')
+        texto = ler(pasta.fd, nome)
+        if nome == sessao + '.json':
+            conferir(pasta, sessao, como_objeto(texto))
+        return texto
+
+
+if __name__ == '__main__':
+    try:
+        sys.stdout.buffer.write(texto_proprio(*sys.argv[1:]).encode('utf-8'))
+    except FALHAS as falha:
+        sys.exit('pasta_sessao: ' + str(falha))

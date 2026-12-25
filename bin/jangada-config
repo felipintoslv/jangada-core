@@ -513,8 +513,12 @@ jangada_anexar_linha() {
 }
 
 jangada_registrar_evento() {
-  local linha execucao
-  execucao="$(jq -r '.execucao // ""' "$JANGADA_ESTADO/agentes/$1.json" 2>/dev/null || true)"
+  local linha execucao="" pasta
+  # Sem pasta confiável, a linha sai sem a execução: o histórico não é registro
+  # da sessão.
+  if pasta="$(jangada_pasta_sessao "$1")"; then
+    execucao="$(jangada_ler_da_sessao "$pasta" "$1" "$1.json" | jq -r '.execucao // ""' 2>/dev/null || true)"
+  fi
   [[ "$execucao" =~ ^exe-[0-9a-f]{16}$ ]] || execucao=""
   linha="$(jq -cn --arg d "$(jangada_data_iso)" --arg s "$1" --arg p "$2" --arg a "$3" --arg e "$4" \
     --arg execucao "$execucao" --arg x "${5:-}" '{data: $d, sessao: $s, projeto: $p, agente: $a, estado: $e,
@@ -1109,6 +1113,111 @@ jangada_alterar_estado() {
     jangada_avisar_interface estado-sessao
   fi
   return $rc
+}
+
+# Diz se dá para confiar em sessoes/: 0 se existe e serve, 2 se não existe e 1
+# se é link, arquivo ou FIFO, ou se falta permissão de leitura ou de busca.
+jangada_sessoes_conferir() {
+  local pasta="$JANGADA_ESTADO"
+  # Sem busca numa pasta acima, "não existe" não se distingue de "não vejo".
+  while [[ ! -e "$pasta" && ! -L "$pasta" ]]; do
+    case "$pasta" in
+      */*) pasta="${pasta%/*}"; pasta="${pasta:-/}" ;;
+      *) pasta=. ;;
+    esac
+  done
+  [[ -d "$pasta" && -x "$pasta" ]] || return 1
+  pasta="$JANGADA_ESTADO/sessoes"
+  [[ -e "$pasta" || -L "$pasta" ]] || return 2
+  [[ -d "$pasta" && ! -L "$pasta" && -r "$pasta" && -x "$pasta" ]]
+}
+
+# Imprime a pasta dos registros de SESSAO: sessoes/SESSAO ou, só quando ela não
+# existe, agentes/. É a regra de resolver() em nucleo/pasta_sessao.py, em shell
+# porque os hooks a chamam a cada evento. Nome inválido, link, arquivo, FIFO ou
+# falta de permissão: devolve 1 e não imprime nada. Quem chama recusa; nunca
+# segue com o caminho vazio nem volta a agentes/.
+# O caminho serve, e não um descritor, porque o agente X grava dentro de
+# sessoes/X mas nunca alcança sessoes/: não troca a pasta depois da
+# conferência. Isso vale só para a pasta; os arquivos dentro dela são hostis.
+# Uso: jangada_pasta_sessao SESSAO
+jangada_pasta_sessao() {
+  local LC_ALL=C pasta rc=0
+  [[ "${1:-}" =~ ^[A-Za-z0-9_.-]{1,255}$ && "$1" != . && "$1" != .. ]] || return 1
+  jangada_sessoes_conferir || rc=$?
+  ((rc != 1)) || return 1
+  pasta="$JANGADA_ESTADO/sessoes/$1"
+  if ((rc == 2)) || [[ ! -e "$pasta" && ! -L "$pasta" ]]; then
+    pasta="$JANGADA_ESTADO/agentes"
+    [[ -e "$pasta" || -L "$pasta" ]] || { printf '%s\n' "$pasta"; return 0; }
+  fi
+  [[ -d "$pasta" && ! -L "$pasta" && -r "$pasta" ]] || return 1
+  printf '%s\n' "$pasta"
+}
+
+# Mensagem de quem recusa por jangada_pasta_sessao. Uso: COMANDO SESSAO
+jangada_pasta_recusada() {
+  printf '%s: sem pasta de registros confiável para a sessão %q; confira sessoes/ e agentes/ em %s. Nada foi feito.\n' \
+    "$1" "$2" "$JANGADA_ESTADO" >&2
+}
+
+# As funções abaixo recebem a PASTA que jangada_pasta_sessao imprimiu. Em
+# agentes/ leem e gravam como sempre; em sessoes/SESSAO tratam cada arquivo como
+# hostil.
+_jangada_pasta_propria() { [[ "$1" == "$JANGADA_ESTADO/sessoes/$2" ]]; }
+
+# Diz se há registro da sessão. Em sessoes/SESSAO, link ou FIFO no lugar dele
+# conta: é registro ilegível, não ausente. Uso: PASTA SESSAO
+jangada_registro_existe() {
+  local arq="$1/$2.json"
+  if _jangada_pasta_propria "$1" "$2"; then [[ -e "$arq" || -L "$arq" ]]; else [[ -f "$arq" ]]; fi
+}
+
+# Imprime o arquivo NOME da pasta da sessão. Em sessoes/SESSAO, por descritor,
+# sem seguir link nem esperar FIFO, até 1 MiB; o registro que se diz de outra
+# sessão é recusado. Uso: PASTA SESSAO NOME
+jangada_ler_da_sessao() {
+  if _jangada_pasta_propria "$1" "$2"; then
+    python3 -I -B "$JANGADA_CORE_PY/nucleo/pasta_sessao.py" "$JANGADA_ESTADO" "$2" "$3" 2>/dev/null
+  else
+    cat -- "$1/$3" 2>/dev/null
+  fi
+}
+
+# Põe a entrada padrão no registro de sessoes/SESSAO. Fora do isolamento, o
+# temporário fica onde o agente não alcança: na pasta dele, seria trocado por
+# link antes da escrita. Uso: PASTA SESSAO
+jangada_publicar_registro() {
+  local tmp rc=0 onde="$JANGADA_ESTADO"
+  _jangada_pasta_propria "$1" "$2" || return 1
+  [[ -z "${JANGADA_ISOLADO:-}" ]] || onde="$1"
+  tmp="$(mktemp "$onde/.registro.XXXXXX" 2>/dev/null)" || return 1
+  { cat >"$tmp" && jangada_gravar_atomico "$tmp" "$1/$2.json"; } || rc=1
+  rm -f "$tmp"
+  return "$rc"
+}
+
+# Altera o registro da sessão com jq. Quem chama já segura a trava da PASTA.
+# Uso: jangada_regravar_registro PASTA SESSAO ARGUMENTOS_DO_JQ...
+jangada_regravar_registro() {
+  local pasta="$1" sessao="$2" arq="$1/$2.json" texto tmp rc=0
+  shift 2
+  if _jangada_pasta_propria "$pasta" "$sessao"; then
+    texto="$(jangada_ler_da_sessao "$pasta" "$sessao" "$sessao.json")" \
+      && texto="$(jq "$@" <<<"$texto" 2>/dev/null)" && [[ -n "$texto" ]] || return 1
+    printf '%s\n' "$texto" | jangada_publicar_registro "$pasta" "$sessao"
+    return
+  fi
+  tmp="$(mktemp "$arq.XXXXXX")" || return 1
+  { jq "$@" "$arq" >"$tmp" 2>/dev/null && mv "$tmp" "$arq"; } || rc=1
+  rm -f "$tmp"
+  return "$rc"
+}
+
+# O mesmo, sob a trava da pasta e com o aviso à interface.
+jangada_alterar_registro() {
+  jangada_com_trava_dir "$1" jangada_regravar_registro "$@" || return 1
+  jangada_avisar_interface estado-sessao
 }
 
 # Avisa a interface de que o estado do Core mudou (contrato K3). O sinal 10

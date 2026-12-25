@@ -12,8 +12,10 @@ import errno
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -475,6 +477,93 @@ class Propria(Base):
             recusa('sessão x sem registro legível')
         self.nova(raiz='/outro')
         self.assertEqual(projetos.reassociar(self.estado, self.projeto, novo)['caminho'], str(novo))
+
+
+class RegraEmShell(Base):
+    """jangada_pasta_sessao, de bin/jangada-config, contra pasta_sessao.resolver()."""
+
+    def pelo_shell(self, *nomes):
+        ambiente_limpo = {k: v for k, v in os.environ.items() if not k.startswith('JANGADA_')}
+        # O PATH vazio depois do source confirma que a função não abre processo.
+        saida = subprocess.run(
+            ['bash', '-c', 'source "$1"; JANGADA_ESTADO="$2"; shift 2; PATH=; for n; do '
+             'r="$(jangada_pasta_sessao "$n")"; printf "%s\\0%s\\0" "$?" "$r"; done',
+             '_', str(RAIZ / 'bin/jangada-config'), str(self.estado), *nomes],
+            env=dict(ambiente_limpo, HOME=str(self.tmp), JANGADA_CORE_PATH=str(RAIZ)),
+            capture_output=True, text=True, check=True, timeout=20)
+        self.assertEqual(saida.stderr, '')
+        partes = saida.stdout.split('\0')[:-1]
+        return list(zip(partes[::2], partes[1::2], strict=True))
+
+    def pelo_modulo(self, nome):
+        import pasta_sessao
+        try:
+            with pasta_sessao.resolver(self.estado, nome) as pasta:
+                return '0', str(self.sessoes / nome if pasta.propria else self.agentes)
+        except (OSError, ValueError):
+            return '1', ''
+
+    def comparar(self, *nomes):
+        obtido = self.pelo_shell(*nomes)
+        self.assertEqual(obtido, [self.pelo_modulo(nome) for nome in nomes])
+        return obtido
+
+    def test_nomes(self):
+        self.nova('x')
+        self.nova('..a')
+        ruins = ['', '.', '..', 'a/b', '../agentes', '/x', 'x/', 'a b', 'a\nb', 'x\n', 'é', '*', 'a' * 256]
+        self.assertEqual({r for r, _ in self.comparar(*ruins)}, {'1'})
+        self.assertEqual({r for r, _ in self.comparar('x', '..a', '-x', '_', 'a' * 255, 'ausente')}, {'0'})
+
+    def test_entradas_de_outro_tipo(self):
+        for alvo in (self.sessoes, self.sessoes / 'x', self.agentes):
+            for tipo in ('link', 'link solto', 'arquivo', 'fifo'):
+                with self.subTest(alvo=alvo.name, tipo=tipo):
+                    shutil.rmtree(self.sessoes, ignore_errors=True)
+                    shutil.rmtree(self.agentes, ignore_errors=True)
+                    self.agentes.mkdir()
+                    alvo.parent.mkdir(exist_ok=True)
+                    if alvo.is_dir():
+                        alvo.rmdir()
+                    fora = self.tmp / 'fora'
+                    (fora / 'x').mkdir(parents=True, exist_ok=True)
+                    if tipo == 'arquivo':
+                        alvo.write_text('')
+                    elif tipo == 'fifo':
+                        os.mkfifo(alvo)
+                    else:
+                        alvo.symlink_to(fora if tipo == 'link' else self.tmp / 'nada')
+                    # Só a sessão atingida é recusada quando o alvo é sessoes/x.
+                    outra = '0' if alvo == self.sessoes / 'x' else '1'
+                    self.assertEqual([r for r, _ in self.comparar('x', 'y')], ['1', outra])
+                    alvo.unlink()
+
+    def test_permissoes(self):
+        if os.getuid() == 0:
+            self.skipTest('root ignora as permissões')
+        self.nova('x')
+        for alvo in (self.estado, self.sessoes, self.sessoes / 'x', self.agentes):
+            for modo in (0o000, 0o100, 0o200, 0o300, 0o400, 0o500, 0o600, 0o700):
+                with self.subTest(alvo=alvo.name, modo=oct(modo)):
+                    alvo.chmod(modo)
+                    try:
+                        self.comparar('x', 'y')
+                    finally:
+                        alvo.chmod(0o700)
+
+    def test_estado_ausente_ou_estranho(self):
+        shutil.rmtree(self.agentes)
+        self.assertEqual(self.comparar('x'), [('0', str(self.agentes))])
+        real = self.tmp / 'real'
+        self.estado.rename(real)
+        self.assertEqual(self.comparar('x'), [('0', str(self.agentes))])
+        self.estado.symlink_to(real)
+        self.assertEqual(self.comparar('x'), [('0', str(self.agentes))])
+        (real / 'sessoes/x').mkdir(parents=True)
+        self.assertEqual(self.comparar('x'), [('0', str(self.sessoes / 'x'))])
+        self.estado.unlink()
+        self.estado.write_text('')
+        self.assertEqual(self.comparar('x'), [('1', '')])
 
 
 if __name__ == '__main__':
