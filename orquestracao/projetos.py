@@ -10,16 +10,26 @@ from pathlib import Path
 import re
 import stat
 import sqlite3
+import sys
 import tempfile
 import time
+
+sys.path.append(str(Path(__file__).resolve().parent.parent / 'nucleo'))
+from pasta_sessao import proprias  # noqa: E402
 
 
 def chave(caminho):
     return hashlib.sha256(str(Path(caminho).resolve()).encode()).hexdigest()
 
 
-def ler_json(caminho):
-    fd = os.open(caminho, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def ler_json(caminho, pasta_fd=None):
+    """Com pasta_fd, abre pela pasta já aberta; o caminho fica só na mensagem."""
+    try:
+        fd = os.open(caminho if pasta_fd is None else Path(caminho).name,
+                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=pasta_fd)
+    except OSError as erro:
+        erro.filename = str(caminho)
+        raise
     with os.fdopen(fd, 'rb') as arquivo:
         if not stat.S_ISREG(os.fstat(arquivo.fileno()).st_mode):
             raise ValueError('registro deve ser arquivo regular')
@@ -201,6 +211,14 @@ def reassociar(raiz, antigo, novo):
         for arquivo in (raiz / 'agentes').glob('*.json'):
             sessao = ler_json(arquivo)
             if isinstance(sessao, dict) and sessao.get('raiz') == str(antigo):
+                raise ValueError('encerre as sessões do projeto antes de reassociar')
+        # Conferidas à parte: sessoes/X vazia ou alterada não esconde agentes/X.json.
+        for sessao in proprias(raiz):
+            caminho = sessao.registro.get('raiz') if sessao.registro else None
+            if not isinstance(caminho, str) or not Path(caminho).is_absolute():
+                raise ValueError(f'sessão {sessao.nome} sem registro legível em sessoes/; encerre antes de reassociar'
+                                 + (f' ({sessao.erro})' if sessao.erro else ''))
+            if Path(caminho).resolve() == antigo:
                 raise ValueError('encerre as sessões do projeto antes de reassociar')
         banco = origem / 'tarefas.sqlite'
         if any((origem / n).is_symlink() for n in ('tarefas.sqlite', 'tarefas.sqlite-wal', 'tarefas.sqlite-shm')):

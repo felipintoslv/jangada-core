@@ -17,6 +17,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'orquestracao'))
 from projetos import chave, ler_json, ler_projeto  # noqa: E402
 from confianca import conferir_conclusao  # noqa: E402
+sys.path.append(str(Path(__file__).resolve().parent))
+from pasta_sessao import listar  # noqa: E402
 
 ESTADOS = {'QUEUED': 'Pronta', 'RUNNING': 'Executando', 'COMPLETED': 'Concluída',
            'REVIEW_REQUIRED': 'Em revisão', 'REVISION_REQUIRED': 'Em revisão',
@@ -150,6 +152,12 @@ def consultar(raiz, projeto=None):
     if pastas.is_symlink() or (raiz / 'agentes').is_symlink():
         resultado['erros'].append('estado operacional com ligação simbólica')
         return resultado
+    try:
+        sessoes = sorted(listar(raiz, lambda fd, nome: ler_json(raiz / 'agentes' / nome, fd)),
+                         key=lambda s: s.nome + '.json')
+    except OSError as erro:
+        resultado['erros'].append(f'registros de sessões: {erro}')
+        return resultado
     for pasta in sorted(pastas.glob('*')):
         if filtro and pasta.name != chave(filtro):
             continue
@@ -203,10 +211,12 @@ def consultar(raiz, projeto=None):
                                                      data=r['data'], evento=r['evento'], dados=json.loads(r['dados'])))
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as erro:
             resultado['erros'].append(f'{pasta.name}: {erro}')
-    for arquivo in sorted((raiz / 'agentes').glob('*.json')):
+    for sessao in sessoes:
         pertence = False
         try:
-            dados = ler_json(arquivo)
+            if sessao.erro is not None:
+                raise sessao.erro
+            dados = sessao.registro
             if not isinstance(dados, dict) or not isinstance(dados.get('sessao'), str):
                 continue
             caminho = dados.get('raiz')
@@ -224,7 +234,7 @@ def consultar(raiz, projeto=None):
                                          'estado': SESSOES.get(dados.get('estado'), 'Bloqueada')})
         except (OSError, ValueError, KeyError, TypeError) as erro:
             if filtro is None or pertence:
-                resultado['erros'].append(f'{arquivo.name}: {erro}')
+                resultado['erros'].append(f'{sessao.nome}.json: {erro}')
     for atividade in resultado['atividades']:
         estados = [t['estado'] for t in resultado['tarefas'] if t['projeto'] == atividade['projeto']
                    and t['atividade'] == atividade['id']]
