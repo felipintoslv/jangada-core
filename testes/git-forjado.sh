@@ -86,6 +86,16 @@ recusado() {
   fi
   if [[ "$(retrato)" == "$antes" ]]; then ok "$d: nada criado nem alterado"; else falha "$d: nada criado nem alterado"; fi
 }
+# Uso: link_recusado DESCRICAO PASTA LINK ALVO. Põe o link no lugar do que houver
+# em LINK, exige a recusa por ele e o remove. A mensagem tem de citar o caminho
+# exato: a busca cobre o .git inteiro, e outro link também causaria a recusa.
+link_recusado() {
+  mkdir -p "$(dirname "$3")"
+  rm -rf "${3:?}"
+  ln -s "$4" "$3"
+  recusado "$1" "$2" "recusado: $3 é link para $4. Se"
+  rm "$3"
+}
 n=0
 pasta_nova() { n=$((n + 1)); p="$t/projetos/p$n"; mkdir "$p"; }
 # Repositório próprio e aceito, para receber um link no .git.
@@ -107,8 +117,7 @@ pasta_nova; mkdir "$p/sub"; echo "gitdir: $v/.git" >"$p/.git"
 recusado "arquivo forjado visto da subpasta" "$p/sub" "$v/.git"
 while IFS='|' read -r d destino; do
   pasta_nova
-  ln -s "$destino" "$p/.git"
-  recusado "$d" "$p" "$destino"
+  link_recusado "$d" "$p" "$p/.git" "$destino"
 done <<EOF2
 link para o .git de repositório|$v/.git
 link para o .git de worktree alheio|$t/vitima-wt/.git
@@ -128,47 +137,35 @@ for nome in commondir config config.worktree; do
   [[ "$nome" != config ]] || cp "$p/.git/config" "$t/fora/config"
   [[ "$nome" != commondir ]] || echo . >"$t/fora/commondir"
   [[ "$nome" != config.worktree ]] || git -C "$p" config extensions.worktreeConfig true
-  rm -f "$p/.git/$nome"; ln -s "$t/fora/$nome" "$p/.git/$nome"
-  recusado "$nome como link para fora" "$p" "$t/fora/$nome"
+  link_recusado "$nome como link para fora" "$p" "$p/.git/$nome" "$t/fora/$nome"
 done
 conferir "config.worktree: o link quebrado não criou arquivo fora" test ! -e "$t/fora/config.worktree"
 for nome in hooks logs refs worktrees modules objects; do
   repo_novo
-  mkdir -p "$p/.git/$nome"; mv "$p/.git/$nome" "$t/fora/$nome"; ln -s "$t/fora/$nome" "$p/.git/$nome"
-  recusado "$nome como link para fora" "$p" "$t/fora/$nome"
+  mkdir -p "$p/.git/$nome"; mv "$p/.git/$nome" "$t/fora/$nome"
+  link_recusado "$nome como link para fora" "$p" "$p/.git/$nome" "$t/fora/$nome"
 done
-repo_novo; rm -rf "$p/.git/hooks"; ln -s "$t/fora/ausente" "$p/.git/hooks"
-recusado "hooks como link quebrado" "$p" "$t/fora/ausente"
+repo_novo
+link_recusado "hooks como link quebrado" "$p" "$p/.git/hooks" "$t/fora/ausente"
 # O agente de um worktree grava em refs/heads/agente e no HEAD: o link levaria
 # a montagem gravável às refs inteiras.
 repo_novo
 git -C "$p" worktree add -q -b agente/w "$t/projetos/w-ref"
-ln -s ../.. "$p/.git/refs/heads/agente/x"
 echo "ref: refs/heads/agente/x/heads/main" >"$p/.git/worktrees/w-ref/HEAD"
-recusado "link na pasta do ramo de um worktree" "$t/projetos/w-ref" "$p/.git/refs/heads/agente/x"
+link_recusado "link na pasta do ramo de um worktree" "$t/projetos/w-ref" "$p/.git/refs/heads/agente/x" ../..
 
 # O git branch do jangada-agente roda fora do isolamento e seguiria o link.
 for nome in logs/refs/heads/agente/x refs/heads/agente packed-refs index; do
   repo_novo
-  rm -f "$p/.git/$nome"; mkdir -p "$(dirname "$p/.git/$nome")"
-  ln -s "$t/fora/alvo" "$p/.git/$nome"
-  recusado "$nome como link para fora" "$p" "$t/fora/alvo"
+  link_recusado "$nome como link para fora" "$p" "$p/.git/$nome" "$t/fora/alvo"
 done
-antes="$(retrato)"
-"$repo_jangada/bin/jangada-agente" --agente claude --projeto "$p" --nome x </dev/null >"$tmp/saida" 2>&1; rc=$?
-conferir "jangada-agente com link no .git: recusa ($rc)" bash -c '[ "$1" = 1 ] && grep -q "é link para" "$2"' _ "$rc" "$tmp/saida"
-conferir "jangada-agente com link no .git: nada muda" test "$(retrato)" = "$antes"
-
 
 # No gitdir, o git de fora (o rebase e o fetch do jangada-agente-fim, um commit
 # do usuário) regrava estes arquivos seguindo o link. Num worktree o gitdir é
 # separado do .git comum; num clone é o próprio .git. Nome com / no fim é
 # pasta: o link vai no lugar dela e, depois, num arquivo dentro dela.
 link_no_gitdir() { # descrição, pasta aberta, gitdir, nome, alvo
-  mkdir -p "$(dirname "$3/$4")"
-  rm -rf "${3:?}/$4"
-  ln -s "$5" "$3/$4"
-  recusado "$1: $4 como link para fora" "$2" "$5"
+  link_recusado "$1: $4 como link para fora" "$2" "$3/$4" "$5"
 }
 echo vitima >"$t/fora/gravado"; mkdir "$t/fora/pasta"; echo vitima >"$t/fora/pasta/HEAD"
 repo_novo; molde="$p"
@@ -179,7 +176,6 @@ for nome in index FETCH_HEAD COMMIT_EDITMSG MERGE_MSG MERGE_MODE MERGE_RR SQUASH
   g="$molde/.git/worktrees/w$n"
   if [[ "$nome" == */ ]]; then
     link_no_gitdir worktree "$w" "$g" "${nome%/}" "$t/fora/pasta"
-    rm "$g/${nome%/}"
     link_no_gitdir worktree "$w" "$g" "${nome}HEAD" "$t/fora/gravado"
   else
     link_no_gitdir worktree "$w" "$g" "$nome" "$t/fora/gravado"
@@ -189,7 +185,6 @@ for nome in FETCH_HEAD MERGE_MSG rebase-merge/done sequencer/todo; do
   repo_novo
   link_no_gitdir clone "$p" "$p/.git" "$nome" "$t/fora/gravado"
 done
-
 
 # Regra única: nenhum link, em nome nem nível algum. O alvo tem conteúdo, para
 # aparecer o que o git de fora gravaria ou apagaria.
@@ -209,19 +204,24 @@ um/dois/tres/quatro cheia
 EOF2
 repo_novo; rm "$p/.git/HEAD"; ln -s refs/heads/main "$p/.git/HEAD"
 conferir "HEAD como link simbólico: o git o lê" git -C "$p" rev-parse -q --verify HEAD
-recusado "HEAD como link simbólico" "$p" "$p/.git/HEAD é link para refs/heads/main"
+link_recusado "HEAD como link simbólico" "$p" "$p/.git/HEAD" refs/heads/main
 if ((EUID)); then
   repo_novo; mkdir -m 000 "$p/.git/fechada"
   recusado "pasta sem leitura no .git" "$p" "não foi possível ler $p/.git por inteiro"
   chmod 700 "$p/.git/fechada"
 fi
 
-# O worktree prune do jangada-agente roda fora e apagaria o conteúdo do alvo.
-repo_novo; mkdir "$p/.git/worktrees"; ln -s "$t/fora/cheia" "$p/.git/worktrees/x"
-antes="$(retrato)"
-"$repo_jangada/bin/jangada-agente" --agente claude --projeto "$p" --nome x </dev/null >"$tmp/saida" 2>&1; rc=$?
-conferir "jangada-agente com worktrees/x como link: recusa ($rc)" bash -c '[ "$1" = 1 ] && grep -q "worktrees/x é link para" "$2"' _ "$rc" "$tmp/saida"
-conferir "jangada-agente com worktrees/x como link: destino intacto" test "$(retrato)" = "$antes"
+# O git branch e o worktree prune do jangada-agente rodam fora: um gravaria no
+# alvo, o outro apagaria o conteúdo dele.
+for nome in refs/heads/agente worktrees/x; do
+  repo_novo; mkdir -p "$(dirname "$p/.git/$nome")"; ln -s "$t/fora/cheia" "$p/.git/$nome"
+  antes="$(retrato)"
+  "$repo_jangada/bin/jangada-agente" --agente claude --projeto "$p" --nome x </dev/null >"$tmp/saida" 2>&1; rc=$?
+  conferir "jangada-agente com $nome como link: recusa ($rc)" \
+    bash -c '[ "$1" = 1 ] && grep -qF "recusado: $2 é link para $3. Se" "$4"' _ "$rc" "$p/.git/$nome" "$t/fora/cheia" "$tmp/saida"
+  conferir "jangada-agente com $nome como link: destino intacto" test "$(retrato)" = "$antes"
+  rm "$p/.git/$nome"
+done
 
 echo "== link em modules e nas pastas hooks"
 com_submodulo() { # nome do submódulo
@@ -229,8 +229,8 @@ com_submodulo() { # nome do submódulo
   git -C "$p" submodule add -q --name "$1" "$t/lib" sm 2>/dev/null
   g="$p/.git/modules/$1"
 }
-com_submodulo sm; mv "$g" "$t/fora/sm"; ln -s "$t/fora/sm" "$g"
-recusado "modules/sm como link para fora" "$p" "$t/fora/sm"
+com_submodulo sm; mv "$g" "$t/fora/sm"
+link_recusado "modules/sm como link para fora" "$p" "$g" "$t/fora/sm"
 com_submodulo sm
 link_no_gitdir modules "$p" "$g" objects/pack "$t/fora/cheia"
 for nome in logs/refs/heads/hooks/x refs/hooks/x hooks/pasta; do
