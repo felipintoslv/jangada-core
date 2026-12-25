@@ -327,9 +327,9 @@ de 03/10/2026 e a MOD-04 ficam como histórico.
   ramo e a confiança criados e não troca modelo nem conta.
 - Permissões: `--mode accept-edits` e `--settings` com a lista de
   `jangada_agy_permissoes_argumentos` (`bin/jangada-config`): `git status`,
-  `git diff`, `git log`, `git show`, `git add`, `git commit`, `ls` e `cat`.
-  Ela substitui a da conta só na sessão. O resto pergunta na janela. O `rg`
-  fica de fora: `rg --pre` roda qualquer comando.
+  `git diff`, `git log`, `git show`, `git add`, `git commit`, `ls`, `cat` e
+  `jangada-rodar`. Ela substitui a da conta só na sessão. O resto pergunta na
+  janela. O `rg` fica de fora: `rg --pre` roda qualquer comando.
 - Perfis: `agy-claude` e `agy-codex` abrem o autor agy com revisor Claude ou
   Codex, sem `ARGS` nem modelo fixo; `--autor-modelo gemini-4-hydrogen-high`
   troca o modelo.
