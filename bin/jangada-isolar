@@ -1317,11 +1317,17 @@ args+=(--ro-bind /dev/null /tmp/.jangada-sem-autoridade)
 # vez; o outro recebe OCUPADO. A pasta do soquete entra somente leitura: o
 # agente conecta, mas não troca nem apaga o soquete. O atendente sai quando
 # este script acaba, e mata a revisão em curso.
-atendente_pid=""; atendente_pasta=""
+#
+# Com regras de execução na política congelada, o atendente cria também o
+# rodar.sock, do jangada-rodar. Uma sessão cuja cópia traz política não abre sem
+# o atendente: sem ele, ninguém conferiu a política nem trava o registro.
+atendente_pid=""; atendente_pasta=""; atendente_politica=0; atendente_motivo=""
 atendente_sessao="${JANGADA_SESSAO:-}"
 if ((!mostrar)) && [[ "$perfil" == agente && -z "${JANGADA_ISOLAR_FOTO:-}" ]] \
    && [[ "$atendente_sessao" =~ ^[A-Za-z0-9_.-]+$ && "$atendente_sessao" != . && "$atendente_sessao" != .. ]] \
    && [[ -f "$JANGADA_ESTADO/revisoes/$atendente_sessao.json" && ! -L "$JANGADA_ESTADO/revisoes/$atendente_sessao.json" ]]; then
+  ! jq -e 'type == "object" and (has("politica_sessao") or has("politica_sha256"))' \
+    "$JANGADA_ESTADO/revisoes/$atendente_sessao.json" >/dev/null 2>&1 || atendente_politica=1
   if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "$XDG_RUNTIME_DIR" ]] \
      && { [[ -d "$XDG_RUNTIME_DIR/jangada-isolar" ]] || mkdir -m 0700 "$XDG_RUNTIME_DIR/jangada-isolar" 2>/dev/null; }; then
     atendente_pasta="$(mktemp -d "$XDG_RUNTIME_DIR/jangada-isolar/atendente-XXXXXX" 2>/dev/null)" || atendente_pasta=""
@@ -1329,18 +1335,26 @@ if ((!mostrar)) && [[ "$perfil" == agente && -z "${JANGADA_ISOLAR_FOTO:-}" ]] \
 fi
 if [[ -n "$atendente_pasta" ]]; then
   exec {atendente_fd}< <(dados_travas_fechar; exec env -u JANGADA_ISOLADO python3 -I -B "$JANGADA_CORE_PATH/nucleo/atendente.py" \
-    "$atendente_pasta" "$atendente_sessao" "$JANGADA_CORE_PATH/bin/jangada-validar" "$$" </dev/null 2>/dev/null)
+    "$atendente_pasta" "$atendente_sessao" "$JANGADA_CORE_PATH/bin/jangada-validar" "$$" "$JANGADA_ESTADO" </dev/null 2>/dev/null)
   atendente_pid=$!
   if read -r -t 5 -u "$atendente_fd" pronto && [[ "$pronto" == pronto && -S "$atendente_pasta/soquete" ]]; then
     args+=(--ro-bind "$atendente_pasta" /tmp/.jangada-atendente
            --setenv JANGADA_VALIDAR_SOQUETE /tmp/.jangada-atendente/soquete)
+    [[ ! -S "$atendente_pasta/rodar.sock" ]] \
+      || args+=(--setenv JANGADA_RODAR_SOQUETE /tmp/.jangada-atendente/rodar.sock)
   else
-    echo "jangada-isolar: o atendente da revisão não abriu; o jangada-validar de dentro vai pedir ao coordenador" >&2
+    atendente_motivo="${pronto//[[:cntrl:]]/ }"
+    ((atendente_politica)) \
+      || echo "jangada-isolar: o atendente da revisão não abriu; o jangada-validar de dentro vai pedir ao coordenador" >&2
     kill "$atendente_pid" 2>/dev/null || true
     rm -rf "$atendente_pasta"
     atendente_pid=""; atendente_pasta=""
   fi
   exec {atendente_fd}<&-
+fi
+if ((atendente_politica)) && [[ -z "$atendente_pid" ]]; then
+  echo "jangada-isolar: a sessão $atendente_sessao tem política de projeto e o atendente não abriu${atendente_motivo:+: $atendente_motivo}; a sessão não abre" >&2
+  exit 1
 fi
 
 filtrar_ambiente
