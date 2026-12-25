@@ -536,6 +536,111 @@ jangada_git_seguro() {
   git "${args[@]}" "$@"
 }
 
+# Diz se o git achado a partir de PASTA pertence a ela. O .git de uma pasta
+# que o agente grava pode ser um arquivo forjado com o gitdir de outro
+# repositório; por isso a prova é procurada no destino, que ele não grava.
+#
+# Devolve 0 e preenche JANGADA_GIT_RAIZ (primeira pasta, de PASTA para cima,
+# com .git), JANGADA_GIT_DIR, JANGADA_GIT_COMUM e, em worktree,
+# JANGADA_GIT_RAMO (refs/heads/...). Sem git, ou com um .git que o git não lê,
+# devolve 0 com tudo vazio. Devolve 1 com o porquê em JANGADA_GIT_MOTIVO. Quem
+# monta ou grava usa esses caminhos, sem perguntar de novo ao git. A raiz não
+# vem do --show-toplevel, que segue o core.worktree do destino.
+# shellcheck disable=SC2034 # as JANGADA_GIT_* são lidas por quem carrega este arquivo
+jangada_git_da_pasta() {
+  local pasta raiz ponto saida gitdir comum alvo ramo="" nome dono=0 nomes=()
+  JANGADA_GIT_RAIZ=""; JANGADA_GIT_DIR=""; JANGADA_GIT_COMUM=""; JANGADA_GIT_RAMO=""; JANGADA_GIT_MOTIVO=""
+  pasta="$(realpath -e -- "$1" 2>/dev/null)" || { JANGADA_GIT_MOTIVO="pasta não encontrada: $1"; return 1; }
+  raiz="$pasta"
+  while ponto="${raiz%/}/.git"; [[ ! -e "$ponto" && ! -L "$ponto" ]]; do
+    [[ "$raiz" != / ]] || return 0
+    raiz="${raiz%/*}"; raiz="${raiz:-/}"
+  done
+  if [[ -L "$ponto" ]]; then
+    _jangada_git_recusa "$pasta" "$ponto é link para $(readlink -- "$ponto")"
+    return 1
+  elif [[ ! -d "$ponto" && ! -f "$ponto" ]]; then
+    _jangada_git_recusa "$pasta" "$ponto não é pasta nem arquivo regular"
+    return 1
+  fi
+  saida="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+    jangada_git_seguro -C "$pasta" rev-parse --path-format=absolute --absolute-git-dir --git-common-dir 2>/dev/null)" || return 0
+  gitdir="$(realpath -e -- "${saida%%$'\n'*}" 2>/dev/null)" && comum="$(realpath -e -- "${saida#*$'\n'}" 2>/dev/null)" \
+    && [[ "$gitdir$comum" != *[[:cntrl:]]* ]] \
+    || { _jangada_git_recusa "$pasta" "$ponto leva a um caminho inválido: $saida"; return 1; }
+
+  if [[ "$gitdir" == "$ponto" && "$comum" == "$ponto" ]] \
+     || [[ "$gitdir" == "${pasta%/}"/* && "$comum" == "${pasta%/}"/* ]]; then
+    dono=1
+  elif [[ -f "$ponto" && "$gitdir" != "$comum" && "${gitdir%/*}" == "$comum/worktrees" ]]; then
+    # Worktree: o registro no destino aponta de volta para o .git da raiz.
+    if [[ -f "$gitdir/gitdir" && ! -L "$gitdir/gitdir" ]]; then
+      alvo=""
+      IFS= read -r alvo <"$gitdir/gitdir" || true
+      [[ "$alvo" == /* ]] || alvo="$gitdir/$alvo"
+      [[ "${alvo##*/}" != .git || "$(realpath -e -- "${alvo%/*}" 2>/dev/null)" != "$raiz" ]] || dono=1
+    fi
+  elif [[ -f "$ponto" && "$gitdir" == "$comum" && "$gitdir" != "${raiz%/}"/* ]]; then
+    # Submódulo: o core.worktree do destino é a raiz. O sparse-checkout liga
+    # extensions.worktreeConfig e muda essa chave para o config.worktree.
+    alvo="$(git config --file "$comum/config" --get core.worktree 2>/dev/null)" \
+      || { [[ "$(git config --file "$comum/config" --type=bool --get extensions.worktreeConfig 2>/dev/null)" == true ]] \
+           && alvo="$(git config --file "$comum/config.worktree" --get core.worktree 2>/dev/null)"; } || alvo=""
+    if [[ -n "$alvo" ]]; then
+      [[ "$alvo" == /* ]] || alvo="$comum/$alvo"
+      [[ "$(realpath -e -- "$alvo" 2>/dev/null)" != "$raiz" ]] || dono=1
+    fi
+  fi
+  if ((!dono)); then
+    saida="$gitdir"
+    [[ "$gitdir" == "$comum" ]] || saida+=" (.git comum em $comum)"
+    _jangada_git_recusa "$pasta" "$ponto leva a $saida, que não registra $raiz como sua"
+    return 1
+  fi
+
+  # Nada é criado nem montado através de link dentro do .git. A pasta do ramo
+  # entra porque o agente grava em refs/heads/agente e no HEAD do worktree: um
+  # link ali levaria a montagem gravável a outro lugar.
+  for nome in commondir config config.worktree refs/heads/backup logs/refs/heads/backup worktrees modules \
+              objects/info/alternates rr-cache reftable; do
+    nomes+=("$comum" "$nome")
+  done
+  if [[ "$gitdir" != "$comum" ]]; then
+    for nome in commondir gitdir config.worktree; do nomes+=("$gitdir" "$nome"); done
+    ramo="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
+      jangada_git_seguro --git-dir="$gitdir" symbolic-ref -q HEAD 2>/dev/null)" || ramo=""
+    [[ "$ramo" == refs/heads/* ]] || ramo=""
+    [[ -z "$ramo" ]] || nomes+=("$comum" "${ramo%/*}" "$comum" "logs/${ramo%/*}")
+  fi
+  set -- "${nomes[@]}"
+  while (($#)); do
+    alvo="$1"; nome="$2/"; shift 2
+    while [[ -n "$nome" ]]; do
+      alvo+="/${nome%%/*}"; nome="${nome#*/}"
+      [[ -L "$alvo" ]] || continue
+      _jangada_git_recusa "$pasta" "$alvo é link para $(readlink -- "$alvo")"
+      return 1
+    done
+  done
+  # O hooks pode ser link para uma pasta versionada do próprio repositório. O
+  # isolamento não o monta: o bwrap recusa destino que é link.
+  if [[ -L "$comum/hooks" ]]; then
+    alvo="$(realpath -e -- "$comum/hooks" 2>/dev/null)" || alvo=""
+    if [[ "$alvo" != "$comum"/* && "$alvo" != "${raiz%/}"/* ]] \
+       && [[ "${comum##*/}" != .git || "$alvo" != "${comum%/*}"/* ]]; then
+      _jangada_git_recusa "$pasta" "$comum/hooks é link para $(readlink -- "$comum/hooks")"
+      return 1
+    fi
+  fi
+  JANGADA_GIT_RAIZ="$raiz"; JANGADA_GIT_DIR="$gitdir"; JANGADA_GIT_COMUM="$comum"; JANGADA_GIT_RAMO="$ramo"
+}
+
+# O caminho vem de arquivo que o agente grava: sai sem caracteres de controle.
+_jangada_git_recusa() {
+  JANGADA_GIT_MOTIVO="o git de $1 foi recusado: $2. Se você não criou esse .git ou esse link, apague-o. Se criou, veja \"Dono do .git\" em docs/isolamento.md."
+  JANGADA_GIT_MOTIVO="${JANGADA_GIT_MOTIVO//[[:cntrl:]]/?}"
+}
+
 # Espelho do repositório cuja pasta .git comum é COMUM, em revisoes/, que o
 # isolamento oculta. O agente grava em .git/objects e o git não reconfere o
 # hash de um objeto solto ao ler; o que entra no espelho vem por fetch, que

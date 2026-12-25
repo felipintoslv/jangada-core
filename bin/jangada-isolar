@@ -248,6 +248,11 @@ if ((!mostrar)) && ! command -v bwrap >/dev/null 2>&1; then
 fi
 
 pasta="$(pwd -P)"
+# Um .git que leva a outro repositório é recusado antes de qualquer escrita ou
+# montagem. O --p3 e o implementador não montam o git de fora.
+if ((!p3)) && [[ "$perfil" != implementacao ]]; then
+  jangada_git_da_pasta "$pasta" || { echo "jangada-isolar: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
+fi
 # /tmp próprio: um rm do agente ali não apaga os temporários do sistema.
 # PID próprio: o agente não mata nem inspeciona os processos da sessão, e
 # tudo o que ele deixou rodando morre com ele. Nenhum hook grava o pid de
@@ -1188,10 +1193,10 @@ somente_leitura "$HOME/.cache/paru"
 # Git. Tudo o que ele lê como configuração ou redirecionamento roda fora do
 # isolamento no próximo git status: config (core.fsmonitor), hooks,
 # commondir (aponta para outro config), gitdir, config.worktree e os
-# submódulos em modules/.
-if gitdir="$(jangada_git_seguro -C "$pasta" rev-parse --path-format=absolute --absolute-git-dir 2>/dev/null)" \
-   && comum="$(jangada_git_seguro -C "$pasta" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
-  raiz="$(jangada_git_seguro -C "$pasta" rev-parse --show-toplevel 2>/dev/null || true)"
+# submódulos em modules/. Os caminhos são os que a jangada_git_da_pasta conferiu
+# no começo.
+if [[ -n "$JANGADA_GIT_DIR" ]]; then
+  gitdir="$JANGADA_GIT_DIR"; comum="$JANGADA_GIT_COMUM"; raiz="$JANGADA_GIT_RAIZ"
   mkdir -p "$comum/hooks" "$comum/logs" "$comum/refs" "$comum/worktrees" "$comum/modules" 2>/dev/null || true
   wt_config=0
   [[ "$(git config --file "$comum/config" --type=bool --get extensions.worktreeConfig 2>/dev/null)" == true ]] && wt_config=1
@@ -1217,9 +1222,8 @@ if gitdir="$(jangada_git_seguro -C "$pasta" rev-parse --path-format=absolute --a
     # o git cria o .lock ao lado da ref, então a pasta inteira é o mínimo.
     # main, tags, remotos e o stash do usuário ficam fora do alcance. Um ramo
     # sem prefixo (refs/heads/x) libera refs/heads inteira.
-    ramo_ref="$(jangada_git_seguro -C "$pasta" symbolic-ref -q HEAD 2>/dev/null || true)"
     pastas_ref=(refs/heads/backup)
-    [[ "$ramo_ref" == refs/heads/* ]] && pastas_ref+=("${ramo_ref%/*}")
+    [[ -z "$JANGADA_GIT_RAMO" ]] || pastas_ref+=("${JANGADA_GIT_RAMO%/*}")
     for d in "${pastas_ref[@]}"; do
       mkdir -p "$comum/$d" "$comum/logs/$d" 2>/dev/null || true
       gravavel "$comum/$d"
@@ -1256,7 +1260,12 @@ if gitdir="$(jangada_git_seguro -C "$pasta" rev-parse --path-format=absolute --a
       done <"$comum/objects/info/alternates"
     fi
   fi
-  [[ -f "$raiz/.git" ]] && somente_leitura "$raiz/.git"
+  # Num repositório nu (proj/.git aponta para proj/.bare), o arquivo .git segue
+  # gravável, como sempre foi.
+  if [[ -f "$raiz/.git" ]] && { [[ "$gitdir" != "$comum" ]] \
+       || [[ "$(git config --file "$comum/config" --type=bool --get core.bare 2>/dev/null)" != true ]]; }; then
+    somente_leitura "$raiz/.git"
+  fi
 fi
 
 listar_ocultos
