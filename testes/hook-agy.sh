@@ -267,12 +267,14 @@ conferir "a consulta não cria o estado" test ! -e "$tmp/sem-estado"
 conferir "a ajuda cita a consulta" bash -c 'bin/jangada-agentes --ajuda | grep -q -- --ultimo-turno'
 
 echo "== módulos Python"
-python3 -B - "$repo_jangada" "$tmp" <<'PYTEST' || falhas=$((falhas + 1))
+permissoes="$(rodar bash -c 'source bin/jangada-config; jangada_agy_permissoes_argumentos')"
+python3 -B - "$repo_jangada" "$tmp" "$permissoes" <<'PYTEST' || falhas=$((falhas + 1))
 import contextlib
 import io
 import json
 import os
 from pathlib import Path
+import shlex
 import sys
 from unittest.mock import patch
 
@@ -346,6 +348,10 @@ for comando in ('sh -c "sudo id"', 'eval "sudo id"', 'echo x | xargs sudo', 'pyt
     conferir(f'invólucro pergunta com fora_da_lista: {comando!r}', pedir(comando) == ('ask', True), pedir(comando))
 P1 = ['git status', 'git diff --stat', 'git log -3', 'git show HEAD', 'git add a', 'git commit -m x', 'ls -la', 'cat a b']
 conferir('os oito comandos P1 ficam na lista', all(pedir(c) == ('ask', False) for c in P1))
+opcoes = shlex.split(sys.argv[3])
+liberados = json.loads(opcoes[opcoes.index('--settings') + 1])['permissions']['allow']
+do_hook = [f'command({c})' for c in [f'git {s}' for s in h.P1_GIT] + list(h.P1_SIMPLES)]
+conferir('a lista do hook é a mesma da sessão do agy', sorted(liberados) == sorted(do_hook), (liberados, do_hook))
 fora = ['lsof', '/bin/ls', 'git', 'git fetch', 'git -C x status', 'git -c a=b log', 'git --git-dir=x log', 'git diff --output=x',
         'git diff --outp x', 'git diff --ext-diff', 'ls; ls', 'ls | cat', 'ls > x', 'ls $A', 'ls `x`', 'ls \\a', 'ls\nls', 'ls &']
 erradas = [c for c in fora if pedir(c) != ('ask', True)]

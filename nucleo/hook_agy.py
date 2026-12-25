@@ -47,6 +47,7 @@ GIT_COM_VALOR = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super
                  '--attr-source'}
 # Mesma lista de jangada_agy_permissoes_argumentos: o resto pergunta na janela.
 P1_GIT = {'status', 'diff', 'log', 'show', 'add', 'commit'}
+P1_SIMPLES = {'ls', 'cat'}
 METACARACTERES = re.compile(r'[&|;<>\\\r\n()`$]')
 ATRIBUICAO = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=')
 
@@ -207,7 +208,7 @@ def na_lista_p1(comando):
     except ValueError:
         return False
     if not partes or partes[0] != 'git':
-        return bool(partes) and partes[0] in ('ls', 'cat')
+        return bool(partes) and partes[0] in P1_SIMPLES
     if len(partes) < 2 or partes[1] not in P1_GIT:
         return False
     # O git aceita opção longa abreviada; log e show também gravam com --output.
