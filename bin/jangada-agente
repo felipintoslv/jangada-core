@@ -504,6 +504,22 @@ fi
 nome="$(slug "$nome")"
 [[ -z "$nome" ]] && { ((nome_dado)) || { [[ -n "$prompt" ]] && ((!direto)); }; } \
   && nome="tarefa-$(date +%Y%m%d-%H%M%S)"
+# Sessão nova nasce em agentes/. Com sessoes/SESSAO no disco, os comandos leriam
+# de lá, e a abertura gravaria um registro que ninguém lê. Link em agentes/ tem
+# recusa própria adiante.
+recusar_pasta_propria() {
+  local pasta rc=0
+  [[ ! -L "$JANGADA_ESTADO/agentes" || -e "$JANGADA_ESTADO/sessoes" || -L "$JANGADA_ESTADO/sessoes" ]] || return 0
+  pasta="$(jangada_pasta_sessao "$1")" || rc=$?
+  if ((rc)); then
+    jangada_pasta_recusada jangada-agente "$1"
+    exit 1
+  elif [[ "$pasta" != "$JANGADA_ESTADO/agentes" ]]; then
+    echo "jangada-agente: já há registros da sessão $1 em $pasta; encerre-a com jangada-agente-fim $1 ou use outro nome. Nada foi alterado." >&2
+    exit 1
+  fi
+}
+
 sessao_previa="$repo"
 [[ -z "$nome" ]] || sessao_previa+="--$nome"
 # Sessão que já existe só é anexada: a pasta dela é a do registro protegido, e
@@ -514,6 +530,7 @@ anexar=0
 if "${JANGADA_TMUX[@]}" has-session -t "=$sessao_previa" 2>/dev/null; then
   [[ -n "${JANGADA_ISOLADO:-}" ]] || anexar=1
 else
+  recusar_pasta_propria "$sessao_previa"
   if ! "$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-conferir "preparacao-$$" \
     --executor "$(basename "${agente%% *}")" "${vinculos[@]}" >/dev/null; then
     echo "jangada-agente: o projeto não permite abrir esta sessão interativa; confira a política e o orçamento. Use a fila para execução controlada, respeitando essas restrições." >&2
@@ -693,6 +710,7 @@ desambiguar_e_criar_clone() {
     cand_sessao="$repo--$novo_nome"
     if git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" \
       || [[ -e "$JANGADA_WORKTREES/$repo/$novo_nome" || -L "$JANGADA_WORKTREES/$repo/$novo_nome" ]] \
+      || [[ -e "$JANGADA_ESTADO/sessoes/$cand_sessao" || -L "$JANGADA_ESTADO/sessoes/$cand_sessao" ]] \
       || "${JANGADA_TMUX[@]}" has-session -t "=$cand_sessao" 2>/dev/null 8<&-; then
       idx=$((idx + 1))
       continue
@@ -700,6 +718,7 @@ desambiguar_e_criar_clone() {
     adquirir_trava_abertura "$cand_sessao"
     if git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" \
       || [[ -e "$JANGADA_WORKTREES/$repo/$novo_nome" || -L "$JANGADA_WORKTREES/$repo/$novo_nome" ]] \
+      || [[ -e "$JANGADA_ESTADO/sessoes/$cand_sessao" || -L "$JANGADA_ESTADO/sessoes/$cand_sessao" ]] \
       || "${JANGADA_TMUX[@]}" has-session -t "=$cand_sessao" 2>/dev/null 8<&-; then
       idx=$((idx + 1))
       continue
@@ -733,6 +752,9 @@ if ((!anexar)); then
       worktree="$JANGADA_WORKTREES/$repo/$nome"
       dir="$worktree"
     fi
+  else
+    # De novo, agora sob a trava da abertura.
+    recusar_pasta_propria "$sessao_trava"
   fi
 fi
 

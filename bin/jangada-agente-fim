@@ -35,25 +35,27 @@ if [[ -n "$gui_base$gui_candidato" ]]; then
 fi
 [[ -n "$s" ]] || { echo "informe a sessão (veja jangada-agentes --lista)" >&2; exit 1; }
 [[ "$s" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "nome de sessão inválido: $s" >&2; exit 1; }
-arq="$JANGADA_ESTADO/agentes/$s.json"
+pasta_registros="$(jangada_pasta_sessao "$s")" || { jangada_pasta_recusada jangada-agente-fim "$s"; exit 1; }
+arq="$pasta_registros/$s.json"
 
 # Sem arquivo de estado e sem sessão no tmux não há o que encerrar. Sem esta
 # conferência um nome errado terminava em "sessão encerrada" sem ter feito nada.
-if [[ ! -f "$arq" ]] && ! "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null; then
+if ! jangada_registro_existe "$pasta_registros" "$s" && ! "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null; then
   echo "sessão não encontrada: $s (veja jangada-agentes --lista)" >&2
   exit 1
 fi
 
-worktree=""; ramo=""; base=""; raiz=""
-if [[ -f "$arq" ]]; then
-  worktree="$(jq -r '.worktree // "" | tostring' "$arq" 2>/dev/null)" || worktree=$'\n'
-  ramo="$(jq -r '.ramo // "" | tostring' "$arq" 2>/dev/null)" || ramo=$'\n'
-  base="$(jq -r '.base // "" | tostring' "$arq" 2>/dev/null)" || base=$'\n'
-  raiz="$(jq -r '.raiz // "" | tostring' "$arq" 2>/dev/null)" || raiz=$'\n'
+worktree=""; ramo=""; base=""; raiz=""; registro=""; ilegivel=0
+if jangada_registro_existe "$pasta_registros" "$s"; then
+  registro="$(jangada_ler_da_sessao "$pasta_registros" "$s" "$s.json")" || ilegivel=1
+  worktree="$(jq -r '.worktree // "" | tostring' <<<"$registro" 2>/dev/null)" || worktree=$'\n'
+  ramo="$(jq -r '.ramo // "" | tostring' <<<"$registro" 2>/dev/null)" || ramo=$'\n'
+  base="$(jq -r '.base // "" | tostring' <<<"$registro" 2>/dev/null)" || base=$'\n'
+  raiz="$(jq -r '.raiz // "" | tostring' <<<"$registro" 2>/dev/null)" || raiz=$'\n'
 fi
 
-# O arquivo de estado fica na pasta agentes/, gravável de dentro do
-# jangada-isolar, e o que vem dele decide o merge, a remoção do worktree e o
+# O arquivo de estado fica em agentes/ ou em sessoes/SESSAO, gravável de dentro
+# do jangada-isolar, e o que vem dele decide o merge, a remoção do worktree e o
 # branch -d feitos aqui fora do isolamento. Por isso nada é usado sem
 # conferência, e estado que não passa é recusado sem alterar nada:
 # - o pid não é lido: nenhum script grava mais, e matar um número vindo do
@@ -93,6 +95,7 @@ modo_clone=0
 fonte=""
 conferir_estado() {
   local c
+  ((!ilegivel)) || recusar "registro ilegível ou de outra sessão"
   for c in "$worktree" "$ramo" "$base" "$raiz"; do
     [[ "$c" != *[[:cntrl:]]* ]] || recusar "campo com caractere de controle"
   done
@@ -204,7 +207,7 @@ negar() {
 # Parecer que vale: a marca em revisoes/, que o jangada-isolar oculta, para o
 # commit exato do ramo, com a árvore que o revisor leu, contra a base como
 # está agora, com verificação local completa e revisor que não é o autor. Os
-# pareceres em agentes/ são graváveis pelo agente e não contam.
+# pareceres em agentes/ e sessoes/ são graváveis pelo agente e não contam.
 motivo_marca=""
 aprovada() {
   local marca="$JANGADA_ESTADO/revisoes/validacao-$s.aprovado" c="" l="" b="" t="" i="" v=""
@@ -602,7 +605,8 @@ limpar() {
   elif [[ -n "$ramo" && -n "$worktree" ]]; then
     echo "ramo mantido: $ramo (apague com: git -C $raiz branch -d $ramo)"
   fi
-  if jq -e '.execucao | strings | test("^exe-[0-9a-f]{16}$")' "$arq" >/dev/null 2>&1; then
+  if jangada_ler_da_sessao "$pasta_registros" "$s" "$s.json" \
+    | jq -e '.execucao | strings | test("^exe-[0-9a-f]{16}$")' >/dev/null 2>&1; then
     local resultado_sessao=()
     ((integrado)) && resultado_sessao+=(--integrada)
     "$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-encerrar "$s" "${resultado_sessao[@]}" >/dev/null \
@@ -611,13 +615,13 @@ limpar() {
   rm -f "$arq"
   # Os pareceres do jangada-validar contam as rodadas: uma sessão nova com o
   # mesmo nome começa da primeira. Só -rN.md, para não levar os de proj--fix-rotas
-  # junto com os de proj--fix.
+  # junto com os de proj--fix. A pasta de sessoes/ fica.
   local parecer
-  for parecer in "$JANGADA_ESTADO/agentes/validacao-$s-r"[0-9]*.md; do
-    [[ "${parecer#"$JANGADA_ESTADO/agentes/validacao-$s-r"}" =~ ^[0-9]+\.md$ ]] && rm -f "$parecer"
+  for parecer in "$pasta_registros/validacao-$s-r"[0-9]*.md; do
+    [[ "${parecer#"$pasta_registros/validacao-$s-r"}" =~ ^[0-9]+\.md$ ]] && rm -f "$parecer"
   done
-  rm -f "$JANGADA_ESTADO/agentes/validacao-$s.aprovado" "$JANGADA_ESTADO/agentes/prompt-$s.md" \
-    "$JANGADA_ESTADO/agentes/protocolo-$s.md"
+  rm -f "$pasta_registros/validacao-$s.aprovado" "$pasta_registros/prompt-$s.md" \
+    "$pasta_registros/protocolo-$s.md"
   # As revisões feitas fora, pelo mesmo motivo. Dentro do isolamento a pasta
   # é a vazia que o oculta, e nada sai do disco; a marca que sobra vale só
   # para o commit dela.
@@ -695,6 +699,7 @@ registrar_consumo_tarefa() {
 }
 
 if [[ "${JANGADA_SESSAO:-}" == "$s" ]]; then
+  mkdir -p "$JANGADA_ESTADO/agentes"
   registro="$JANGADA_ESTADO/agentes/fim-$s.log"
   echo "encerrando a partir da própria sessão; registro em $registro"
   # A limpeza em processo separado não tem terminal para a confirmação.
@@ -702,7 +707,7 @@ if [[ "${JANGADA_SESSAO:-}" == "$s" ]]; then
     echo "!! a integração ficou sem assinatura; rode jangada-assinar num terminal comum antes do push" >&2
     assinar=0
   fi
-  export s worktree ramo raiz arq forcar apagar_ramo integrado assinar modo_clone fonte
+  export s worktree ramo raiz arq pasta_registros forcar apagar_ramo integrado assinar modo_clone fonte
   export -f limpar registrar_consumo_tarefa
   if command -v setsid >/dev/null 2>&1; then
     # shellcheck disable=SC1090,SC2016
