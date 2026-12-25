@@ -25,6 +25,7 @@ import time
 
 sys.dont_write_bytecode = True
 
+from pasta_sessao import pastas
 from sessoes import nome_valido
 
 MARCA = '/tmp/.jangada-sem-autoridade'
@@ -274,6 +275,7 @@ class Estado:
         self.impedimentos, self.arquivo_ilegivel, self.revisadas_codex = set(), False, set()
         self.vistos, self.no_consumo = set(), set()
         self.vivas = self.sessoes_vivas()
+        self.pastas_sessao = self.ler_pastas_sessao()
         self.arquivados = self.ler_arquivos()
         brutos = self.ler_registros()
         self.fins = self.ler_consumo(brutos.get('consumo-tarefas.jsonl'))
@@ -327,6 +329,14 @@ class Estado:
             return set()
         raise Recusa(f'não foi possível listar as sessões do tmux (código {feito.returncode}): '
                      f'{mensagem.strip()[:200]}')
+
+    def ler_pastas_sessao(self):
+        """Nomes em sessoes/, com ou sem registro; None quando ela não se lê."""
+        try:
+            return {nome for nome, _ in pastas(self.fd)}
+        except OSError:
+            self.avisar('sessoes/ é link ou não se lê; toda sessão conta como aberta')
+            return None
 
     def ler_arquivos(self):
         """Sessão -> nomes dos arquivos íntegros e sem pendência em revisoes/arquivo."""
@@ -469,6 +479,8 @@ class Estado:
     def situacao(self, sessao):
         """(motivo, fim): motivo 'elegivel', 'aberta', 'sem_prova' ou 'recente'."""
         if sessao in self.vivas:
+            return 'aberta', None
+        if self.pastas_sessao is None or sessao in self.pastas_sessao:
             return 'aberta', None
         if self.existe(('agentes',), sessao + '.json') or self.existe(('revisoes',), sessao + '.json'):
             return 'aberta', None

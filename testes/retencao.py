@@ -1234,6 +1234,44 @@ class Remocao(Base):
         self.assertEqual(self.removidos_sem_registro(antes), set())
         self.assertTrue(self.existe('codex/revisao-codex-antiga'))
 
+    def test_pasta_em_sessoes_protege_a_sessao(self):
+        pasta = self.estado / 'sessoes/xis'
+        casos = {'vazia': pasta.mkdir, 'com registro': lambda: self.gravar('sessoes/xis/xis.json', '{}'),
+                 'com registro alheio': lambda: self.gravar('sessoes/xis/outra.json', '{}'),
+                 'link': lambda: pasta.symlink_to(self.fora / 'pasta'), 'fifo': lambda: os.mkfifo(pasta),
+                 'arquivo': lambda: pasta.write_text('')}
+        for caso, criar in casos.items():
+            for momento in ('antes da listagem', 'depois da listagem'):
+                with self.subTest(caso=caso, momento=momento):
+                    shutil.rmtree(self.estado)
+                    self.estado.mkdir()
+                    self.encerrada('xis')
+                    self.encerrada('outra')
+                    (self.estado / 'sessoes').mkdir()
+                    if momento == 'antes da listagem':
+                        criar()
+                    self.envelhecer()
+                    # Sem o retrato, que esperaria o outro lado do FIFO.
+                    guardados = [c for c in self.estado.rglob('*xis*') if 'sessoes' not in c.parts and 'arquivo' not in c.parts]
+                    self.assertGreater(len(guardados), 5)
+                    self.aplicar(antes=criar if momento == 'depois da listagem' else None)
+                    self.assertEqual([c for c in guardados if not os.path.lexists(c)], [])
+                    self.assertFalse(self.existe('codex/outra'))
+                    self.assertTrue(os.path.lexists(pasta))
+
+    def test_sessoes_ilegivel_protege_todas(self):
+        self.encerrada('xis')
+        for criar in (lambda p: p.symlink_to(self.fora), lambda p: p.write_text(''), os.mkfifo):
+            alvo = self.estado / 'sessoes'
+            criar(alvo)
+            self.envelhecer()
+            unidades, _ = self.aplicar()
+            # A pasta do revisor fica em dúvida, porque o nome inteiro dela também conta como aberto.
+            self.assertEqual({u['motivo'] for u in unidades if u['tipo'] != retencao.DUVIDA}, {'aberta'})
+            self.assertEqual({u['motivo'] for u in unidades if u['tipo'] == retencao.DUVIDA}, {'sem_prova'})
+            self.assertTrue(any('sessoes/' in a for a in self.abrir().avisos))
+            alvo.unlink()
+
     def motivo_do_revisor(self, sessao='antiga'):
         estado = self.abrir()
         unidade, = [u for u in retencao.medir_todas(estado)
@@ -1278,6 +1316,7 @@ class Remocao(Base):
         nome = 'revisao-codex-antiga'
         rastros = {'consumo': lambda: self.consumir(nome, 40),
                    'estado': lambda: self.gravar(f'agentes/{nome}.json'),
+                   'pasta da sessão': lambda: (self.estado / 'sessoes' / nome).mkdir(parents=True),
                    'arquivo': lambda: self.arquivar(nome, codex=False),
                    'arquivo pendente': lambda: self.arquivar(nome, codex=False, pendencias=['revisão']),
                    'arquivo de outra versão': lambda: self.arquivar(nome, codex=False, versao=2),

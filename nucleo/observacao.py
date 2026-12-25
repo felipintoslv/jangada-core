@@ -5,6 +5,10 @@ from pathlib import Path
 import stat
 import sys
 
+sys.path.append(str(Path(__file__).resolve().parent))
+
+from pasta_sessao import pastas  # noqa: E402
+
 LIMITE_CAMINHOS = 4096
 LIMITE_COMPRIMENTO = 4096
 LIMITE_ENTRADAS = 16384
@@ -95,6 +99,15 @@ def observar(estado):
                 elif (item.name.endswith('.json') or item.name.startswith('tarefas.sqlite')) \
                         and item.is_file(follow_symlinks=False):
                     adicionar(caminhos, item.path)
+    # Sem sessoes/, nada entra: a raiz do estado mudaria a resposta anterior.
+    # O conteúdo de sessoes/X não é lido, porque o agente X pode enchê-la.
+    sessoes = estado / 'sessoes'
+    if os.path.lexists(sessoes):
+        for nome, erro in pastas(estado):
+            contar_entrada()
+            if erro is None:
+                adicionar(caminhos, sessoes / nome)
+        adicionar(caminhos, sessoes)
     resposta = json.dumps({'versao': 1, 'caminhos': sorted(caminhos)}, ensure_ascii=False)
     if len(resposta.encode('utf-8')) > LIMITE_SAIDA:
         raise ValueError('A observação excedeu o limite de saída.')
