@@ -147,7 +147,6 @@ ln -s ../.. "$p/.git/refs/heads/agente/x"
 echo "ref: refs/heads/agente/x/heads/main" >"$p/.git/worktrees/w-ref/HEAD"
 recusado "link na pasta do ramo de um worktree" "$t/projetos/w-ref" "$p/.git/refs/heads/agente/x"
 
-
 # O git branch do jangada-agente roda fora do isolamento e seguiria o link.
 for nome in logs/refs/heads/agente/x refs/heads/agente packed-refs index; do
   repo_novo
@@ -159,6 +158,37 @@ antes="$(retrato)"
 "$repo_jangada/bin/jangada-agente" --agente claude --projeto "$p" --nome x </dev/null >"$tmp/saida" 2>&1; rc=$?
 conferir "jangada-agente com link no .git: recusa ($rc)" bash -c '[ "$1" = 1 ] && grep -q "é link para" "$2"' _ "$rc" "$tmp/saida"
 conferir "jangada-agente com link no .git: nada muda" test "$(retrato)" = "$antes"
+
+
+# No gitdir, o git de fora (o rebase e o fetch do jangada-agente-fim, um commit
+# do usuário) regrava estes arquivos seguindo o link. Num worktree o gitdir é
+# separado do .git comum; num clone é o próprio .git. Nome com / no fim é
+# pasta: o link vai no lugar dela e, depois, num arquivo dentro dela.
+link_no_gitdir() { # descrição, pasta aberta, gitdir, nome, alvo
+  mkdir -p "$(dirname "$3/$4")"
+  rm -rf "${3:?}/$4"
+  ln -s "$5" "$3/$4"
+  recusado "$1: $4 como link para fora" "$2" "$5"
+}
+echo vitima >"$t/fora/gravado"; mkdir "$t/fora/pasta"; echo vitima >"$t/fora/pasta/HEAD"
+repo_novo; molde="$p"
+for nome in index FETCH_HEAD COMMIT_EDITMSG MERGE_MSG MERGE_MODE MERGE_RR SQUASH_MSG info/sparse-checkout \
+            logs/ refs/ rebase-merge/ rebase-apply/ sequencer/; do
+  n=$((n + 1)); w="$t/projetos/w$n"
+  git -C "$molde" worktree add -q -b "agente/w$n" "$w"
+  g="$molde/.git/worktrees/w$n"
+  if [[ "$nome" == */ ]]; then
+    link_no_gitdir worktree "$w" "$g" "${nome%/}" "$t/fora/pasta"
+    rm "$g/${nome%/}"
+    link_no_gitdir worktree "$w" "$g" "${nome}HEAD" "$t/fora/gravado"
+  else
+    link_no_gitdir worktree "$w" "$g" "$nome" "$t/fora/gravado"
+  fi
+done
+for nome in FETCH_HEAD MERGE_MSG rebase-merge/done sequencer/todo; do
+  repo_novo
+  link_no_gitdir clone "$p" "$p/.git" "$nome" "$t/fora/gravado"
+done
 
 echo "== --separate-git-dir"
 git init -q -b main --separate-git-dir="$t/separado" "$t/projetos/sep"
@@ -235,6 +265,21 @@ EOF2
 mkdir -p "$l/repo/ganchos"; rm -rf "$l/repo/.git/hooks"; ln -s ../ganchos "$l/repo/.git/hooks"
 conferir "hooks como link para pasta do próprio repositório: aceito" aceita "$l/repo" "$l/repo"
 rm "$l/repo/.git/hooks"
+
+# Repositório nu aberto direto: o safe.bareRepository=explicit do
+# jangada_git_seguro faz o git não o reconhecer, e ele abre como pasta sem git.
+git init -q --bare -b main "$l/nu-direto"
+git init -q --bare -b main "$l/repo/nu-interno"
+for pasta in nu-direto repo/nu-interno; do
+  conferir "$pasta: repositório nu aberto direto abre sem git" \
+    bash -c 'source "$1/bin/jangada-config"; jangada_git_da_pasta "$2" && [ -z "$JANGADA_GIT_RAIZ$JANGADA_GIT_DIR$JANGADA_GIT_COMUM" ]' _ "$repo_jangada" "$l/$pasta"
+  antes="$(find "$l" -printf '%p %y %s %T@\n' | sort)"
+  isolar "$l/$pasta" --mostrar -- true
+  # Da árvore do teste, só a própria pasta: --bind PASTA PASTA e --chdir PASTA.
+  conferir "$pasta: só a pasta aberta é montada, nada do git nem de fora" \
+    test "$(grep -F "$l" "$tmp/saida")" = "$(printf '%s\n' "$l/$pasta" "$l/$pasta" "$l/$pasta")"
+  conferir "$pasta: nada criado" test "$(find "$l" -printf '%p %y %s %T@\n' | sort)" = "$antes"
+done
 
 if ! bwrap --ro-bind / / --dev /dev --proc /proc true 2>/dev/null; then
   if [[ "${JANGADA_TESTES_EXIGIR_ISOLAMENTO:-}" == 1 ]]; then
