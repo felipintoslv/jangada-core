@@ -63,8 +63,8 @@ git -C "$t/ancestral" config core.worktree "$t"
 
 # Nome, tipo, tamanho, data e alvo de tudo, mais o conteúdo dos arquivos.
 retrato() {
-  find "$t" "$tmp/casa" -printf '%p %y %m %s %T@ %l\n' | sort
-  find "$t" "$tmp/casa" -type f -print0 | sort -z | xargs -0 -r sha256sum
+  find "$t" "$tmp/casa" -printf '%p %y %m %s %T@ %l\n' 2>/dev/null | sort
+  find "$t" "$tmp/casa" -type f -print0 2>/dev/null | sort -z | xargs -0 -r sha256sum
 }
 isolar() { # pasta, comando...
   (cd "$1" && executar "$tmp" "$repo_jangada/bin/jangada-isolar" "${@:2}") >"$tmp/saida" 2>&1
@@ -190,6 +190,60 @@ for nome in FETCH_HEAD MERGE_MSG rebase-merge/done sequencer/todo; do
   link_no_gitdir clone "$p" "$p/.git" "$nome" "$t/fora/gravado"
 done
 
+
+# Regra única: nenhum link, em nome nem nível algum. O alvo tem conteúdo, para
+# aparecer o que o git de fora gravaria ou apagaria.
+mkdir "$t/fora/cheia"; echo vitima >"$t/fora/cheia/dado"
+while read -r nome alvo; do
+  repo_novo
+  link_no_gitdir .git "$p" "$p/.git" "$nome" "$t/fora/$alvo"
+done <<EOF2
+objects/ab cheia
+objects/pack cheia
+objects/info/commit-graph gravado
+objects/pack/multi-pack-index gravado
+worktrees/x cheia
+rr-cache/0123456789012345678901234567890123456789 cheia
+nome-que-nenhuma-lista-cita gravado
+um/dois/tres/quatro cheia
+EOF2
+repo_novo; rm "$p/.git/HEAD"; ln -s refs/heads/main "$p/.git/HEAD"
+conferir "HEAD como link simbólico: o git o lê" git -C "$p" rev-parse -q --verify HEAD
+recusado "HEAD como link simbólico" "$p" "$p/.git/HEAD é link para refs/heads/main"
+if ((EUID)); then
+  repo_novo; mkdir -m 000 "$p/.git/fechada"
+  recusado "pasta sem leitura no .git" "$p" "não foi possível ler $p/.git por inteiro"
+  chmod 700 "$p/.git/fechada"
+fi
+
+# O worktree prune do jangada-agente roda fora e apagaria o conteúdo do alvo.
+repo_novo; mkdir "$p/.git/worktrees"; ln -s "$t/fora/cheia" "$p/.git/worktrees/x"
+antes="$(retrato)"
+"$repo_jangada/bin/jangada-agente" --agente claude --projeto "$p" --nome x </dev/null >"$tmp/saida" 2>&1; rc=$?
+conferir "jangada-agente com worktrees/x como link: recusa ($rc)" bash -c '[ "$1" = 1 ] && grep -q "worktrees/x é link para" "$2"' _ "$rc" "$tmp/saida"
+conferir "jangada-agente com worktrees/x como link: destino intacto" test "$(retrato)" = "$antes"
+
+echo "== link em modules e nas pastas hooks"
+com_submodulo() { # nome do submódulo
+  repo_novo
+  git -C "$p" submodule add -q --name "$1" "$t/lib" sm 2>/dev/null
+  g="$p/.git/modules/$1"
+}
+com_submodulo sm; mv "$g" "$t/fora/sm"; ln -s "$t/fora/sm" "$g"
+recusado "modules/sm como link para fora" "$p" "$t/fora/sm"
+com_submodulo sm
+link_no_gitdir modules "$p" "$g" objects/pack "$t/fora/cheia"
+for nome in logs/refs/heads/hooks/x refs/hooks/x hooks/pasta; do
+  com_submodulo sm
+  alvo="$t/fora/gravado"; [[ "$nome" != hooks/pasta ]] || alvo="$t/fora/cheia"
+  link_no_gitdir modules "$p" "$g" "$nome" "$alvo"
+done
+# Submódulo e worktree chamados hooks: a pasta é um gitdir, não a de scripts.
+com_submodulo libs/hooks
+link_no_gitdir "submódulo libs/hooks" "$p" "$g" FETCH_HEAD "$t/fora/gravado"
+repo_novo; git -C "$p" worktree add -q -b agente/hooks "$t/projetos/hooks"
+link_no_gitdir "worktree hooks" "$t/projetos/hooks" "$p/.git/worktrees/hooks" FETCH_HEAD "$t/fora/gravado"
+
 echo "== --separate-git-dir"
 git init -q -b main --separate-git-dir="$t/separado" "$t/projetos/sep"
 recusado "--separate-git-dir" "$t/projetos/sep" "$t/separado"
@@ -265,6 +319,36 @@ EOF2
 mkdir -p "$l/repo/ganchos"; rm -rf "$l/repo/.git/hooks"; ln -s ../ganchos "$l/repo/.git/hooks"
 conferir "hooks como link para pasta do próprio repositório: aceito" aceita "$l/repo" "$l/repo"
 rm "$l/repo/.git/hooks"
+# Link para script é livre nas pastas hooks da raiz, dos submódulos e dos worktrees.
+mkdir -p "$l/repo/.git/hooks" "$l/super/.git/modules/sm/hooks" "$l/repo/.git/worktrees/wt/hooks"
+for g in "$l/repo/.git" "$l/super/.git/modules/sm" "$l/repo/.git/worktrees/wt"; do
+  ln -s "$t/fora/gravado" "$g/hooks/post-merge"
+done
+while IFS='|' read -r d pasta; do
+  conferir "link para script em hooks, $d: aceito" aceita "$pasta" "$pasta"
+done <<EOF2
+repositório|$l/repo
+repositório com submódulo|$l/super
+submódulo|$l/super/sm
+worktree|$l/wt
+EOF2
+
+# Repositório com LFS e rebase parado num conflito, na raiz e num worktree.
+mkdir -p "$l/repo/.git/lfs/objects/ab/cd" "$l/repo/.git/lfs/tmp"
+echo dado >"$l/repo/.git/lfs/objects/ab/cd/abcd"
+divergir() { # pasta
+  git init -q -b main "$1"
+  echo a >"$1/f"; git -C "$1" add f; git -C "$1" commit -q -m a
+  git -C "$1" checkout -q -b agente/r; echo b >"$1/f"; git -C "$1" commit -q -a -m b
+  git -C "$1" checkout -q main; echo c >"$1/f"; git -C "$1" commit -q -a -m c
+}
+divergir "$l/rebase"; git -C "$l/rebase" worktree add -q "$l/rebase-wt" agente/r
+git -C "$l/rebase" checkout -q -b agente/raiz agente/r
+for pasta in rebase rebase-wt; do
+  git -C "$l/$pasta" rebase main >/dev/null 2>&1
+  conferir "$pasta: rebase em andamento" test -d "$(git -C "$l/$pasta" rev-parse --absolute-git-dir)/rebase-merge"
+  conferir "$pasta: aceito" aceita "$l/$pasta" "$l/$pasta"
+done
 
 # Repositório nu aberto direto: o safe.bareRepository=explicit do
 # jangada_git_seguro faz o git não o reconhecer, e ele abre como pasta sem git.
@@ -292,6 +376,10 @@ else
   for pasta in repo repo/sub clone wt wt-relativo super/sm super-esparso/sm nu/wt; do
     isolar "$l/$pasta" -- git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "de dentro"
     conferir "$pasta: abre e aceita commit" test "$(git -C "$l/$pasta" log -1 --format=%s 2>/dev/null)" = "de dentro"
+  done
+  for pasta in rebase rebase-wt; do
+    isolar "$l/$pasta" -- sh -c 'echo resolvido >f && git add f && GIT_EDITOR=true git -c user.name=t -c user.email=t@t rebase --continue'
+    conferir "$pasta: abre e conclui o rebase" test "$(git -C "$l/$pasta" show HEAD:f) $(git -C "$l/$pasta" log --format=%s | paste -sd' ')" = "resolvido b c a"
   done
   for pasta in nu sem-git ilegivel; do
     isolar "$l/$pasta" -- sh -c 'echo x >de-dentro'
