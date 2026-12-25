@@ -581,6 +581,44 @@ def caso_encerramento():
     rev.close()
 
 
+def caso_fim_lento():
+    # Relógio encurtado: toda espera de trava com prazo vence 20 vezes antes,
+    # e o 1 s de atraso na linha final equivale a 20 s de disco parado.
+    motorista = '''
+import os, runpy, sys, threading, time
+original, gravar = threading.Lock, os.write
+class Trava:
+    def __init__(self):
+        self.t = original()
+        self.release, self.locked = self.t.release, self.t.locked
+    def acquire(self, blocking=True, timeout=-1):
+        return self.t.acquire(blocking, timeout / 20 if timeout > 0 else timeout)
+    def __enter__(self):
+        return self.t.__enter__()
+    def __exit__(self, *a):
+        return self.t.__exit__(*a)
+def lento(fd, dados):
+    if b'"fase": "fim"' in dados:
+        open(sys.argv[1] + "/../gravando", "w").close()
+        time.sleep(1)
+    return gravar(fd, dados)
+threading.Lock, os.write = Trava, lento
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+'''
+    c = Caso('fim-lento', motorista=motorista)
+    con = c.conectar(c.py(OBEDIENTE, 'pid'))
+    c.esperar('pid')
+    trava = open(c.revisoes / 'travas-rodar/t.lock')
+    c.p.send_signal(signal.SIGTERM)
+    gravando = ate(lambda: (c.t / 'gravando').exists())
+    fcntl.flock(trava, fcntl.LOCK_EX)
+    yield 'a trava espera a linha final, por mais que ela demore', gravando and [
+        l['fase'] for l in c.linhas()] == ['inicio', 'fim']
+    yield 'depois dela o atendente sai', c.p.wait(5) == 0 and not c.s.exists()
+    con.close()
+
+
 def caso_sinal_na_criacao():
     # O sinal chega com o filho já criado e ainda não devolvido pelo Popen.
     motorista = '''

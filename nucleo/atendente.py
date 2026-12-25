@@ -622,8 +622,9 @@ def encerrar(pasta, executor):
     filhos.encerrar()
     if executor is not None:
         # Quem executa só larga a vaga depois da linha do fim; tomada aqui,
-        # ninguém começa outra. A trava do registro cai com o processo.
-        executor.ativa.acquire(timeout=5)
+        # ninguém começa outra. Sem prazo: a trava do registro cai com o
+        # processo, e sair antes liberaria um registro incompleto.
+        executor.ativa.acquire()
     for apagar, alvo in ((os.unlink, os.path.join(pasta, 'soquete')),
                          (os.unlink, os.path.join(pasta, 'rodar.sock')), (os.rmdir, pasta)):
         try:
