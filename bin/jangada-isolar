@@ -61,8 +61,8 @@
 # sempre criam outro isolamento. Sem o bwrap, recusa.
 #
 # Numa sessão de agente (JANGADA_SESSAO com cópia em revisoes/), fica aqui
-# fora um atendente da revisão, num soquete que aparece dentro em
-# /tmp/.jangada-atendente/soquete (JANGADA_VALIDAR_SOQUETE). O
+# fora um atendente da revisão (nucleo/atendente.py), num soquete que aparece
+# dentro em /tmp/.jangada-atendente/soquete (JANGADA_VALIDAR_SOQUETE). O
 # jangada-validar de dentro manda por ele só o sha da cabeça e a resposta ao
 # parecer anterior; a revisão roda
 # fora, com os metadados e o limite de rodadas de fora, e só fora se grava.
@@ -1136,8 +1136,8 @@ fi
 args+=(--ro-bind /dev/null /tmp/.jangada-sem-autoridade)
 
 # Atendente da revisão: numa sessão de agente com cópia protegida em
-# revisoes/, um processo aqui fora atende pelo soquete os pedidos do
-# jangada-validar de dentro. O pedido é um sha de 40 caracteres
+# revisoes/, um processo aqui fora, nucleo/atendente.py, atende pelo soquete os
+# pedidos do jangada-validar de dentro. O pedido é um sha de 40 caracteres
 # hexadecimais, numa linha, e a resposta ao parecer anterior, até 8 KiB de
 # UTF-8 sem caracteres de controle além da quebra de linha. Os dois vão como
 # argumentos, sem shell, a "jangada-validar --atendido", que confere se o sha
@@ -1156,103 +1156,8 @@ if ((!mostrar)) && [[ "$perfil" == agente && -z "${JANGADA_ISOLAR_FOTO:-}" ]] \
   fi
 fi
 if [[ -n "$atendente_pasta" ]]; then
-  exec {atendente_fd}< <(dados_travas_fechar; exec env -u JANGADA_ISOLADO python3 -c 'import json, os, re, signal, socket, subprocess, sys, threading, unicodedata
-pasta, sessao, validar, pai = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-for nome in os.listdir("/proc/self/fd"):
-    if int(nome) > 2:
-        try: os.close(int(nome))
-        except OSError: pass
-caminho = os.path.join(pasta, "soquete")
-servidor = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-servidor.bind(caminho)
-servidor.listen(8)
-servidor.settimeout(1)
-revisao = threading.Lock()
-conexoes = threading.BoundedSemaphore(8)
-filho = []
-TETO = 512 * 1024
-LIMITE = 41 + 8192
-
-def encerrar(*_):
-    for p in filho:
-        try: os.killpg(p.pid, signal.SIGTERM)
-        except OSError: pass
-    for f in (lambda: os.unlink(caminho), lambda: os.rmdir(pasta)):
-        try: f()
-        except OSError: pass
-    os._exit(0)
-
-def enviar(con, texto):
-    try: con.sendall(texto.encode())
-    except OSError: pass
-
-def atender(con):
-    try:
-        con.settimeout(5)
-        dados = b""
-        try:
-            while len(dados) <= LIMITE:
-                parte = con.recv(LIMITE + 1 - len(dados))
-                if not parte: break
-                dados += parte
-        except OSError:
-            return enviar(con, "RECUSADO pedido incompleto em 5 s\n")
-        if len(dados) > LIMITE:
-            enviar(con, "RECUSADO a resposta passa de 8 KiB\n")
-            # Fechar com bytes por ler manda RST, e a recusa se perde no cliente.
-            try:
-                for _ in range(64):
-                    if not con.recv(1024): break
-            except OSError:
-                pass
-            return
-        sha, _, resposta = dados.partition(b"\n")
-        if not re.fullmatch(rb"[0-9a-f]{40}", sha):
-            return enviar(con, "RECUSADO o pedido não é um sha de 40 caracteres hexadecimais\n")
-        try:
-            resposta = resposta.decode("utf-8")
-        except UnicodeDecodeError:
-            return enviar(con, "RECUSADO a resposta não é UTF-8 válido\n")
-        if any(c != "\n" and unicodedata.category(c) == "Cc" for c in resposta):
-            return enviar(con, "RECUSADO a resposta tem caracteres de controle além da quebra de linha\n")
-        argumentos = [validar, "--atendido", sha.decode()]
-        if resposta.strip():
-            argumentos += ["--resposta", resposta]
-        if not revisao.acquire(blocking=False):
-            return enviar(con, "OCUPADO\n")
-        try:
-            enviar(con, "ACEITO\n")
-            ambiente = dict(os.environ, JANGADA_SESSAO=sessao)
-            p = subprocess.Popen(argumentos, stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=ambiente, cwd="/",
-                                 start_new_session=True)
-            filho.append(p)
-            saida, erros = p.communicate()
-            filho.remove(p)
-        finally:
-            revisao.release()
-        codigo = p.returncode if 0 <= p.returncode <= 255 else 1
-        enviar(con, json.dumps({"codigo": codigo, "saida": saida[:TETO].decode("utf-8", "replace"),
-                                "erros": erros[-TETO:].decode("utf-8", "replace")}, ensure_ascii=False) + "\n")
-    finally:
-        con.close()
-        conexoes.release()
-
-signal.signal(signal.SIGTERM, encerrar)
-signal.signal(signal.SIGHUP, encerrar)
-signal.signal(signal.SIGINT, signal.SIG_IGN)
-print("pronto", flush=True)
-sys.stdout.close()
-while os.getppid() == pai:
-    try:
-        con, _ = servidor.accept()
-    except (socket.timeout, InterruptedError):
-        continue
-    if not conexoes.acquire(blocking=False):
-        con.close()
-        continue
-    threading.Thread(target=atender, args=(con,), daemon=True).start()
-encerrar()' "$atendente_pasta" "$atendente_sessao" "$JANGADA_CORE_PATH/bin/jangada-validar" "$$" </dev/null 2>/dev/null)
+  exec {atendente_fd}< <(dados_travas_fechar; exec env -u JANGADA_ISOLADO python3 -I -B "$JANGADA_CORE_PATH/nucleo/atendente.py" \
+    "$atendente_pasta" "$atendente_sessao" "$JANGADA_CORE_PATH/bin/jangada-validar" "$$" </dev/null 2>/dev/null)
   atendente_pid=$!
   if read -r -t 5 -u "$atendente_fd" pronto && [[ "$pronto" == pronto && -S "$atendente_pasta/soquete" ]]; then
     args+=(--ro-bind "$atendente_pasta" /tmp/.jangada-atendente

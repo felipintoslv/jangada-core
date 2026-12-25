@@ -36,8 +36,9 @@ erros_dos_pulados "$tmp"
 # falsos entram por nome, sem abrir o filtro de credenciais.
 export JANGADA_ISOLAR_AMBIENTE_MANTER="FALSO_DIR"
 # O bwrap também leva a pasta do soquete nos argumentos; o atendente é o python.
-atendente_vivo() { pgrep -f "^python3 -c import json, os, re, signal.* $tmp/run/jangada-isolar/atendente-" >/dev/null; }
-trap 'pkill -f "^python3 -c import json, os, re, signal.* $tmp/run/" 2>/dev/null; rm -rf "$tmp"' EXIT
+atendente_padrao="^python3 -I -B .*/nucleo/atendente\\.py $tmp/run/jangada-isolar/atendente-"
+atendente_vivo() { pgrep -f "$atendente_padrao" >/dev/null; }
+trap 'pkill -f "$atendente_padrao" 2>/dev/null; rm -rf "$tmp"' EXIT
 casa="$tmp/casa"
 estado="$casa/.local/state/jangada"
 F="$tmp/falso"
@@ -439,6 +440,40 @@ conferir "caso 13: contestações seguidas param no limite, sem chamar o revisor
   bash -c '[ "$1" = 4 ] && grep -q "limite de 4 rodadas" "$2" && [ "$3" = "$4" ]' _ \
   "$(rc k7)" "$F/k7.err" "$(chamadas)" "$antes"
 extra=()
+
+# Caso 14: importar o módulo não abre soquete, não fecha descritor, não troca
+# sinal e não escreve nada.
+cat >"$F/importar.py" <<'EOF'
+import contextlib, importlib.util, io, os, signal, sys, threading
+arquivo, pasta = sys.argv[1:]
+sys.argv = [arquivo, pasta, 't', '/bin/false', '1']
+os.open('/dev/null', os.O_RDONLY)
+def situacao():
+    return (sorted(os.listdir('/proc/self/fd')), sorted(os.listdir(pasta)), threading.active_count(),
+            [signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)])
+antes, saida = situacao(), io.StringIO()
+spec = importlib.util.spec_from_file_location('atendente', arquivo)
+modulo = importlib.util.module_from_spec(spec)
+with contextlib.redirect_stdout(saida):
+    spec.loader.exec_module(modulo)
+sys.exit(situacao() != antes or saida.getvalue() != '' or not callable(modulo.main))
+EOF
+mkdir "$tmp/importar"
+conferir "caso 14: importar nucleo/atendente.py não tem efeito" \
+  python3 -I -B "$F/importar.py" "$repo_jangada/nucleo/atendente.py" "$tmp/importar"
+
+# Caso 15: numa cópia do Core sem o módulo, a sessão abre com o aviso e sem o
+# soquete, e a pasta dele é apagada.
+mkdir "$tmp/core"
+cp -a "$repo_jangada"/{bin,agentes,nucleo,orquestracao,delegacao,provedores,validacao} "$tmp/core/"
+rm "$tmp/core/nucleo/atendente.py"
+(cd "$tmp/wt" && executar "$tmp" env "${limpar_ambiente[@]}" "${ambiente[@]}" JANGADA_CORE_PATH="$tmp/core" JANGADA_SESSAO=t \
+  "$tmp/core/bin/jangada-isolar" -- \
+  bash -c 'echo "soquete=${JANGADA_VALIDAR_SOQUETE:-nenhum}" >"$FALSO_DIR/m1.out"' </dev/null) 2>"$F/m1.err"; rc=$?
+conferir "caso 15: sem o módulo a sessão abre sem o soquete ($rc)" \
+  bash -c '[ "$1" = 0 ] && grep -qx "soquete=nenhum" "$2"' _ "$rc" "$F/m1.out"
+conferir "caso 15: sem o módulo sai o aviso" grep -q 'o atendente da revisão não abriu' "$F/m1.err"
+conferir "caso 15: sem o módulo não sobra processo nem pasta" sem_atendente_vivo
 
 # Caso 11, só com o bwrap: o agente não troca o soquete nem lê revisoes/.
 if ((real)); then
