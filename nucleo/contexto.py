@@ -1,6 +1,5 @@
 """Consultas explícitas do terminal; conteúdo repassado nunca é autorização."""
 
-import contextlib
 import json
 import os
 from pathlib import Path
@@ -10,39 +9,9 @@ import sys
 
 sys.dont_write_bytecode = True
 
-from sessoes import LIMITE, TEXTO_MAX, eh_sessao, nome_valido
-
-
-@contextlib.contextmanager
-def pasta_leitura(caminho):
-    try:
-        fd = os.open(caminho, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        fd = None
-    try:
-        yield fd
-    finally:
-        if fd is not None:
-            os.close(fd)
-
-
-def ler(fd, nome):
-    arquivo_fd = os.open(nome, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-    with os.fdopen(arquivo_fd, 'rb') as arquivo:
-        info = os.fstat(arquivo.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > LIMITE:
-            raise ValueError('Fonte deve ser regular e ter no máximo 1 MiB.')
-        bruto = arquivo.read(LIMITE + 1)
-    if len(bruto) > LIMITE:
-        raise ValueError('Fonte excedeu 1 MiB.')
-    return bruto.decode('utf-8')
-
-
-def objeto(fd, nome):
-    dados = json.loads(ler(fd, nome))
-    if not isinstance(dados, dict):
-        raise ValueError('Registro deve ser objeto JSON.')
-    return dados
+# objeto e pasta_leitura também são importados daqui por outros módulos.
+from pasta_sessao import ler, listar, objeto, pasta_leitura, registro, resolver  # noqa: F401
+from sessoes import LIMITE, TEXTO_MAX, nome_valido
 
 
 def campo(dados, nome):
@@ -61,27 +30,16 @@ def sessao_worktree(raiz, worktree):
         raise ValueError('Worktree deve ser caminho absoluto de até 4096 caracteres.')
     achadas = []
     quantidade = 0
-    with pasta_leitura(Path(raiz).resolve() / 'agentes') as fd:
-        if fd is not None:
-            with os.scandir(fd) as entradas:
-                for entrada in entradas:
-                    nome = entrada.name
-                    if not eh_sessao(nome):
-                        continue
-                    try:
-                        info = os.stat(nome, dir_fd=fd, follow_symlinks=False)
-                        if stat.S_ISDIR(info.st_mode):
-                            continue
-                        if not nome_valido(nome[:-5]):
-                            raise ValueError('Nome de sessão inválido.')
-                        dados = objeto(fd, nome)
-                    except FileNotFoundError:
-                        continue
-                    quantidade += 1
-                    if quantidade > 4096:
-                        raise ValueError('Consulta excedeu 4096 registros.')
-                    if campo(dados, 'worktree') == worktree:
-                        achadas.append(nome[:-5])
+    for sessao in listar(raiz):
+        # A resposta não tem campo de erro: registro ilegível pode ser o deste
+        # worktree, e a consulta recusa em vez de indicar outra sessão.
+        if sessao.erro is not None:
+            raise sessao.erro
+        quantidade += 1
+        if quantidade > 4096:
+            raise ValueError('Consulta excedeu 4096 registros.')
+        if campo(sessao.registro, 'worktree') == worktree:
+            achadas.append(sessao.nome)
     if len(achadas) > 1:
         raise ValueError('Worktree associado a várias sessões: ' + ', '.join(achadas))
     return {'versao': 1, 'sessao': achadas[0] if achadas else None}
@@ -137,10 +95,11 @@ def contexto_sessao(raiz, sessao):
                 except FileNotFoundError:
                     continue
 
-    with pasta_leitura(Path(raiz).resolve() / 'agentes') as fd:
+    with resolver(raiz, sessao) as pasta:
+        fd = pasta.fd
         if fd is not None:
             try:
-                tarefa = campo(objeto(fd, sessao + '.json'), 'tarefa')
+                tarefa = campo(registro(pasta, sessao), 'tarefa')
             except FileNotFoundError:
                 pass
             procurar(fd)
