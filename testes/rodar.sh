@@ -606,6 +606,35 @@ def caso_encerramento():
     rev.close()
 
 
+def caso_pedido_continuo():
+    # Módulo próprio, com o prazo de 5 s reduzido. A conexão falsa sempre tem
+    # bytes a entregar: o resultado não depende do ritmo da máquina.
+    outro = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(outro)
+    outro.PRAZO_PEDIDO = 0.3
+    linha = b'{"acao":"listar"}\n'
+
+    class Conexao:
+        def __init__(self, fim, pausa):
+            self.fim, self.pausa = time.monotonic() + fim, pausa
+
+        def settimeout(self, _):
+            pass
+
+        def recv(self, _):
+            time.sleep(self.pausa)
+            return linha if time.monotonic() >= self.fim else b' '
+
+    def ler(*args):
+        try:
+            return outro.ler_linha(Conexao(*args)).strip() == linha.strip()
+        except outro.Recusa as r:
+            return str(r)
+    yield 'envio contínuo que termina no prazo é aceito', ler(0.05, 0.0005) is True
+    yield 'envio contínuo não estende o prazo do pedido', ler(0.6, 0.0005) == 'pedido incompleto em 5 s'
+    yield 'linha completa entregue depois do prazo é recusada', ler(0, 0.4) == 'pedido incompleto em 5 s'
+
+
 def caso_fim_lento():
     # Relógio encurtado: toda espera de trava com prazo vence 20 vezes antes,
     # e o 1 s de atraso na linha final equivale a 20 s de disco parado.

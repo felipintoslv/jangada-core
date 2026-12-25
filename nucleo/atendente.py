@@ -299,12 +299,15 @@ def ler_linha(con):
     while b'\n' not in dados:
         if len(dados) >= LIMITE_PEDIDO:
             raise Recusa('o pedido passa de 16 KiB')
-        try:
-            con.settimeout(max(0.001, limite - time.monotonic()))
-            parte = con.recv(LIMITE_PEDIDO + 1 - len(dados))
-        except OSError:
-            parte = b''
-        if not parte:
+        parte, resta = b'', limite - time.monotonic()
+        if resta > 0:
+            try:
+                con.settimeout(resta)
+                parte = con.recv(LIMITE_PEDIDO + 1 - len(dados))
+            except OSError:
+                pass
+        # Também a linha completa que chegou depois do prazo é recusada.
+        if not parte or time.monotonic() > limite:
             raise Recusa('pedido incompleto em 5 s')
         dados += parte
     linha, _, resto = dados.partition(b'\n')
