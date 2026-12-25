@@ -127,39 +127,67 @@ listar() {
 # em "concluido" ou "aguardando" não é órfão: é resultado, e fica até alguém
 # encerrar a sessão no seletor ou até vencer o prazo.
 limpar_orfaos() {
-  local arq s vivas pid estado atualizado
+  local arq s vivas pasta rc=0
+  jangada_sessoes_conferir || rc=$?
+  if ((rc == 1)); then
+    echo "jangada-agentes: $JANGADA_ESTADO/sessoes não é uma pasta confiável (link, arquivo ou sem permissão); limpeza interrompida, nada foi apagado" >&2
+    return 1
+  fi
   vivas="$(sessoes_vivas)"
+  if ((rc == 0)); then
+    for pasta in "$JANGADA_ESTADO/sessoes"/*; do
+      [[ -e "$pasta" || -L "$pasta" ]] || continue
+      s="${pasta##*/}"
+      if [[ "$(jangada_pasta_sessao "$s")" != "$pasta" ]]; then
+        printf 'jangada-agentes: sessoes/%q ignorada na limpeza: nome inválido, link ou pasta sem permissão\n' "$s" >&2
+        continue
+      fi
+      arq="$pasta/$s.json"
+      # Pasta com o nome do registro: o rm falharia, e não é registro.
+      [[ -L "$arq" || ( -e "$arq" && ! -d "$arq" ) ]] || continue
+      limpar_orfao "$pasta" "$s" "$vivas"
+    done
+  fi
   for arq in "$estado_dir"/*.json; do
     eh_estado "$arq" || continue
     s="$(basename "$arq" .json)"
-    if grep -qxF "$s" <<<"$vivas"; then
-      continue
-    fi
-    pid="$(jq -r '.pid // empty' "$arq" 2>/dev/null || true)"
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
-      continue
-    fi
-    estado="$(jq -r '.estado // ""' "$arq" 2>/dev/null || true)"
-    atualizado="$(jq -r '.atualizado // ""' "$arq" 2>/dev/null || true)"
-    if guardado "$estado" "$atualizado"; then
-      continue
-    fi
-    # Sessão de agente (sem pid; o do par tem) que estava em andamento quando o
-    # tmux morreu: vira interrompida em vez de sumir, para o --restaurar.
-    if [[ -z "$pid" ]] && [[ "$estado" != interrompido ]] && restauravel "$arq"; then
-      marcar "$arq" interrompido "tmux encerrado com o agente em $estado"
-      continue
-    fi
-    rm -f "$arq"
+    # Vale sessoes/X, em qualquer estado: o registro antigo não é lido nem apagado.
+    [[ ! -e "$JANGADA_ESTADO/sessoes/$s" && ! -L "$JANGADA_ESTADO/sessoes/$s" ]] || continue
+    limpar_orfao "$estado_dir" "$s" "$vivas"
   done
 }
 
+# Uso: limpar_orfao PASTA SESSAO VIVAS
+limpar_orfao() {
+  local arq="$1/$2.json" registro pid estado atualizado
+  if grep -qxF -- "$2" <<<"$3"; then
+    return 0
+  fi
+  registro="$(jangada_ler_da_sessao "$1" "$2" "$2.json" || true)"
+  pid="$(jq -r '.pid // empty' <<<"$registro" 2>/dev/null || true)"
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+  estado="$(jq -r '.estado // ""' <<<"$registro" 2>/dev/null || true)"
+  atualizado="$(jq -r '.atualizado // ""' <<<"$registro" 2>/dev/null || true)"
+  if guardado "$estado" "$atualizado"; then
+    return 0
+  fi
+  # Sessão de agente (sem pid; o do par tem) que estava em andamento quando o
+  # tmux morreu: vira interrompida em vez de sumir, para o --restaurar.
+  if [[ -z "$pid" ]] && [[ "$estado" != interrompido ]] && restauravel "$registro"; then
+    marcar "$arq" interrompido "tmux encerrado com o agente em $estado"
+    return 0
+  fi
+  rm -f "$arq"
+}
+
 # Sessão que dá para reabrir: agente de terminal (o par não tem sessão no
-# tmux) com a pasta ainda no disco.
+# tmux) com a pasta ainda no disco. Recebe o texto do registro.
 restauravel() {
-  local arq="$1" agente dir
-  agente="$(jq -r '.agente // ""' "$arq" 2>/dev/null || true)"
-  dir="$(jq -r '.dir // ""' "$arq" 2>/dev/null || true)"
+  local agente dir
+  agente="$(jq -r '.agente // ""' <<<"$1" 2>/dev/null || true)"
+  dir="$(jq -r '.dir // ""' <<<"$1" 2>/dev/null || true)"
   [[ -n "$agente" && "$agente" != par && -n "$dir" && -d "$dir" ]]
 }
 
@@ -301,12 +329,17 @@ finally:
 # arquivo acontecem sem outro processo no meio, senão um sobrescreve o campo
 # que o outro acabou de gravar.
 marcar() {
-  local arq="$1" novo_estado="$2" nova_msg="$3" agora dir_arq
+  local arq="$1" novo_estado="$2" nova_msg="$3" agora dir_arq sessao
   dir_arq="$(dirname -- "$arq")"
+  sessao="$(basename -- "$arq" .json)"
   agora="$(jangada_data_iso)"
   _aplicar_marcar() {
     local anterior novo
-    anterior="$(ler_estado_seguro "$arq")" || return 1
+    if [[ "$dir_arq" == "$estado_dir" ]]; then
+      anterior="$(ler_estado_seguro "$arq")" || return 1
+    else
+      anterior="$(jangada_ler_da_sessao "$dir_arq" "$sessao" "$sessao.json")" || return 1
+    fi
     novo="$(jq --arg e "$novo_estado" --arg m "$nova_msg" --arg a "$agora" \
       '.estado = $e | .mensagem = $m | .atualizado = $a' <<<"$anterior" 2>/dev/null)" || return 1
     printf '%s\n' "$novo" | gravar_atomico "$arq" 2>/dev/null
@@ -350,9 +383,9 @@ pasta_restauravel() {
 # Protocolo refeito das fontes do repositório para a sessão restaurada, como o
 # jangada-agente monta: grava a cópia atômica (os.replace troca link simbólico
 # em vez de segui-lo) e preenche PROTOCOLO_ARQ e PROTOCOLO_TEXTO em memória, sem
-# reler da pasta agentes/ fora do isolamento.
+# reler da pasta da sessão fora do isolamento.
 refazer_protocolo() {
-  local s="$1" dir="$2" delegar="$3" revisor="$4" base texto
+  local s="$1" dir="$2" delegar="$3" revisor="$4" base texto pasta
   PROTOCOLO_ARQ=""
   PROTOCOLO_TEXTO=""
   [[ "${5:-}" == codex ]] && delegar=codex
@@ -368,14 +401,14 @@ refazer_protocolo() {
         -print -quit 2>/dev/null)" ]]; then
     partes+=("$JANGADA_CORE_PATH/agentes/perfis/protocolo-r.md")
   fi
-  [[ -d "$estado_dir" && ! -L "$estado_dir" ]] || return 1
+  pasta="$(jangada_pasta_sessao "$s")" && [[ -d "$pasta" ]] || return 1
   texto="$(cat "${partes[@]}" 2>/dev/null)" || return 1
   if ! command -v "$revisor" >/dev/null 2>&1; then
     texto+=$'\n\n'"$(printf 'Revisão indisponível: %s não instalado. Execute os testes obrigatórios e o jangada-validar. Informe a revisão pendente; não declare aprovação.' \
       "$revisor")"
   fi
-  printf '%s\n' "$texto" | gravar_atomico "$estado_dir/protocolo-$s.md" 2>/dev/null || return 1
-  PROTOCOLO_ARQ="$estado_dir/protocolo-$s.md"
+  printf '%s\n' "$texto" | gravar_atomico "$pasta/protocolo-$s.md" 2>/dev/null || return 1
+  PROTOCOLO_ARQ="$pasta/protocolo-$s.md"
   PROTOCOLO_TEXTO="$texto"
 }
 
@@ -434,7 +467,7 @@ marca_papel() {
 # a opção antiga JANGADA_AGENTE_ISOLAR=0. Estado que não passa na conferência é
 # recusado.
 restaurar() {
-  local s="$1" arq agente base dir conversa perfil worktree rev exe args delegar
+  local s="$1" arq pasta agente base dir conversa perfil worktree rev exe args delegar
   if [[ ! "$s" =~ ^[A-Za-z0-9_.-]+$ ]]; then
     echo "nome de sessão inválido: $s" >&2
     return 1
@@ -485,12 +518,19 @@ finally:os.close(df)
     trava_rest_fb="$trava_base/$s.lock.d"
     _jangada_trava_obter "$trava_rest_fb" || { trava_rest_fb=""; echo "jangada-agentes: falha ao travar $s" >&2; return 1; }
   fi
-  arq="$estado_dir/$s.json"
+  # Sob a trava da sessão, que quem muda a sessão de pasta também segura.
+  pasta="$(jangada_pasta_sessao "$s")" || { jangada_pasta_recusada jangada-agentes "$s"; return 1; }
+  arq="$pasta/$s.json"
   if "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null 8<&-; then
     return 0
   fi
-  [[ -f "$arq" && ! -L "$arq" ]] || { echo "sem estado para $s" >&2; return 1; }
-  restauravel "$arq" || { echo "$s não pode ser restaurada (ciclo em par, ou pasta ausente)" >&2; return 1; }
+  jangada_registro_existe "$pasta" "$s" && [[ ! -L "$arq" ]] || { echo "sem estado para $s" >&2; return 1; }
+  local registro
+  if ! registro="$(jangada_ler_da_sessao "$pasta" "$s" "$s.json")" && [[ "$pasta" != "$estado_dir" ]]; then
+    echo "$s: registro ilegível ou de outra sessão em $arq; nada foi executado" >&2
+    return 1
+  fi
+  restauravel "$registro" || { echo "$s não pode ser restaurada (ciclo em par, ou pasta ausente)" >&2; return 1; }
   recusa() { echo "$s: $1; nada foi executado" >&2; }
   _dividir_args() {
     local texto="$1" item fd pid
@@ -541,8 +581,16 @@ finally:
         os.close(fd)
 ' "$1" 2>/dev/null
   }
+  # Em sessoes/, o registro também não pode ser de outra sessão.
+  _ler_registro() {
+    if [[ "$pasta" == "$estado_dir" ]]; then
+      _ler_estado_seguro "$arq"
+    else
+      jangada_ler_da_sessao "$pasta" "$s" "$s.json"
+    fi
+  }
   local estado_json
-  estado_json="$(_ler_estado_seguro "$arq")" || { recusa "estado ilegível"; return 1; }
+  estado_json="$(_ler_registro)" || { recusa "estado ilegível"; return 1; }
   agente="$(jq -r '.agente // "" | tostring' <<<"$estado_json" 2>/dev/null)" || { recusa "estado ilegível"; return 1; }
   dir="$(jq -r '.dir // "" | tostring' <<<"$estado_json")"
   conversa="$(jq -r '.conversa // "" | tostring' <<<"$estado_json")"
@@ -796,8 +844,8 @@ finally:
     if "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null 8<&- 9<&-; then
       return 2
     fi
-    [[ -d "$estado_dir" && ! -L "$estado_dir" ]] || return 1
-    anterior="$(_ler_estado_seguro "$arq")" || return 1
+    [[ -d "$pasta" && ! -L "$pasta" ]] || return 1
+    anterior="$(_ler_registro)" || return 1
     agora="$(jangada_data_iso)"
     novo="$(jq --arg e iniciado --arg m restaurada --arg a "$agora" \
       '.estado = $e | .mensagem = $m | .atualizado = $a' <<<"$anterior" 2>/dev/null)" || return 1
@@ -814,7 +862,7 @@ finally:
     fi
   }
   local restaurar_rc=0
-  jangada_com_trava_dir "$estado_dir" _restaurar_sessao "$dir" || restaurar_rc=$?
+  jangada_com_trava_dir "$pasta" _restaurar_sessao "$dir" || restaurar_rc=$?
   if ((restaurar_rc == 2)); then
     return 0
   elif ((restaurar_rc != 0)); then
@@ -864,17 +912,21 @@ anterior() {
 }
 
 focar() {
-  local s="$1" rc=0
-  if [[ -f "$estado_dir/$s.json" ]] && ! "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null \
-     && restauravel "$estado_dir/$s.json"; then
+  local s="$1" rc=0 pasta registro=""
+  pasta="$(jangada_pasta_sessao "$s")" || { jangada_pasta_recusada jangada-agentes "$s"; return 1; }
+  if jangada_registro_existe "$pasta" "$s"; then
+    registro="$(jangada_ler_da_sessao "$pasta" "$s" "$s.json" || true)"
+  fi
+  if [[ -n "$registro" ]] && ! "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null \
+     && restauravel "$registro"; then
     restaurar "$s" >/dev/null || true
   fi
   if "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null; then
     registrar_foco "$s"
     # Com horário, para o painel; o foco.historico só guarda a ordem.
     jangada_registrar_evento "$s" \
-      "$(jq -r '(.raiz // .dir // "") | split("/") | last // ""' "$estado_dir/$s.json" 2>/dev/null || true)" \
-      "$(jq -r '.agente // ""' "$estado_dir/$s.json" 2>/dev/null || true)" foco
+      "$(jq -r '(.raiz // .dir // "") | split("/") | last // ""' <<<"$registro" 2>/dev/null || true)" \
+      "$(jq -r '.agente // ""' <<<"$registro" 2>/dev/null || true)" foco
   fi
   jangada_focar_janela "$s" || rc=$?
   ((rc == 1)) || return "$rc"
@@ -890,7 +942,7 @@ focar() {
 proximo() {
   local linhas atual i n alvo=""
   local -a fila=()
-  limpar_orfaos
+  limpar_orfaos || true
   linhas="$(listar)"
   # "atualizado" vem de date -Is, que ordena como texto.
   mapfile -t fila < <(
@@ -933,8 +985,8 @@ proximo() {
 # "=" (como o "-t =sessao:" do tmux) dispara a expansão de igual e o comando
 # morre antes de rodar, com "zsh:1: <nome da sessao>".
 previa() {
-  local s="$1" arq estado msg
-  arq="$estado_dir/$s.json"
+  local s="$1" pasta registro estado msg
+  pasta="$(jangada_pasta_sessao "$s")" || { jangada_pasta_recusada jangada-agentes "$s"; return 1; }
 
   # Sessão viva: o que está na tela do agente.
   if "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null; then
@@ -942,13 +994,17 @@ previa() {
     return 0
   fi
 
-  if [[ ! -f "$arq" ]]; then
+  if ! jangada_registro_existe "$pasta" "$s"; then
     echo "sem informação sobre $s"
     return 0
   fi
 
-  estado="$(jq -r '.estado // "?"' "$arq" 2>/dev/null || echo "?")"
-  msg="$(jq -r '.mensagem // ""' "$arq" 2>/dev/null || true)"
+  if ! registro="$(jangada_ler_da_sessao "$pasta" "$s" "$s.json")" && [[ "$pasta" != "$estado_dir" ]]; then
+    echo "registro ilegível ou de outra sessão: $pasta/$s.json"
+    return 0
+  fi
+  estado="$(jq -r '.estado // "?"' <<<"$registro" 2>/dev/null || echo "?")"
+  msg="$(jq -r '.mensagem // ""' <<<"$registro" 2>/dev/null || true)"
   echo "estado:   $estado"
   [[ -n "$msg" ]] && echo "mensagem: $msg"
   # Só a primeira linha da tarefa: o prompt de um ciclo em par tem dezenas de
@@ -957,10 +1013,10 @@ previa() {
     (if .ramo     then "ramo:     " + .ramo     else empty end),
     (if .worktree then "worktree: " + .worktree else empty end),
     (if .tarefa   then "tarefa:   " + ((.tarefa | split("\n") | .[0])[0:120]) else empty end)
-  ' "$arq" 2>/dev/null || true
+  ' <<<"$registro" 2>/dev/null || true
   local dica_x="encerra a sessão"
-  [[ -n "$(jq -r '.worktree // ""' "$arq" 2>/dev/null || true)" ]] && dica_x="remove o worktree e mantém o ramo"
-  if restauravel "$arq"; then
+  [[ -n "$(jq -r '.worktree // ""' <<<"$registro" 2>/dev/null || true)" ]] && dica_x="remove o worktree e mantém o ramo"
+  if restauravel "$registro"; then
     echo "(sem processo; Enter restaura, Alt+I integra, Ctrl+X $dica_x)"
   else
     echo "(sessão encerrada; Alt+I integra, Ctrl+X $dica_x)"
@@ -999,14 +1055,20 @@ previa() {
   fi
 
   # Último parecer pedido pelo agente com jangada-validar dentro do isolamento.
-  validacao="$(mais_recente "$estado_dir/validacao-$s-r")"
+  validacao="$(mais_recente "$pasta/validacao-$s-r")"
   if [[ -n "$validacao" ]]; then
     echo ""
     echo "--- $(basename "$validacao") ---"
     # O jangada-validar roda no processo do agente, e o parecer fica numa pasta
     # que ele pode gravar: é o que a sessão registrou, não prova de revisão.
     echo "(gravado pela própria sessão; o --integrar só aceita o parecer gravado fora do isolamento)"
-    head -60 "$validacao"
+    if [[ "$pasta" == "$estado_dir" ]]; then
+      head -60 "$validacao"
+    elif registro="$(jangada_ler_da_sessao "$pasta" "$s" "${validacao##*/}")"; then
+      head -60 <<<"$registro"
+    else
+      echo "(parecer ilegível: link, FIFO ou acima de 1 MiB)"
+    fi
   fi
 }
 
@@ -1194,7 +1256,7 @@ case "${1:-}" in
     while true; do
       clear
       printf 'AGENTES  (%s)\n\n' "$(date +%H:%M:%S)"
-      limpar_orfaos
+      limpar_orfaos || true
       linhas="$(listar)"
       if [[ -z "$linhas" ]]; then
         echo "nenhum agente ativo. SUPER+A abre Nova tarefa."
@@ -1263,7 +1325,7 @@ case "${1:-}" in
     exec python3 "$JANGADA_CORE_PY/nucleo/retencao.py" "$JANGADA_ESTADO" "$provedores" "$@" -- "${JANGADA_TMUX[@]}"
     ;;
   "")
-    limpar_orfaos
+    limpar_orfaos || true
     escolha="$(listar | awk -F'\t' '{printf "%s\t%s\t%s\n", $1, $2, $3}' | fzf \
       --delimiter '\t' --with-nth 1,2 --prompt 'agente > ' --reverse \
       --header 'Enter: abrir (ou restaurar)   Alt+I: integrar   Ctrl+X: fechar   Alt+L: limpar concluídos' \
