@@ -11,6 +11,8 @@ import unicodedata
 LIMITE = 65536
 NOME = re.compile(r"[A-Za-z0-9._-]+\Z")
 
+# O sufixo ctl cobre hyprctl, systemctl e semelhantes. Esses nomes ficam fora
+# da lista porque testes/fronteiras.sh recusa hyprctl em nucleo/.
 RECUSADOS = set("""sh bash zsh dash fish env xargs find git ssh scp rsync curl wget nc
 ncat socat sudo su doas pacman yay paru pip pip3 uv npm npx pnpm yarn cargo tmux
 bwrap docker podman chmod chown rm dd mkfs install.sh""".split())

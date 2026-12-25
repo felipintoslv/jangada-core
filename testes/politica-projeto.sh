@@ -356,6 +356,15 @@ mkdir -p "$tmp/config/jangada/projetos"
 politica_arq="$tmp/config/jangada/projetos/app.json"
 # Sem política, opções redutoras preservam comando e campos dos registros.
 abrir --agente agy --direto
+for pasta in agentes revisoes; do
+  for campo in politica_projeto mediacao politica_sessao politica_sha256; do
+    jqok --arg campo "$campo" 'has($campo) | not' "$estado/$pasta/app.json"
+  done
+done
+if tr '\0' '\n' <"$tmp/tmux.cmd" | grep -Fx -e --sem-mediacao -e --sem-politica-projeto; then
+  falha "sem política: comando contém opção redutora"
+  exit 1
+fi
 cp "$tmp/tmux.cmd" "$tmp/comando-base"
 jq 'del(.desde,.atualizado,.execucao)' "$estado/agentes/app.json" >"$tmp/estado-base"
 jq 'del(.desde,.execucao)' "$estado/revisoes/app.json" >"$tmp/revisao-base"
@@ -373,10 +382,24 @@ cp "$estado/revisoes/app--congelada.json" "$tmp/congelada"
 cat >"$tmp/bin/jangada-terminal" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$FALSO_DIR/terminal.args"
+[[ "${FALSO_TERMINAL_SO_REGISTRAR:-0}" != 1 ]] || exit 0
 shift 3
 exec "$@"
 EOF
 chmod +x "$tmp/bin/jangada-terminal"
+cat >"$tmp/bin/jangada-tarefas" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$FALSO_DIR/central.args"
+EOF
+chmod +x "$tmp/bin/jangada-tarefas"
+for opcao in --sem-mediacao --sem-politica-projeto; do
+  rm -f "$tmp/terminal.args" "$tmp/central.args"
+  rodar WAYLAND_DISPLAY=falso FALSO_TERMINAL_SO_REGISTRAR=1 \
+    "$core/bin/jangada-agente" --janela "$opcao"
+  grep -qx -- "$opcao" "$tmp/terminal.args"
+  test ! -e "$tmp/central.args"
+done
+ok "janela: cada opção sozinha chega ao terminal sem abrir a Central"
 antes=(WAYLAND_DISPLAY=falso)
 abrir --janela --agente agy --nome janela --sem-mediacao --sem-politica-projeto
 antes=()
@@ -414,7 +437,13 @@ for ponto in 1 2 3; do
     cmp "$tmp/congelada" "$estado/revisoes/app--congelada.json"
   done
 done
+for opcao in --sem-mediacao --sem-politica-projeto; do
+  antes=(FALSO_TMUX_JA_EXISTE_NA_TRAVA=3)
+  recusou_sem_restos "$opcao"
+  grep -q 'opções de política' "$tmp/saida"
+done
 antes=()
+ok "anexo tardio: opções recusadas sem worktree, ramo ou registros"
 ok "abertura: congelamento, homônimo, isolamento e anexo nos três pontos"
 
 # A configuração editada não participa da restauração; só a cópia protegida.
