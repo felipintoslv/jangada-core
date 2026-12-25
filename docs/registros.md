@@ -434,10 +434,14 @@ ficam apenas em `revisoes/SESSAO.json`, gravados pelo controlador na abertura.
 O hash usa JSON canônico, chaves ordenadas, separadores sem espaços e UTF-8.
 A restauração confere os dois campos juntos, o esquema, o hash e a raiz.
 Com política, também confere a pasta da sessão contra `worktree` ou `raiz`
-do registro protegido, nos três provedores. Não relê a configuração de
+do registro protegido, nos três provedores. O provedor e o perfil também
+precisam coincidir; perfil ausente equivale a vazio. Não relê a configuração de
 projeto nem aceita política da cópia gravável em `agentes/`.
-Registro protegido ausente mantém a compatibilidade com sessões antigas;
-registro existente ilegível, simbólico ou não regular impede restauração.
+Registro protegido ausente, ilegível, simbólico, não regular, maior que
+1 MiB ou com JSON inválido segue a restauração anterior, sem aplicar política.
+Só um registro legível com campos de política pode exigir sua conferência.
+Nesta etapa a política não concede execução; a futura execução exigirá
+registro protegido válido.
 
 
 - **Caminho:** `$JANGADA_ESTADO/agentes/SESSAO.json`.

@@ -54,7 +54,7 @@ def conferir(politica, raiz):
     p = dict(versao=1, mediacao=False, timeout_max_s=180, saida_max_bytes=262144, executar=[])
     p.update(politica)
     exigir(type(p["versao"]) is int and p["versao"] == 1, "versao deve ser 1")
-    exigir(texto(p["raiz"]) and p["raiz"], "raiz inválida")
+    exigir(texto(p["raiz"]) and os.path.isabs(p["raiz"]), "raiz deve ser caminho absoluto")
     exigir(os.path.realpath(p["raiz"]) == os.path.realpath(raiz),
            f"raízes diferentes: política {p['raiz']!r}; repositório {raiz!r}")
     exigir(type(p["mediacao"]) is bool, "mediacao deve ser booleana")
@@ -150,20 +150,27 @@ def conferir_congelada(registro):
     return True
 
 
-def conferir_registro(caminho, pasta):
+def conferir_registro(caminho, pasta, agente, perfil):
     try:
         fd = os.open(caminho, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return
+            with os.fdopen(fd, "rb", closefd=False) as arquivo:
+                dados = arquivo.read(1048577)
+            if len(dados) > 1048576:
+                return
+            r = decodificar(dados)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
         return
-    try:
-        exigir(stat.S_ISREG(os.fstat(fd).st_mode), "registro protegido não regular")
-        with os.fdopen(fd, "rb", closefd=False) as arquivo:
-            dados = arquivo.read(1048577)
-        exigir(len(dados) <= 1048576, "registro protegido excede 1 MiB")
-        r = decodificar(dados)
-    finally:
-        os.close(fd)
-    if conferir_congelada(r):
+    if type(r) is dict and conferir_congelada(r):
+        autor = r.get("agente")
+        exigir(texto(autor) and os.path.basename(autor.split(" ", 1)[0]) == agente,
+               "provedor da sessão difere do registro protegido")
+        exigir(r.get("perfil", "") == perfil,
+               "perfil da sessão difere do registro protegido")
         destino = r.get("worktree") or r["raiz"]
         exigir(texto(destino) and os.path.realpath(pasta) == os.path.realpath(destino),
                "pasta da sessão difere do registro protegido")
@@ -181,13 +188,15 @@ def main():
     congelada = sub.add_parser("conferir")
     congelada.add_argument("registro")
     congelada.add_argument("pasta")
+    congelada.add_argument("agente")
+    congelada.add_argument("perfil")
     args = parser.parse_args()
     try:
         if args.comando == "ler":
             print(json.dumps(ler(args.config, args.slug, args.raiz, args.sem_mediacao,
                                  args.sem_politica_projeto), ensure_ascii=False))
         else:
-            conferir_registro(args.registro, args.pasta)
+            conferir_registro(args.registro, args.pasta, args.agente, args.perfil)
     except RecursionError:
         print("política de projeto: JSON excede o limite de aninhamento", file=sys.stderr)
         return 1

@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory() as t:
     for slug in ("", ".", "..", "../app", "a/b", "a\n"):
         recusa(p.ler, config, slug, projeto)
     for obj in ([], {}, dict(politica, versao=True), dict(politica, versao=2),
-                dict(politica, extra=0), dict(politica, mediacao=1),
+                dict(politica, extra=0), dict(politica, raiz="."), dict(politica, mediacao=1),
                 dict(politica, raiz=str(Path(t)/"outro"))):
         gravar(obj)
         recusa(p.ler, config, "app", projeto)
@@ -145,7 +145,7 @@ with tempfile.TemporaryDirectory() as t:
         nova = p.ler(config, "app", projeto, sm, sp)["politica_sessao"]
         assert nova["mediacao"] == (not sm)
         assert bool(nova["executar"]) == (not sp)
-    registro = dict(congelada, raiz=str(projeto), worktree="")
+    registro = dict(congelada, raiz=str(projeto), worktree="", agente="claude")
     assert p.conferir_congelada(registro)
     gravar(politica)
     assert p.conferir_congelada(registro)
@@ -161,29 +161,33 @@ with tempfile.TemporaryDirectory() as t:
     recusa(p.conferir_congelada, ruim)
     protegido = Path(t)/"sessao.json"
     protegido.write_text(json.dumps(registro))
-    p.conferir_registro(protegido, projeto)
-    recusa(p.conferir_registro, protegido, Path(t)/"outro")
+    recusa(p.conferir_registro, protegido, projeto, "codex", "")
+    recusa(p.conferir_registro, protegido, projeto, "claude", "outro")
+    p.conferir_registro(protegido, projeto, "claude", "")
+    recusa(p.conferir_registro, protegido, Path(t)/"outro", "claude", "")
     protegido.write_text("{")
-    recusa(p.conferir_registro, protegido, projeto)
+    p.conferir_registro(protegido, projeto, "claude", "")
     protegido.unlink()
     protegido.symlink_to(arquivo)
-    recusa(p.conferir_registro, protegido, projeto)
+    p.conferir_registro(protegido, projeto, "claude", "")
     protegido.unlink()
     protegido.mkdir()
-    recusa(p.conferir_registro, protegido, projeto)
+    p.conferir_registro(protegido, projeto, "claude", "")
     protegido.rmdir()
     aninhado = b'['*2000 + b'0' + b']'*2000
     for comando, destino, argumentos in (
         ("ler", arquivo, [str(config), "app", str(projeto)]),
-        ("conferir", protegido, [str(protegido), str(projeto)]),
+        ("conferir", protegido, [str(protegido), str(projeto), "claude", ""]),
     ):
         destino.write_bytes(aninhado)
         resultado = subprocess.run(["python3", "-I", "-B", str(base/"nucleo/politica.py"),
                                    comando, *argumentos], capture_output=True, timeout=3)
-        assert resultado.returncode == 1
-        assert "política de projeto".encode() in resultado.stderr and b"Traceback" not in resultado.stderr, resultado.stderr
+        if comando == "ler":
+            assert resultado.returncode == 1
+            assert "política de projeto".encode() in resultado.stderr
+        assert b"Traceback" not in resultado.stderr, resultado.stderr
     protegido.unlink()
-    p.conferir_registro(protegido, projeto)
+    p.conferir_registro(protegido, projeto, "claude", "")
 print(f"ok: política, {n} recusas e conferências de padrões, redução e congelamento")
 PY
 
@@ -420,6 +424,35 @@ for provedor in claude codex agy; do
   cp "$tmp/estado" "$estado/agentes/app--congelada.json"
   rodar "$core/bin/jangada-agentes" --restaurar app--congelada || { cat "$tmp/saida"; exit 1; }
   test -e "$tmp/tmux.cmd"
+  for campo in agente perfil; do
+    if [[ "$campo" == agente ]]; then
+      trocado=claude
+      [[ "$provedor" != claude ]] || trocado=codex
+    else
+      trocado=outro-perfil
+    fi
+    jq --arg campo "$campo" --arg valor "$trocado" '.[$campo]=$valor' "$tmp/estado" >"$estado/agentes/app--congelada.json"
+    if rodar "$core/bin/jangada-agentes" --restaurar app--congelada; then falha "restauração aceitou troca de $campo"; fi
+    test ! -e "$tmp/tmux.cmd"
+    grep -q 'difere do registro protegido' "$tmp/saida"
+  done
+  cp "$tmp/estado" "$estado/agentes/app--congelada.json"
+  copia="$estado/revisoes/app--congelada.json"
+  if [[ "$provedor" != agy ]]; then
+  for tipo in ausente symlink pasta grande json; do
+    rm -f "$copia"
+    case "$tipo" in
+      ausente) ;;
+      symlink) ln -s "$tmp/congelada" "$copia" ;;
+      pasta) mkdir "$copia" ;;
+      grande) truncate -s 1048577 "$copia" ;;
+      json) printf '{' >"$copia" ;;
+    esac
+    rodar "$core/bin/jangada-agentes" --restaurar app--congelada || { cat "$tmp/saida"; exit 1; }
+    test -e "$tmp/tmux.cmd"
+    if [[ "$tipo" == pasta ]]; then rmdir "$copia"; fi
+  done
+  fi
   for campo in politica_sessao politica_sha256; do
     jq --arg campo "$campo" 'del(.[$campo])' "$tmp/congelada" >"$estado/revisoes/app--congelada.json"
     if rodar "$core/bin/jangada-agentes" --restaurar app--congelada; then falha "restauração aceitou par incompleto"; fi
@@ -428,7 +461,7 @@ for provedor in claude codex agy; do
   jq '.politica_sha256="adulterado"' "$tmp/congelada" >"$estado/revisoes/app--congelada.json"
   if rodar "$core/bin/jangada-agentes" --restaurar app--congelada; then falha "restauração aceitou hash"; fi
   test ! -e "$tmp/tmux.cmd"
-  cp "$tmp/congelada" "$estado/revisoes/app--congelada.json"
+  jq --arg agente "$provedor" '.agente=$agente | del(.modelos_tarefa)' "$tmp/congelada" >"$estado/revisoes/app--congelada.json"
   mkdir -p "$tmp/outro/app"
   jq --arg dir "$tmp/outro/app" '.dir=$dir' "$tmp/estado" >"$estado/agentes/app--congelada.json"
   if rodar "$core/bin/jangada-agentes" --restaurar app--congelada; then falha "restauração aceitou outra pasta"; fi

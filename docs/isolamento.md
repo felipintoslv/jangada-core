@@ -729,7 +729,7 @@ Exemplo mínimo:
 {"versao":1,"raiz":"/caminho/absoluto/do/projeto"}
 ```
 
-`raiz` é obrigatória e precisa resolver para a raiz do repositório.
+`raiz` é obrigatória, absoluta e precisa resolver para a raiz do repositório.
 Projetos homônimos com raízes diferentes são recusados antes da criação
 da sessão. JSON precisa ser UTF-8 estrito, sem chaves repetidas ou desconhecidas.
 Os campos opcionais são `mediacao` (booleano, padrão `false`),

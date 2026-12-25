@@ -553,7 +553,7 @@ finally:
   base="$(basename -- "${agente%% *}" 2>/dev/null || true)"
   [[ "$base" =~ ^(claude|agy|codex)$ ]] || { recusa "agente inválido no estado"; return 1; }
   local modelos_tarefa='{}' copia="$JANGADA_ESTADO/revisoes/$s.json"
-  python3 -I -B "$JANGADA_CORE_PATH/nucleo/politica.py" conferir "$copia" "$dir" 8<&- 9<&- \
+  python3 -I -B "$JANGADA_CORE_PATH/nucleo/politica.py" conferir "$copia" "$dir" "$base" "$perfil" 8<&- 9<&- \
     || { recusa "política ou registro protegido inválido"; return 1; }
   # Autor agy com registro protegido: pasta e perfil também saem dele. A pasta
   # é a que o isolamento libera para escrita, e o ambiente do perfil pode
