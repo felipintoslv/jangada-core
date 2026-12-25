@@ -850,8 +850,13 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
 - No agy 1.5.30, sem terminal, `--settings` com `permissions.allow` substitui
   a lista do `settings.json` da conta só naquela sessão, sem gravar nela; o
   formato é `command(git add)`. Sem ele, a sessão herda as permissões
-  pessoais acumuladas. A lista do autor fica só em
-  `jangada_agy_permissoes_argumentos`. O modo com terminal não foi homologado.
+  pessoais acumuladas. A lista do autor fica em
+  `jangada_agy_permissoes_argumentos` e se repete em `P1_GIT` e `P1_SIMPLES`
+  de `nucleo/hook_agy.py`, que marcam `fora_da_lista`; mude as duas juntas, o
+  `testes/hook-agy.sh` compara. O `jangada-rodar` está nela porque o atendente
+  decide pela política congelada; `jangada-validar`, `jangada-delegar` e
+  `jangada-filtrar` ficam fora e perguntam. O modo com terminal ainda não foi
+  homologado com o agy real, e o `jangada-rodar` não foi sondado nele.
 - O agy não tem opção de instrução de sistema: o protocolo do autor vai na
   primeira mensagem (`--prompt-interactive`) e fica na conversa. Pergunta por
   `ask_question` aparece como `aguardando`. Pedido de permissão não: o

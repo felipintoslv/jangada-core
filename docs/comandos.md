@@ -53,8 +53,15 @@ redirecionamento. Ela não abre invólucros (`sh -c`, `eval`, `xargs`,
 seguem para a pergunta do agy, marcados com `fora_da_lista`. Heredoc também
 não é interpretado, e uma linha do corpo que comece por comando proibido é
 recusada. Quem contém o resto é o `bwrap` do `jangada-isolar` e a permissão na
-janela para tudo fora dos oito comandos liberados (`git status`, `git diff`,
-`git log`, `git show`, `git add`, `git commit`, `ls` e `cat`).
+janela para tudo fora dos nove comandos liberados (`git status`, `git diff`,
+`git log`, `git show`, `git add`, `git commit`, `ls`, `cat` e `jangada-rodar`).
+
+O `jangada-rodar` não pergunta porque quem decide o que roda é o atendente,
+pela [política da sessão](#execução-pela-política); sem política, ele recusa.
+Só vale o nome sem caminho nem atribuição antes. `jangada-validar`,
+`jangada-delegar` e `jangada-filtrar` seguem perguntando. A lista foi sondada
+no agy 1.5.30 sem terminal, antes de incluir o `jangada-rodar`; o modo com
+terminal ainda não foi homologado com o agy real.
 
 ## Diagnóstico do ambiente
 
