@@ -33,6 +33,40 @@ Texto repassado não é autorização; a consulta nunca inclui `revisoes/`.
 `jangada-agentes --coordenadores-json` lista os coordenadores da seção 7 e
 as tarefas de cada um, lidas das cópias `revisoes/SESSAO.json`.
 
+### sessoes/SESSAO/ (lida, ainda não criada)
+
+Desde 25/12/2026, os leitores em Python procuram os registros da sessão X
+primeiro em `$JANGADA_ESTADO/sessoes/X/`. Nenhum comando cria essa pasta
+ainda; sem ela, todos leem `agentes/`, como antes. O destino é cada agente
+isolado ver só a pasta da própria sessão. A regra fica num só lugar,
+`nucleo/pasta_sessao.py`, que não cria, não grava e não apaga.
+
+- **Conteúdo:** os arquivos que hoje levam o nome da sessão em `agentes/`,
+  com os mesmos nomes: `X.json`, `prompt-X.md`, `protocolo-X.md`,
+  `validacao-X-rN.*` e `validacao-X.aprovado`. Continuam só em `agentes/`:
+  `projetos/`, `runtime/`, `implementacoes/`, as travas e `foco.historico`.
+- **Nos dois lugares:** vale `sessoes/X`, uma vez na lista. Se ela existe sem
+  `X.json`, a sessão não tem registro aberto; o arquivo antigo não é usado.
+- **Só X.json vale em `sessoes/X/`**, e o campo `sessao` dele precisa ser X.
+  O agente X grava nessa pasta, então `Y.json` posto ali é ignorado.
+- **Link, FIFO ou outro tipo** em `sessoes/X` ou `X.json` é erro da sessão X,
+  sem volta a `agentes/`. Em `sessoes`, é erro da consulta inteira.
+- **`--sessao-worktree-json`** recusa quando algum registro é ilegível, nos
+  dois lugares: a resposta não tem campo de erro.
+- **`jangada-projeto consultar`** traz o erro de cada sessão em `erros`; com
+  filtro de projeto, registro ilegível que não se sabe de quem é não entra,
+  como em `agentes/`.
+- **`jangada-projeto reassociar`** olha os dois lugares em separado e recusa
+  também com `sessoes/X` ilegível, sem registro ou sem `raiz` absoluta.
+- **`--observacao-json`** inclui `sessoes/` e cada `sessoes/X`, sem listar o
+  conteúdo delas. Sem `sessoes/`, a lista não muda e a criação da pasta não
+  é observada.
+- **Evidências** (`revisoes/inicios/`, `revisoes/arquivo/`): as chaves dos
+  documentos continuam `agentes/NOME`, venham de onde vierem.
+
+Ainda leem só `agentes/`: os comandos de `bin/`, os hooks,
+`nucleo/sessoes.py`, `nucleo/hook_agy.py` e a delegação.
+
 ## 1. validar.jsonl
 
 Desde a Fase 4 da evolução 2.0, `execucao` é opcional nos eventos de sessão,
@@ -1126,8 +1160,9 @@ bordas para conferir assinaturas não entra nessas contagens.
 - **Prova de encerramento:** arquivo íntegro da sessão em
   `revisoes/arquivo/`, sem pendências; linha com `fim` no
   `consumo-tarefas.jsonl` há mais de N dias (padrão 30); nenhuma cópia
-  `revisoes/SESSAO.json` nem `agentes/SESSAO.json`; nenhuma sessão viva no
-  tmux; nenhum dado alterado mais de uma hora depois do `fim`. Registros que
+  `revisoes/SESSAO.json` nem `agentes/SESSAO.json`; nenhuma pasta
+  `sessoes/SESSAO`, com ou sem registro; nenhuma sessão viva no tmux;
+  nenhum dado alterado mais de uma hora depois do `fim`. Registros que
   o agente grava (`agentes/`, `validar.jsonl` do estado, `eventos-agentes.jsonl`)
   não provam nada. Sessão sem as provas fica no grupo "sem prova de
   encerramento" da listagem, só para informar, com uma linha por entrada:
@@ -1158,8 +1193,8 @@ bordas para conferir assinaturas não entra nessas contagens.
   só para decidir o dono dessa pasta: arquivo em `revisoes/arquivo/` com
   esse nome de sessão, com ou sem pendências; qualquer linha do consumo
   com essa sessão, com ou sem `fim`; cópia de estado; sessão viva no tmux;
-  `fim-NOME.log` ou `validacao-NOME-rN.*` em `agentes/`; rodada em
-  `revisoes/`; `revisoes/inicios/NOME`; `provedores/*/NOME`; e o nome
+  `sessoes/NOME`; `fim-NOME.log` ou `validacao-NOME-rN.*` em `agentes/`;
+  rodada em `revisoes/`; `revisoes/inicios/NOME`; `provedores/*/NOME`; e o nome
   inteiro em qualquer linha de registro `.jsonl` da raiz do estado
   (`eventos-agentes.jsonl`, `validar.jsonl`, `delegacoes.jsonl`,
   `consumo-tarefas.jsonl` e outro que surgir) ou do
@@ -1182,6 +1217,8 @@ bordas para conferir assinaturas não entra nessas contagens.
     estado (exclusive) e a área (inclusive) que seja ponto de montagem ou
     esteja em outro dispositivo: o `--aplicar` recusa. A mesma conferência
     vale na reconferência e na remoção.
+  - `sessoes/` que é link ou não se lê: toda sessão conta como aberta. A
+    limpeza não apaga nada em `sessoes/`.
   - Consulta ao tmux que falha recusa a limpeza; só a falta comprovada de
     servidor vale como nenhuma sessão viva.
   - Entrada que não se mede (link, montagem, permissão) mantém todos os dados
