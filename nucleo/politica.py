@@ -30,8 +30,11 @@ def objeto(pares):
 
 
 def decodificar(dados):
-    return json.loads(dados.decode("utf-8"), object_pairs_hook=objeto,
-                      parse_constant=lambda valor: exigir(False, f"valor inválido: {valor}"))
+    try:
+        return json.loads(dados.decode("utf-8"), object_pairs_hook=objeto,
+                          parse_constant=lambda valor: exigir(False, f"valor inválido: {valor}"))
+    except RecursionError as erro:
+        raise ValueError("JSON excede o limite de aninhamento") from erro
 
 
 def texto(valor):
@@ -100,8 +103,8 @@ def seguro(fd, pasta=False):
 def ler(config, slug, raiz, sem_mediacao=False, sem_politica=False):
     exigir(isinstance(slug, str) and NOME.fullmatch(slug) and slug not in (".", ".."), "slug inválido")
     try:
-        cf = os.open(os.fspath(config).rstrip("/") or "/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except FileNotFoundError:
+        cf = os.open(config, os.O_RDONLY | os.O_DIRECTORY)
+    except (FileNotFoundError, NotADirectoryError):
         return {}
     try:
         try:
@@ -109,6 +112,7 @@ def ler(config, slug, raiz, sem_mediacao=False, sem_politica=False):
         except FileNotFoundError:
             return {}
         try:
+            seguro(cf, pasta=True)
             seguro(df, pasta=True)
             try:
                 fd = os.open(slug + ".json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=df)
@@ -184,6 +188,9 @@ def main():
                                  args.sem_politica_projeto), ensure_ascii=False))
         else:
             conferir_registro(args.registro, args.pasta)
+    except RecursionError:
+        print("política de projeto: JSON excede o limite de aninhamento", file=sys.stderr)
+        return 1
     except (OSError, ValueError, TypeError) as erro:
         print(f"política de projeto: {erro}", file=sys.stderr)
         return 1

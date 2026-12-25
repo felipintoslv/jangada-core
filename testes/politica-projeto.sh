@@ -29,6 +29,21 @@ def recusa(funcao, *args):
         return
     raise AssertionError(f"recusa esperada: {args!r}")
 
+# Algumas versões do Python decodificam listas profundas sem recursão.
+loads_original = p.json.loads
+def recursao(*args, **kwargs):
+    raise RecursionError()
+try:
+    p.json.loads = recursao
+    try:
+        p.decodificar(b"{}")
+    except ValueError as erro:
+        assert "aninhamento" in str(erro)
+    else:
+        raise AssertionError("RecursionError deveria virar erro de política")
+finally:
+    p.json.loads = loads_original
+
 with tempfile.TemporaryDirectory() as t:
     config = Path(t) / "config"
     projeto = Path(t) / "app"
@@ -102,8 +117,18 @@ with tempfile.TemporaryDirectory() as t:
     pasta.mkdir()
     link = Path(t)/"config-link"
     link.symlink_to(config, target_is_directory=True)
+    assert p.ler(link, "app", projeto) == {}
+    pasta.rmdir()
+    assert p.ler(link, "app", projeto) == {}
+    pasta.mkdir()
+    gravar(politica)
+    assert p.ler(link, "app", projeto) == p.ler(config, "app", projeto)
+    config.chmod(0o722)
     recusa(p.ler, link, "app", projeto)
-    recusa(p.ler, str(link)+"/", "app", projeto)
+    config.chmod(0o700)
+    nao_pasta = Path(t)/"config-arquivo"
+    nao_pasta.touch()
+    assert p.ler(nao_pasta, "app", projeto) == {}
     gravar(politica)
     uid_original = os.getuid
     try:
@@ -147,6 +172,17 @@ with tempfile.TemporaryDirectory() as t:
     protegido.mkdir()
     recusa(p.conferir_registro, protegido, projeto)
     protegido.rmdir()
+    aninhado = b'['*2000 + b'0' + b']'*2000
+    for comando, destino, argumentos in (
+        ("ler", arquivo, [str(config), "app", str(projeto)]),
+        ("conferir", protegido, [str(protegido), str(projeto)]),
+    ):
+        destino.write_bytes(aninhado)
+        resultado = subprocess.run(["python3", "-I", "-B", str(base/"nucleo/politica.py"),
+                                   comando, *argumentos], capture_output=True, timeout=3)
+        assert resultado.returncode == 1
+        assert "política de projeto".encode() in resultado.stderr and b"Traceback" not in resultado.stderr, resultado.stderr
+    protegido.unlink()
     p.conferir_registro(protegido, projeto)
 print(f"ok: política, {n} recusas e conferências de padrões, redução e congelamento")
 PY
