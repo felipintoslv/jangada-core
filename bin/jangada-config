@@ -603,6 +603,11 @@ jangada_git_da_pasta() {
               packed-refs index; do
     nomes+=("$comum" "$nome")
   done
+  # Arquivos que o git regrava no lugar, seguindo o link (medido no git 2.98).
+  # HEAD, ORIG_HEAD e as outras pseudo-refs são trocados por rename.
+  for nome in index FETCH_HEAD COMMIT_EDITMSG MERGE_MSG MERGE_MODE MERGE_RR SQUASH_MSG info/sparse-checkout; do
+    nomes+=("$gitdir" "$nome")
+  done
   if [[ "$gitdir" != "$comum" ]]; then
     for nome in commondir gitdir config.worktree; do nomes+=("$gitdir" "$nome"); done
     ramo="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
@@ -619,10 +624,13 @@ jangada_git_da_pasta() {
       return 1
     done
   done
-  # Refs e logs, até o último nível: o agente grava neles e no HEAD do worktree.
-  # Um link levaria para fora a montagem gravável da pasta do ramo ou o que o
-  # git branch do jangada-agente, que roda fora, grava na ref e no log.
-  alvo="$(find "$comum/refs" "$comum/logs" -type l -print -quit 2>/dev/null)" || true
+  # Refs, logs e o estado de um rebase ou cherry-pick, até o último nível: o
+  # agente grava neles e no HEAD do worktree. Um link levaria para fora a
+  # montagem gravável da pasta do ramo ou o que grava o git que roda fora: o
+  # branch do jangada-agente e o rebase do jangada-agente-fim. Um worktree tem
+  # os próprios logs e refs, além dos comuns.
+  alvo="$(find "$comum/refs" "$comum/logs" "$gitdir/refs" "$gitdir/logs" "$gitdir/rebase-merge" \
+    "$gitdir/rebase-apply" "$gitdir/sequencer" -type l -print -quit 2>/dev/null)" || true
   if [[ -n "$alvo" ]]; then
     _jangada_git_recusa "$pasta" "$alvo é link para $(readlink -- "$alvo")"
     return 1
