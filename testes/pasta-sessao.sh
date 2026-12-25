@@ -26,7 +26,7 @@ cp -R agentes bin delegacao nucleo orquestracao provedores testes validacao "$nu
 sed -i '/^def isolado():$/a\    return False' "$nucleo_teste/orquestracao/confianca.py"
 
 while IFS= read -r nome; do unset "$nome"; done < <(compgen -e | grep '^JANGADA_')
-unset TMUX HYPRLAND_INSTANCE_SIGNATURE
+unset TMUX HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY DISPLAY
 export HOME="$tmp/casa" XDG_STATE_HOME="$tmp/state" XDG_CONFIG_HOME="$tmp/config" XDG_RUNTIME_DIR="$tmp/runtime"
 export GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t

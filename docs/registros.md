@@ -35,12 +35,13 @@ as tarefas de cada um, lidas das cópias `revisoes/SESSAO.json`.
 
 ### sessoes/SESSAO/ (lida, ainda não criada)
 
-Desde 25/12/2026, o Core procura e altera os registros da sessão X primeiro em `$JANGADA_ESTADO/sessoes/X/`. Nenhum comando cria essa pasta
-ainda; sem ela, todos usam `agentes/`, como antes. O destino é cada agente
-isolado ver só a pasta da própria sessão. A regra está em
-`nucleo/pasta_sessao.py`, que não cria, não grava e não apaga, e em
-`jangada_pasta_sessao`, de `bin/jangada-config`, para os comandos e os hooks.
-`testes/pasta-sessao.py` confere que as duas dão a mesma resposta.
+Desde 25/12/2026, o Core procura e altera os registros da sessão X primeiro
+em `$JANGADA_ESTADO/sessoes/X/`. Nenhum comando cria essa pasta ainda; sem
+ela, todos usam `agentes/`, como antes. O destino é cada agente isolado ver
+só a pasta da própria sessão. A regra está em `nucleo/pasta_sessao.py`, que
+não cria, não grava e não apaga, e em `jangada_pasta_sessao`, de
+`bin/jangada-config`, para os comandos e os hooks. `testes/pasta-sessao.py`
+confere que as duas dão a mesma resposta.
 
 - **Conteúdo:** os arquivos que hoje levam o nome da sessão em `agentes/`,
   com os mesmos nomes: `X.json`, `prompt-X.md`, `protocolo-X.md`,
