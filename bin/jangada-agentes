@@ -322,12 +322,14 @@ marcar() {
 # isolamento: sem esta conferência, ele se mudaria para a instalação do
 # jangada ou para a configuração do usuário. Vale um worktree do jangada, uma
 # pasta dentro de JANGADA_PROJETOS ou a raiz de outro repositório git fora das
-# pastas de configuração e de estado. Imprime o caminho resolvido.
+# pastas de configuração e de estado. O git da pasta tem de ser dela. Imprime o
+# caminho resolvido ou, com saída 2, o motivo da recusa do git.
 pasta_restauravel() {
   local d="$1" real raiz p
   [[ -n "$d" && "$d" == /* && "$d" != *[[:cntrl:]]* ]] || return 1
   real="$(realpath -e -- "$d" 2>/dev/null)" || return 1
   [[ -d "$real" && "$real" != *[[:cntrl:]]* ]] || return 1
+  jangada_git_da_pasta "$real" || { printf '%s\n' "$JANGADA_GIT_MOTIVO"; return 2; }
   for p in "$JANGADA_WORKTREES" "$JANGADA_PROJETOS"; do
     [[ -n "$p" ]] || continue
     p="$(realpath -m -- "$p")" || continue
@@ -601,8 +603,15 @@ finally:
     recusa "id de conversa inválido no estado"
     return 1
   fi
-  dir="$(pasta_restauravel "$dir")" \
-    || { recusa "pasta fora de JANGADA_WORKTREES e de JANGADA_PROJETOS, ou que não é repositório git"; return 1; }
+  local pasta_rc=0
+  dir="$(pasta_restauravel "$dir")" || pasta_rc=$?
+  if ((pasta_rc == 2)); then
+    recusa "$dir"
+    return 1
+  elif ((pasta_rc)); then
+    recusa "pasta fora de JANGADA_WORKTREES e de JANGADA_PROJETOS, ou que não é repositório git"
+    return 1
+  fi
   if [[ -n "$rev" && ! "$rev" =~ ^(claude|agy|codex)$ ]]; then
     recusa "revisor inválido no estado"
     return 1
