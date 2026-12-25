@@ -557,6 +557,15 @@ limpar() {
   flock -w 15 "$trava_revisoes" || { echo "revisão ocupada; encerramento adiado" >&2; return 1; }
   # Parar o agente não apaga os documentos nem o trabalho produzido.
   "${JANGADA_TMUX[@]}" kill-session -t "=$s" 2>/dev/null || true
+  # O atendente de uma sessão com regras de execução segura esta trava até
+  # gravar o fim do que rodava. Segura aqui, nenhum outro grava no registro
+  # entre a cópia e a remoção. O arquivo só existe se a sessão teve regras.
+  local trava_rodar="" arq_trava="$JANGADA_ESTADO/revisoes/travas-rodar/$s.lock"
+  if [[ -e "$arq_trava" || -L "$arq_trava" ]]; then
+    [[ -f "$arq_trava" && ! -L "$arq_trava" && ! -L "${arq_trava%/*}" ]] && exec {trava_rodar}<"$arq_trava" \
+      && flock -w 15 "$trava_rodar" \
+      || { echo "encerramento bloqueado: o atendente da sessão ainda segura o registro de execuções; evidências originais mantidas" >&2; return 1; }
+  fi
   # O histórico protegido é publicado e conferido antes de qualquer remoção.
   # Falha de leitura, integridade, espaço ou publicação mantém os originais.
   local arquivo_historico
@@ -616,7 +625,10 @@ limpar() {
     [[ "${parecer#"$JANGADA_ESTADO/revisoes/validacao-$s-r"}" =~ ^[0-9]+\.md$ ]] && rm -f "$parecer"
   done
   rm -f "$JANGADA_ESTADO/revisoes/validacao-$s.aprovado" "$JANGADA_ESTADO/revisoes/validacao-$s.erros" \
-    "$JANGADA_ESTADO/revisoes/$s.json"
+    "$JANGADA_ESTADO/revisoes/execucoes-$s.jsonl" "$JANGADA_ESTADO/revisoes/$s.json"
+  # Um gancho pode deixar processo vivo, que herdaria as travas.
+  [[ -z "$trava_rodar" ]] || exec {trava_rodar}<&-
+  exec {trava_revisoes}<&-
   echo "sessão encerrada: $s"
   # Só depois do branch -d: assinar reescreve os commits do ramo, e o git
   # deixaria de vê-lo como mesclado.

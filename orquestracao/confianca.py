@@ -229,6 +229,9 @@ def arquivar(estado, sessao):
         fixos = [pasta / (sessao + '.json'), pasta / ('validacao-' + sessao + '.aprovado')]
         if nome == 'agentes':
             fixos += [pasta / ('prompt-' + sessao + '.md'), pasta / ('protocolo-' + sessao + '.md')]
+        else:
+            # Só o de revisoes/: um homônimo em agentes/ seria do executor.
+            fixos.append(pasta / ('execucoes-' + sessao + '.jsonl'))
         rodadas = [p for p in pasta.glob('validacao-' + sessao + '-r*') if re.fullmatch(
             r'validacao-' + re.escape(sessao) + r'-r[0-9]+\..+', p.name)]
         for caminho in sorted(set(fixos + rodadas)):
