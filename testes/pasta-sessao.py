@@ -30,6 +30,7 @@ import contexto  # noqa: E402
 import observacao  # noqa: E402
 import projetos  # noqa: E402
 import rodadas  # noqa: E402
+import sessoes  # noqa: E402
 import ultimo_turno  # noqa: E402
 
 CONVERSA = '11111111-2222-3333-4444-%012d'
@@ -564,6 +565,52 @@ class RegraEmShell(Base):
         self.estado.unlink()
         self.estado.write_text('')
         self.assertEqual(self.comparar('x'), [('1', '')])
+
+
+class ListaDeSessoes(Base):
+    def selecionar(self, estrito, vivas=()):
+        return {s['nome']: s for s in
+                sessoes.selecionar(str(self.agentes), list(vivas), 24, 168, estrito, str(self.estado))}
+
+    def test_junta_os_dois_lugares(self):
+        self.gravar(self.agentes, 'x')
+        self.gravar(self.agentes, 'y')
+        self.nova('x')
+        self.nova('z')
+        for estrito in (False, True):
+            achadas = self.selecionar(estrito, ['x', 'y', 'z'])
+            self.assertEqual({n: s['tarefa'] for n, s in achadas.items()}, dict(x='nova', y='antiga', z='nova'))
+
+    def test_pasta_sem_registro_esconde_o_antigo(self):
+        self.gravar(self.agentes, 'x')
+        (self.sessoes / 'x').mkdir(parents=True)
+        for estrito in (False, True):
+            self.assertEqual(self.selecionar(estrito), {})
+            self.assertEqual(self.selecionar(estrito, ['x'])['x']['tarefa'], '')
+
+    def test_registro_ilegivel(self):
+        self.gravar(self.agentes, 'x')
+        self.nova('y')
+        for troca in ('fifo', 'link', 'outra', 'fundo', 'lista'):
+            with self.subTest(troca=troca):
+                shutil.rmtree(self.sessoes / 'x', ignore_errors=True)
+                self.nova('x')
+                alvo = self.sessoes / 'x/x.json'
+                alvo.unlink()
+                if troca == 'fifo':
+                    os.mkfifo(alvo)
+                elif troca == 'link':
+                    alvo.symlink_to(self.agentes / 'x.json')
+                else:
+                    alvo.write_text(dict(outra='{"sessao": "y"}', fundo='[' * 200000, lista='[]')[troca])
+                with patch.object(sys, 'stderr'):
+                    achadas = self.selecionar(False, ['x', 'y'])
+                self.assertEqual({n: s['tarefa'] for n, s in achadas.items()}, dict(x='', y='nova'))
+                self.assertRaises(FALHAS, self.selecionar, True, ['x', 'y'])
+
+    def test_campo_fora_do_contrato_na_consulta_estrita(self):
+        self.nova('x', mensagem=[1])
+        self.assertRaises(ValueError, self.selecionar, True)
 
 
 if __name__ == '__main__':

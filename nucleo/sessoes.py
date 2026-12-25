@@ -60,6 +60,51 @@ def espera(dados):
     return campos
 
 
+def conferir_apresentacao(dados):
+    """Recusa, na consulta estrita, o registro com campo fora do contrato."""
+    tarefa = dados.get('tarefa')
+    if isinstance(tarefa, str) and len(tarefa) > TEXTO_MAX:
+        # O pedido inteiro fica no registro; só a cópia em memória da consulta é cortada.
+        dados['tarefa'] = tarefa[:TEXTO_MAX - len(MARCA_CORTE)] + MARCA_CORTE
+    for campo in CAMPOS:
+        valor = dados.get(campo)
+        if valor is not None and (not isinstance(valor, str) or len(valor) > TEXTO_MAX):
+            raise ValueError('Campo de apresentação inválido: ' + campo)
+    pid = dados.get('pid')
+    if pid is not None and (type(pid) is not int or pid <= 0 or pid > 2147483647):
+        raise ValueError('PID inválido.')
+    espera(dados)
+
+
+def registros_proprios(raiz, estrito):
+    """{sessão: registro} das entradas de sessoes/, vazio na pasta sem registro.
+
+    Toda entrada conta, mesmo ilegível: ela tira a sessão de agentes/, como em
+    pasta_sessao.listar(). A pasta sessoes inválida levanta OSError.
+    """
+    if raiz is None:
+        return {}
+    try:
+        os.lstat(Path(raiz) / 'sessoes')
+    except FileNotFoundError:
+        return {}
+    # Importado só aqui: o pasta_sessao importa este módulo.
+    from pasta_sessao import proprias
+    achados = {}
+    for sessao in proprias(raiz):
+        if estrito and len(achados) >= 4096:
+            raise ValueError('Consulta excedeu 4096 registros.')
+        if sessao.erro is not None:
+            if estrito:
+                raise sessao.erro
+            sys.stderr.write('Registro inseguro ou ilegível em sessoes/ ignorado na consulta TSV.\n')
+        dados = sessao.registro or {}
+        if estrito:
+            conferir_apresentacao(dados)
+        achados[sessao.nome] = dados
+    return achados
+
+
 def registro(pasta_fd, nome, estrito):
     try:
         try:
@@ -78,18 +123,7 @@ def registro(pasta_fd, nome, estrito):
         if not isinstance(dados, dict):
             raise ValueError('Registro deve ser objeto JSON.')
         if estrito:
-            tarefa = dados.get('tarefa')
-            if isinstance(tarefa, str) and len(tarefa) > TEXTO_MAX:
-                # O pedido inteiro fica no registro; só a cópia em memória da consulta é cortada.
-                dados['tarefa'] = tarefa[:TEXTO_MAX - len(MARCA_CORTE)] + MARCA_CORTE
-            for campo in CAMPOS:
-                valor = dados.get(campo)
-                if valor is not None and (not isinstance(valor, str) or len(valor) > TEXTO_MAX):
-                    raise ValueError('Campo de apresentação inválido: ' + campo)
-            pid = dados.get('pid')
-            if pid is not None and (type(pid) is not int or pid <= 0 or pid > 2147483647):
-                raise ValueError('PID inválido.')
-            espera(dados)
+            conferir_apresentacao(dados)
         return dados
     except (OSError, ValueError, RecursionError):
         if estrito:
@@ -148,12 +182,22 @@ def pid_vivo(pid):
         return False
 
 
-def selecionar(pasta, vivas, horas, horas_interrompido, estrito):
+def selecionar(pasta, vivas, horas, horas_interrompido, estrito, raiz=None):
+    """Sessões a mostrar. A pasta é agentes/; com a raiz do estado, entram
+    também as de sessoes/, que valem sobre as de agentes/."""
     if any(not nome_valido(s) for s in vivas):
         sys.stderr.write('Nome tmux alheio ao contrato de sessões ignorado.\n')
     vivas = [s for s in vivas if nome_valido(s)]
     try:
-        pasta_fd = os.open(pasta, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        proprios = registros_proprios(raiz, estrito)
+    except OSError:
+        if estrito:
+            raise
+        # Sem saber o que vale em sessoes/, agentes/ também não é lida.
+        sys.stderr.write('Pasta sessoes inacessível ou insegura; consulta TSV só com as sessões vivas.\n')
+        proprios, pasta = {}, None
+    try:
+        pasta_fd = None if pasta is None else os.open(pasta, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except FileNotFoundError:
         pasta_fd = None
     except OSError:
@@ -167,7 +211,7 @@ def selecionar(pasta, vivas, horas, horas_interrompido, estrito):
             try:
                 with os.scandir(pasta_fd) as entradas:
                     for entrada in entradas:
-                        if eh_sessao(entrada.name):
+                        if eh_sessao(entrada.name) and entrada.name[:-5] not in proprios:
                             nomes.append(entrada.name[:-5])
                             if estrito and len(nomes) > 4096:
                                 raise ValueError('Consulta excedeu 4096 registros.')
@@ -178,7 +222,7 @@ def selecionar(pasta, vivas, horas, horas_interrompido, estrito):
                 nomes = []
                 os.close(pasta_fd)
                 pasta_fd = None
-        nomes = list(dict.fromkeys(vivas + sorted(nomes)))
+        nomes = list(dict.fromkeys(vivas + sorted([*nomes, *proprios])))
         if estrito and len(nomes) > 4096:
             raise ValueError('Consulta excedeu 4096 sessões.')
         sessoes = []
@@ -189,8 +233,11 @@ def selecionar(pasta, vivas, horas, horas_interrompido, estrito):
                     raise ValueError('Nome de sessão inválido.')
                 sys.stderr.write('Nome de sessão inválido ignorado na consulta TSV.\n')
                 continue
-            dados = (registro(pasta_fd, nome, estrito)
-                     if pasta_fd is not None and eh_sessao(nome + '.json') else {})
+            if nome in proprios:
+                dados = proprios[nome]
+            else:
+                dados = (registro(pasta_fd, nome, estrito)
+                         if pasta_fd is not None and eh_sessao(nome + '.json') else {})
             s = ({campo: dados.get(campo) or '' for campo in CAMPOS}
                  if estrito else campos_legados(dados))
             if not estrito:
@@ -269,7 +316,8 @@ if __name__ == '__main__':
         horas_interrompido = int(sys.argv[3])
         if horas < 0 or horas_interrompido < 0:
             raise ValueError('Retenção inválida.')
-        emitir(selecionar(sys.argv[1], vivas, horas, horas_interrompido, formato == 'json'), formato)
+        raiz = sys.argv[5] if len(sys.argv) > 5 else None
+        emitir(selecionar(sys.argv[1], vivas, horas, horas_interrompido, formato == 'json', raiz), formato)
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as erro:
         sys.stderr.write('Não foi possível consultar sessões: ' + str(erro) + '\n')
         sys.exit(1)
