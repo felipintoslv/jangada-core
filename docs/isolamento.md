@@ -458,6 +458,9 @@ Limites:
 - Num repositório nu, o arquivo `.git` da pasta segue gravável na sessão. Um
   `.git` trocado ali é recusado na abertura seguinte, mas o git que você roda
   fora do isolamento o segue.
+- A busca de links cobre o `.git` comum inteiro. Um link deixado no gitdir de
+  um worktree bloqueia também o repositório e os outros worktrees dele, até ser
+  apagado; a mensagem diz qual é.
 - O conteúdo do `objects/info/alternates` não é conferido.
 
 ## Casa mínima
