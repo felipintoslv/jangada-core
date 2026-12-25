@@ -346,14 +346,20 @@ def pedir(comando, dentro=True, **extra):
 for comando in ('sh -c "sudo id"', 'eval "sudo id"', 'echo x | xargs sudo', 'python3 -c "import os"', 'echo "$(sudo id)"',
                 'cat <<EOF\ntexto\nEOF', 'echo "aberta', 'env sudo id'):
     conferir(f'invólucro pergunta com fora_da_lista: {comando!r}', pedir(comando) == ('ask', True), pedir(comando))
-P1 = ['git status', 'git diff --stat', 'git log -3', 'git show HEAD', 'git add a', 'git commit -m x', 'ls -la', 'cat a b']
-conferir('os oito comandos P1 ficam na lista', all(pedir(c) == ('ask', False) for c in P1))
+P1 = ['git status', 'git diff --stat', 'git log -3', 'git show HEAD', 'git add a', 'git commit -m x', 'ls -la', 'cat a b',
+      'jangada-rodar --listar', 'jangada-rodar --cwd pacote --timeout 60 -- testes -k caso']
+conferir('os nove comandos P1 ficam na lista', all(pedir(c) == ('ask', False) for c in P1))
 opcoes = shlex.split(sys.argv[3])
 liberados = json.loads(opcoes[opcoes.index('--settings') + 1])['permissions']['allow']
 do_hook = [f'command({c})' for c in [f'git {s}' for s in h.P1_GIT] + list(h.P1_SIMPLES)]
 conferir('a lista do hook é a mesma da sessão do agy', sorted(liberados) == sorted(do_hook), (liberados, do_hook))
 fora = ['lsof', '/bin/ls', 'git', 'git fetch', 'git -C x status', 'git -c a=b log', 'git --git-dir=x log', 'git diff --output=x',
-        'git diff --outp x', 'git diff --ext-diff', 'ls; ls', 'ls | cat', 'ls > x', 'ls $A', 'ls `x`', 'ls \\a', 'ls\nls', 'ls &']
+        'git diff --outp x', 'git diff --ext-diff', 'ls; ls', 'ls | cat', 'ls > x', 'ls $A', 'ls `x`', 'ls \\a', 'ls\nls', 'ls &',
+        './jangada-rodar --listar', '/x/jangada-rodar --listar', 'bin/jangada-rodar --listar', 'A=1 jangada-rodar --listar',
+        'JANGADA_RODAR_SOQUETE=/x jangada-rodar --listar', 'env jangada-rodar --listar', 'jangada rodar --listar',
+        'jangada-rodar2', 'jangada-rodar --listar; ls', 'jangada-rodar -- testes | cat', 'jangada-rodar -- testes > x',
+        'jangada-rodar -- testes $A', 'jangada-rodar -- testes &', 'jangada-rodar -- testes\nls',
+        'jangada-validar', 'jangada-delegar leitor x', 'jangada-filtrar ls']
 erradas = [c for c in fora if pedir(c) != ('ask', True)]
 conferir('o resto fica fora da lista', not erradas, erradas)
 conferir('fora do isolamento, a decisão é a pergunta do agy',

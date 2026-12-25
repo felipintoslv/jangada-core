@@ -175,7 +175,7 @@ rodar() {
 abrir() { rodar "${antes[@]}" "$core/bin/jangada-agente" --projeto "$raiz" "$@"; }
 antes=()
 
-permissoes='{"permissions":{"allow":["command(git status)","command(git diff)","command(git log)","command(git show)","command(git add)","command(git commit)","command(ls)","command(cat)"]}}'
+permissoes='{"permissions":{"allow":["command(git status)","command(git diff)","command(git log)","command(git show)","command(git add)","command(git commit)","command(ls)","command(cat)","command(jangada-rodar)"]}}'
 # Compara os argumentos recebidos pelo agy, um a um.
 recebeu() { printf '%s\0' "$@" | cmp -s - "$tmp/agy.args"; }
 registro() { jqok "$2" "$estado/revisoes/app--$1.json"; }
@@ -743,6 +743,15 @@ done
 conferir 'tmux real: argumento terminado em \; preserva a barra invertida' recebeu --model gemini-4-neon-high \
   --mode accept-edits --settings "$permissoes" --prompt-interactive 'termina com \;'
 tr_tmux kill-server >/dev/null 2>&1 || true
+
+# A lista é só do agy: os outros autores abrem e voltam sem ela.
+sem_lista() { bash -c 'test -s "$1" && ! grep -qaE "command\(|--settings|accept-edits" "$1"' _ "$tmp/tmux.cmd"; }
+for outro in claude codex; do
+  abrir --agente "$outro" --nome "lista-$outro" --prompt "pedido"
+  conferir "abertura do $outro: nada da lista de permissões do agy" sem_lista
+  rodar "$core/bin/jangada-agentes" --restaurar "app--lista-$outro"
+  conferir "restauração do $outro: nada da lista de permissões do agy" sem_lista
+done
 
 if ((falhas)); then
   echo "$falhas falha(s)"

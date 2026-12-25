@@ -47,7 +47,7 @@ GIT_COM_VALOR = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super
                  '--attr-source'}
 # Mesma lista de jangada_agy_permissoes_argumentos: o resto pergunta na janela.
 P1_GIT = {'status', 'diff', 'log', 'show', 'add', 'commit'}
-P1_SIMPLES = {'ls', 'cat'}
+P1_SIMPLES = {'ls', 'cat', 'jangada-rodar'}
 METACARACTERES = re.compile(r'[&|;<>\\\r\n()`$]')
 ATRIBUICAO = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=')
 
