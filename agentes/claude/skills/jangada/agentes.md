@@ -618,6 +618,24 @@ porque o hook engole o erro.
   grava `#(`. Na barra, `#S` desenha o `#[` do nome como estilo; use
   `#{q/h:session_name}`, que dobra os `#`. O `#(` do nome não roda.
 
+Pegadinhas do executor da política (`jangada-isolar --p3`, `nucleo/atendente.py`):
+
+- SIGTERM no grupo mata o `bwrap` antes do comando, que morre junto sem
+  limpar. No `--p3` o `bwrap` ignora o sinal e o comando o recebe com o
+  tratamento padrão (`env --default-signal=TERM`).
+- Conferir um caminho e depois montá-lo pelo nome deixa trocá-lo por link no
+  meio. Abra com `O_PATH|O_NOFOLLOW` e monte com `--ro-bind-fd`.
+- `python3 -I` não acha módulo vizinho. O atendente acrescenta a própria pasta
+  no fim do `sys.path`, depois da biblioteca padrão.
+- Tratador de sinal em Python roda entre duas instruções da thread principal,
+  que pode estar com uma trava. No atendente ele só marca; o laço principal
+  encerra, acordado por `signal.set_wakeup_fd`.
+- `Popen.poll`, `wait` e `communicate` recolhem o filho e liberam o PID. Quem
+  sinaliza grupo espera a saída por `pidfd` e só recolhe sob a mesma trava.
+- Teste de link para um alvo em `/tmp` passa pelo motivo errado: o isolamento
+  tem `/tmp` próprio e o alvo some. Deixe o alvo visível com
+  `JANGADA_ISOLAR_CASA_LER` e confira o código esperado.
+
 ## Avaliação local (`jangada-avaliar-ollama`)
 
 Na avaliação pelo `jangada-avaliar-ollama`, o estado das delegações fica

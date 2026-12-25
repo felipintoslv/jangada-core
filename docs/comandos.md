@@ -19,6 +19,7 @@ Os comandos da área de trabalho (jangada-shell) e do painel e dos indicadores
 | `jangada-executar` | executa tarefas elegíveis da fila pelo `jangada-delegar`, sem aprovar o conteúdo (`--limite`, `--perfil balanced\|quality\|offline`, `--permitir-remoto`, `--permitir-codex`, `--supervisionar`, `--amostrar`, `--paralelo`); `--acompanhar` mantém a fila em primeiro plano até o prazo |
 | `jangada-retomar` | recoloca na fila tarefas que esperavam cota ou provedor, quando há executor, orçamento e tentativas (`--atualizar`, `--executar`) |
 | `jangada-task ID AÇÃO` | controla uma tarefa: `pausar`, `retomar`, `cancelar`, `repetir`, `revisar --aprovar\|--reprovar --parecer` (aceita `ID1,ID2` no mesmo parecer), e `assumir`, `entregar` e `executar-principal` para os agentes principais |
+| `jangada-rodar` | de dentro da sessão isolada, roda uma ferramenta listada na política do projeto (`--listar`, `--cwd SUBPASTA`, `--timeout SEG`, `-- ID [ARGUMENTOS]`) |
 | `jangada-router status` | estado, cota e espera dos provedores (`--atualizar`, `--atualizar-codex`) |
 | `jangada-provedor pausar\|ativar ID` | tira um provedor da execução da fila ou o devolve |
 | `jangada-filtrar` | roda um comando e condensa a saída para o agente (`-m`, `-e`, `-p`); prefira `jangada-filtrar -- COMANDO` ao modo cano, que não vê o código de saída |
@@ -135,5 +136,30 @@ apenas reduzem a política e não permitem ignorar um arquivo inválido.
 São repassadas por `--janela` e recusadas ao anexar uma sessão existente.
 Sem arquivo de política, preservam comandos e registros anteriores.
 A abertura com política ou essas opções exige o controlador fora do
-isolamento. Nesta versão, a política ainda não libera comando algum.
-Veja o [formato e os limites](isolamento.md#política-de-projeto).
+isolamento. Veja o [formato e os limites](isolamento.md#política-de-projeto).
+
+## Execução pela política
+
+De dentro da sessão, o agente roda as ferramentas que o dono listou:
+
+```sh
+jangada-rodar --listar
+jangada-rodar --cwd pacote --timeout 60 -- testes -k caso
+```
+
+O `--` é obrigatório; depois dele vêm o `id` da regra e os argumentos. O
+comando roda em outro isolamento, sem rede nem login, e grava no clone, como
+o autor. A saída, os erros e o código são os do comando, e o corte da saída é
+avisado no stderr. A saída só chega no fim da execução. Interromper o
+`jangada-rodar` encerra o comando.
+
+| Código | Quando |
+|---|---|
+| 1 | fora do isolamento, sessão sem regras, atendente sem resposta ou pedido recusado |
+| 2 | uso errado |
+| 75 | outra execução da sessão em curso |
+| 124 | prazo vencido: o menor entre `--timeout` e `timeout_max_s` |
+
+Um comando também pode sair com esses códigos; a mensagem que começa por
+`jangada-rodar:` no stderr indica que o código é do próprio `jangada-rodar`.
+Veja [o que o comando alcança](isolamento.md#execução-pela-política).

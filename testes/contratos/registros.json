@@ -354,5 +354,22 @@
       "quando": {"tipo": ["data"], "obrigatorio": true},
       "resultado": {"tipo": ["texto"], "obrigatorio": true}
     }
+  },
+  "execucoes-SESSAO.jsonl": {
+    "secao": "14",
+    "campos": {
+      "data": {"tipo": ["data"], "obrigatorio": true},
+      "sessao": {"tipo": ["texto"], "obrigatorio": true},
+      "execucao": {"tipo": ["texto", "nulo"], "obrigatorio": true},
+      "numero": {"tipo": ["inteiro"], "obrigatorio": true},
+      "fase": {"tipo": ["texto"], "obrigatorio": true},
+      "id": {"tipo": ["texto"], "obrigatorio": true},
+      "argv": {"tipo": ["lista"], "obrigatorio": true},
+      "cwd_rel": {"tipo": ["texto"], "obrigatorio": true},
+      "codigo": {"tipo": ["inteiro", "nulo"], "obrigatorio": false},
+      "duracao_ms": {"tipo": ["inteiro"], "obrigatorio": false},
+      "cortado": {"tipo": ["booleano"], "obrigatorio": false},
+      "timeout": {"tipo": ["booleano"], "obrigatorio": false}
+    }
   }
 }

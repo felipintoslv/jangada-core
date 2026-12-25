@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Testa o contrato K7 (docs/modularizacao-3.0/03-contratos.md): o formato dos
-registros das seções 1, 2, 4, 7, 8, 9, 12 e 13 de docs/registros.md.
+registros das seções 1, 2, 4, 7, 8, 9, 12, 13 e 14 de docs/registros.md.
 
 Os registros são gerados pelos comandos do jangada numa pasta temporária, com
 HOME, XDG_* e PATH próprios e um tmux falso; nada vem do estado da instalação
@@ -444,6 +444,37 @@ class Gerador:
         linhas = arquivo.read_text(encoding='utf-8').splitlines() if arquivo.is_file() else []
         return list(enumerate((json.loads(linha) for linha in linhas), 1))
 
+    def execucoes(self):
+        """execucoes-SESSAO.jsonl, gravado pelo nucleo/atendente.py (seção 14).
+
+        O jangada-isolar ao lado do validar é falso e só roda o comando: o
+        registro sai igual dentro e fora do isolamento."""
+        base = self.tmp / 'execucao'
+        estado, soquetes = base / 'estado', base / 's'
+        for pasta in (estado / 'revisoes', soquetes, base / 'bin', base / 'wt'):
+            pasta.mkdir(parents=True)
+        executavel(base / 'bin/jangada-isolar', '#!/bin/sh\nshift 2\nexec "$@"\n')
+        codigo = ('import json, sys; sys.path.append(sys.argv[1]); import politica as p\n'
+                  'c = p.conferir({"versao": 1, "raiz": sys.argv[2], "executar": [{"id": "eco", "binario": "echo"}]}, sys.argv[2])\n'
+                  'print(json.dumps({"raiz": sys.argv[2], "politica_sessao": c, "politica_sha256": p.resumo(c)}))\n')
+        registro = self.rodar(sys.executable, '-c', codigo, self.arvore / 'nucleo', base / 'wt')
+        (estado / f'revisoes/{SESSAO}.json').write_text(registro.stdout)
+        p = subprocess.Popen([sys.executable, '-I', '-B', str(self.arvore / 'nucleo/atendente.py'), str(soquetes), SESSAO,
+                              str(base / 'bin/jangada-validar'), str(os.getpid()), str(estado)],
+                             stdout=subprocess.PIPE, text=True, env=self.ambiente)
+        try:
+            pronto = p.stdout.readline()
+            if pronto != 'pronto\n':
+                raise AssertionError(f'atendente: {pronto}')
+            self.rodar(self.arvore / 'bin/jangada-rodar', '--', 'eco', 'oi', JANGADA_ISOLADO='1',
+                       JANGADA_RODAR_SOQUETE=str(soquetes / 'rodar.sock'))
+        finally:
+            p.terminate()
+            p.wait(15)
+            p.stdout.close()
+        linhas = (estado / f'revisoes/execucoes-{SESSAO}.jsonl').read_text(encoding='utf-8').splitlines()
+        return list(enumerate((json.loads(linha) for linha in linhas), 1))
+
     def tudo(self):
         """Todos os registros, por nome da tabela: lista de (rótulo, registro)."""
         registros = {nome: [] for nome in ('validar.jsonl', 'validacao-SESSAO.aprovado',
@@ -470,6 +501,7 @@ class Gerador:
         registros['cota-claude.json'] = self.cota_claude()
         registros['cotas.json'] = self.cotas()
         registros['limpezas.jsonl'] = self.limpezas()
+        registros['execucoes-SESSAO.jsonl'] = self.execucoes()
         return registros
 
 
@@ -565,6 +597,9 @@ def main():
         conferir('a aprovação do dono tem base própria e encerrada nula',
                  [(r.get('base'), r['encerrada'] is None) for _, r in registros['limpezas.jsonl']]
                  == [(None, False), ('aprovacao_do_dono', True)])
+        conferir('o execucoes-SESSAO.jsonl tem o início e o fim, e só o fim traz o resultado',
+                 [(r.get('fase'), r.get('codigo'), 'duracao_ms' in r) for _, r in registros['execucoes-SESSAO.jsonl']]
+                 == [('inicio', None, False), ('fim', 0, True)], registros['execucoes-SESSAO.jsonl'])
         for nome in tabela:
             conferir(f'{nome}: campos e tipos conforme a tabela', not achados[nome], achados[nome])
             vistos = {c for _, registro in registros[nome] for c in presentes(registro, tabela[nome]['campos'])}

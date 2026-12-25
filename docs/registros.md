@@ -227,6 +227,8 @@ O `jangada-isolar` a oculta, então o agente isolado não lê nem grava ali.
 | `validacao-SESSAO.aprovado` | idem, no APROVADO: `COMMIT N limpo` ou `COMMIT N sujo` | `bin/jangada-agente-fim`, ao encerrar |
 | `validar.jsonl` | idem, uma linha por rodada, no formato da seção 1 | ninguém |
 | `validacao-SESSAO.erros` | `bin/jangada-validar --atendido`, quando o revisor falha ou vence o prazo: um inteiro, os erros seguidos; no 3, recusa novos pedidos ([isolamento](isolamento.md#o-atendente-da-revisão)) | `bin/jangada-validar` fora, na rodada com parecer; `bin/jangada-agente-fim`, ao encerrar |
+| `execucoes-SESSAO.jsonl` | `nucleo/atendente.py`, a cada execução pedida pelo `jangada-rodar` (seção 14) | `bin/jangada-agente-fim`, ao encerrar, depois de arquivar |
+| `travas-rodar/SESSAO.lock` | `nucleo/atendente.py`, vazio, em sessão com regras de execução | ninguém |
 
 - O `jangada-validar --metricas` lê os dois `validar.jsonl` e diz quantas
   aprovações vieram de fora.
@@ -440,8 +442,8 @@ projeto nem aceita política da cópia gravável em `agentes/`.
 Registro protegido ausente, ilegível, simbólico, não regular, maior que
 1 MiB ou com JSON inválido segue a restauração anterior, sem aplicar política.
 Só um registro legível com campos de política pode exigir sua conferência.
-Nesta etapa a política não concede execução; a futura execução exigirá
-registro protegido válido.
+Na abertura do isolamento, o atendente lê esse registro uma vez e só executa
+as regras dele (seção 14); com política que não confere, a sessão não abre.
 
 
 - **Caminho:** `$JANGADA_ESTADO/agentes/SESSAO.json`.
@@ -1192,6 +1194,43 @@ bordas para conferir assinaturas não entra nessas contagens.
   grupo é apagado.
 - **Acúmulo e limpeza:** só acumula; nada o apaga. `revisoes/arquivo/`,
   `consumo-tarefas.jsonl` e as travas ficam de fora da limpeza.
+
+## 14. execucoes-SESSAO.jsonl
+
+- **Caminho:** `$JANGADA_ESTADO/revisoes/execucoes-SESSAO.jsonl`, modo 0600.
+  Só existe em sessão com regras em `executar`.
+- **Quem escreve:** `nucleo/atendente.py`, fora do isolamento, a pedido do
+  `jangada-rodar` ([isolamento](isolamento.md#execução-pela-política)).
+- **Formato:** JSON Lines, com `fsync` a cada linha. Cada execução tem uma
+  linha antes de iniciar e outra no fim. O arquivo é aberto sem seguir link e
+  recusado se não for regular ou tiver outra ligação.
+- **Campos das duas linhas:**
+  - `data`: hora da gravação, com fuso.
+  - `sessao`: nome da sessão.
+  - `execucao`: a execução da sessão no registro protegido; nula se ausente.
+  - `numero`: ordem na sessão, a partir de 1; continua na restauração.
+  - `fase`: `inicio` ou `fim`.
+  - `id`: regra da política.
+  - `argv`: programa, prefixo da regra e argumentos do pedido.
+  - `cwd_rel`: subpasta pedida; vazia na raiz da tarefa.
+- **Campos só do fim:**
+  - `codigo`: código do comando, ou 128 mais o sinal que o encerrou; nulo se
+    o isolamento não pôde ser aberto.
+  - `duracao_ms`: duração em milissegundos.
+  - `cortado`: algum fluxo passou de `saida_max_bytes`.
+  - `timeout`: o prazo venceu. Na desistência de quem pediu e no
+    encerramento da sessão fica falso.
+- **O que não guarda:** a saída do comando.
+- **Teto:** 4 MiB. O início só é gravado se o maior fim possível também
+  couber; sem espaço ou sem gravar o início, nada é executado.
+- **Início sem fim:** o atendente morreu por SIGKILL, a máquina parou ou a
+  gravação do fim falhou. Neste último caso, ele não executa mais nada.
+- **Trava:** o atendente segura `revisoes/travas-rodar/SESSAO.lock` enquanto
+  vive. O `jangada-agente-fim` a espera por 15 s depois de encerrar o tmux e
+  a segura até arquivar e apagar o registro. Sem ela, o encerramento para e
+  as evidências ficam. O arquivo da trava nunca é apagado.
+- **Arquivo:** o histórico em `revisoes/arquivo/` inclui o registro de
+  `revisoes/`; um homônimo em `agentes/` fica de fora.
 
 ## Indicadores e registros
 

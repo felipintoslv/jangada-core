@@ -195,7 +195,13 @@ uma sessão de agente roda fora, pedida pelo soquete.
   peça ao coordenador", sem gravar nada. Não há variável que leve a revisão
   para dentro: o agente define as variáveis de dentro.
 - **Fim:** o atendente sai quando o `jangada-isolar` acaba, mesmo morto por
-  KILL (confere o pai a cada segundo), e mata a revisão em curso.
+  KILL (confere o pai a cada segundo), e encerra a revisão e a execução em
+  curso: SIGTERM nas duas, até 3 s, e SIGKILL.
+- **Com política de projeto:** o atendente lê `revisoes/SESSAO.json` uma vez,
+  na partida. Se o registro traz política e o atendente não abre, inclusive
+  por política que não confere, o `jangada-isolar` sai com 1 e a sessão não
+  abre. Com regras em `executar`, ele cria também o `rodar.sock`
+  ([execução pela política](#execução-pela-política)).
 
 ## A marca de isolamento
 
@@ -682,6 +688,7 @@ e o processo de `inotifywait` são encerrados junto com o isolamento.
 | Arquivo | O que cobre |
 |---|---|
 | `testes/isolar.sh` | argumentos do bwrap (gravável, somente leitura, oculto, `/tmp`, marca), repositório direto, `JANGADA_AGENTE_ISOLAR=0`, variável sem marca não dispensa, recusa sem bwrap e um isolamento de verdade: gravação, commit, chave oculta, D-Bus restrito e PID próprio |
+| `testes/rodar.sh` | `--p3` com bwrap real e `jangada.conf` hostil, `.git` forjado, links em `--cwd` e no script, protocolo, `proibir_flags`, prazo, corte, registro e teto, sinais, encerramento com execução ativa e códigos do `jangada-rodar` |
 | `testes/restaurar.sh` | comando gravado e `.isolar: false` ignorados, `JANGADA_AGENTE_ISOLAR=0` abre fora, campos inválidos recusados, perfil não desliga o isolamento, protocolo refeito sem seguir link, delegação passada ao isolamento |
 | `testes/isolar-provedores.py` | isolamento real com credenciais fictícias: cada provedor lê só o próprio login, comando comum não recebe nenhum, delegação concede só o destino, conta do agy só a escolhida, transição com aviso, execuções simultâneas separadas, sessão aninhada recusa provedor não concedido, modos inválidos recusados |
 | `testes/dados-provedores.sh` | isolamento real com cliente fictício: duas sessões simultâneas não veem conversa, histórico nem memória uma da outra, a restauração retoma a própria conversa, execução efêmera apagada, `CLAUDE_CONFIG_DIR` e `CODEX_HOME` alternativos, recusas (variável de caminho do agy, caminho relativo, pasta trocada por link), conta do catálogo, renovação do login chega a fora, transição copia só a conversa da própria sessão e só na primeira abertura |
@@ -743,7 +750,7 @@ sublinhados ou hífens. Exige exatamente um entre `binario` e
 `..`; comandos `jangada`, `jangada-*`, nomes terminados em `ctl` e a lista
 restritiva de `nucleo/politica.py` são recusados. `script_relativo` não
 aceita caminho absoluto, componentes vazios, `.` ou `..`, nem controles.
-O arquivo do script só será conferido na futura etapa de execução.
+O script é resolvido dentro do isolamento, na hora de executar.
 `prefixo_obrigatorio` e `proibir_flags` são listas opcionais de textos sem
 controle; `argumentos_obrigatorios` só aceita lista vazia.
 
@@ -754,6 +761,64 @@ Editar `projetos/` depois não altera sessões abertas ou restauradas.
 A recusa dentro do isolamento é um aviso ao usuário; a fronteira de
 proteção é a cópia protegida em `revisoes/`.
 
-Nesta versão a política ainda não libera comandos nem muda permissões.
+A política libera comandos só pelo `jangada-rodar` e não muda permissões.
 Mesmo um interpretador permitido, como `python3`, pode rodar qualquer
 código do clone. A proteção é o isolamento, não a lista de nomes recusados.
+
+## Execução pela política
+
+O agente isolado pede ao atendente, pelo `jangada-rodar`, uma das regras de
+`executar`. O atendente usa a política e a pasta da tarefa lidas na partida:
+trocar o arquivo depois não muda a sessão aberta. O comando roda fora da
+sessão do agente, em `jangada-isolar --p3`.
+
+**O código executado grava no clone, como o autor.** Scripts, testes e
+interpretadores rodam o que estiver no clone, inclusive o que o agente acabou
+de escrever. A regra diz por onde se começa, não o que o programa faz.
+
+### O que o --p3 monta
+
+O `--p3` só restringe e vale mais que o ambiente e o `jangada.conf`:
+
+- Perfil `verificacao`, casa e ambiente mínimos, nenhum provedor, sem rede.
+  `JANGADA_ISOLAR_ESCRITA`, `_AMBIENTE_MANTER`, `_PROVEDORES`, `_FOTO` e
+  `_DADOS` são ignoradas.
+- Só a pasta da tarefa é gravável. `$JANGADA_ESTADO` inteiro é uma pasta vazia
+  em memória, montada por último.
+- A lista padrão de ocultos vale mesmo com `JANGADA_ISOLAR_OCULTAR` definida;
+  `_OCULTAR_EXTRA` soma. `_CASA_LER` e a leitura do `~/.cache` continuam,
+  porque o autor já as tem; o que se grava no cache some no fim.
+- O `.git` da pasta é somente leitura, e um `.git` que é link é recusado. O
+  git que fica fora da pasta não é montado, e nada é criado nele.
+- **Parte do git falha.** Num worktree, o `.git` é um arquivo que aponta para
+  fora: nenhum comando git acha o repositório. Num clone com `.git` próprio, a
+  leitura funciona, e o que grava falha (`add`, `commit`, `checkout`).
+  Ferramenta que chama o git precisa tolerar isso.
+- Recusa `--conta`, `--provedor`, `--delegar`, soquete na entrada, na saída ou
+  nos erros, e o uso dentro do isolamento. Falha do comando não vira registro
+  em `falhas-isolamento`.
+
+### O pedido
+
+Uma linha JSON em UTF-8, terminada em `\n`, até 16 KiB e em 5 s, sem chave
+extra ou repetida: `{"acao":"listar"}` ou
+`{"acao":"executar","id","args","cwd_rel","timeout_s"}`, com todas as chaves.
+O cliente fica conectado até a resposta; desconectar é desistir.
+
+- `cwd_rel` é vazio ou relativo, sem componente vazio, `.` ou `..`. Subpasta e
+  script são resolvidos dentro do isolamento: um link para fora só alcança o
+  que o isolamento mostra, sem escrita.
+- O pedido só entra como argumento; nada dele é lido por um shell.
+- Uma execução por vez, separada da revisão. A segunda recebe `OCUPADO`.
+- No prazo ou na desistência: SIGTERM no grupo, 3 s e SIGKILL. O prazo é o
+  menor entre o do pedido e `timeout_max_s`. Quando o comando sai, o que ele
+  deixou rodando também morre.
+- Ficam os últimos `saida_max_bytes` de cada fluxo.
+- Cada execução fica em `revisoes/execucoes-SESSAO.jsonl`
+  ([registros](registros.md#14-execucoes-sessaojsonl)).
+
+`proibir_flags` recusa a opção exata, com `=valor`, abreviada e, com uma
+letra, agrupada (`-xvf`) ou com o valor colado. Na dúvida, recusa: `-x`
+proibida também barra `-max`. Só os argumentos do pedido são conferidos, não
+o `prefixo_obrigatorio`. É proteção contra engano, não fronteira: um arquivo
+de configuração do clone pode ligar a mesma opção.
