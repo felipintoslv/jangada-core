@@ -1,7 +1,6 @@
 """Consulta das rodadas de revisão de uma sessão, só leitura e sem pareceres."""
 
 import collections
-import contextlib
 from datetime import datetime
 import json
 import math
@@ -14,8 +13,9 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'orquestracao'))
 
-from contexto import objeto, pasta_leitura  # noqa: E402
 from indicadores import rodada_valida  # noqa: E402
+import pasta_sessao  # noqa: E402
+from pasta_sessao import pasta_leitura  # noqa: E402
 from sessoes import LIMITE, nome_valido  # noqa: E402
 
 LINHAS_MAX = 5000
@@ -27,19 +27,6 @@ TEXTO = re.compile(r'[A-Za-z0-9_.:/@+\[\]-]{0,128}')
 
 class Uso(ValueError):
     pass
-
-
-@contextlib.contextmanager
-def subpasta(fd, nome):
-    try:
-        filho = os.open(nome, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-    except FileNotFoundError:
-        filho = None
-    try:
-        yield filho
-    finally:
-        if filho is not None:
-            os.close(filho)
 
 
 def linhas(fd, nome):
@@ -127,13 +114,13 @@ def rodadas_sessao(raiz, sessao):
         if fd_raiz is not None:
             validacoes += [dict(x, origem='sessao') for x in linhas(fd_raiz, 'validar.jsonl')]
             # Exceção do contrato: em revisoes/ só este registro é aberto.
-            with subpasta(fd_raiz, 'revisoes') as fd_rev:
+            with pasta_leitura('revisoes', fd_raiz) as fd_rev:
                 if fd_rev is not None:
                     validacoes += [dict(x, origem='protegida') for x in linhas(fd_rev, 'validar.jsonl')]
-            with subpasta(fd_raiz, 'agentes') as fd_ag:
-                if fd_ag is not None:
+            with pasta_sessao.resolver(fd_raiz, sessao) as pasta:
+                if pasta.fd is not None:
                     try:
-                        registro = objeto(fd_ag, sessao + '.json')
+                        registro = pasta_sessao.registro(pasta, sessao)
                         aberta = True
                         execucao = registro.get('execucao')
                         if not execucao_valida(execucao):

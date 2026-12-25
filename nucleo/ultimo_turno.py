@@ -19,6 +19,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from hook_agy import CONVERSA, LIMITE, isolado, limpar  # noqa: E402
+from pasta_sessao import conferir, resolver  # noqa: E402
 from sessoes import nome_valido  # noqa: E402
 
 CAUDA_MAX = 8 * 1024 * 1024
@@ -76,9 +77,13 @@ def ler_json(raiz, pasta, nome):
     if fd is None:
         return None
     try:
-        bruto = ler(fd, nome)
+        return carregar(fd, pasta, nome)
     finally:
         os.close(fd)
+
+
+def carregar(fd, pasta, nome):
+    bruto = ler(fd, nome)
     if bruto is None:
         return None
     dados = json.loads(bruto)
@@ -168,9 +173,13 @@ def ultimo_turno(estado, sessao):
         if agente != 'agy':
             return dict(resposta, motivo='o autor da sessão não é o agy')
         conta = conta_da_sessao(raiz, registro)
-        aberta = ler_json(raiz, 'agentes', sessao + '.json')
-        if aberta is not None and not isinstance(aberta, dict):
-            raise ValueError('Registro da sessão deve ser objeto JSON.')
+        with resolver(raiz, sessao) as pasta:
+            lugar = 'sessoes/' + sessao if pasta.propria else 'agentes'
+            aberta = None if pasta.fd is None else carregar(pasta.fd, lugar, sessao + '.json')
+        if aberta is not None:
+            if not isinstance(aberta, dict):
+                raise ValueError('Registro da sessão deve ser objeto JSON.')
+            conferir(pasta, sessao, aberta)
         conversa = (aberta or {}).get('conversa')
         if conversa is None or conversa == '':
             return dict(resposta, motivo='a sessão ainda não tem conversa registrada')
