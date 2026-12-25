@@ -148,7 +148,7 @@
   },
   "SESSAO.json": {
     "secao": "4",
-    "sem_exemplo": ["pid", "coordenador_sessao", "motivo_espera", "ferramenta_pendente", "ferramenta_pendente.nome", "ferramenta_pendente.resumo", "ferramenta_pendente.desde", "ferramenta_pendente.fora_da_lista"],
+    "sem_exemplo": ["politica_projeto", "mediacao", "pid", "coordenador_sessao", "motivo_espera", "ferramenta_pendente", "ferramenta_pendente.nome", "ferramenta_pendente.resumo", "ferramenta_pendente.desde", "ferramenta_pendente.fora_da_lista"],
     "campos": {
       "sessao": {"tipo": ["texto"], "obrigatorio": true},
       "dir": {"tipo": ["texto"], "obrigatorio": true},
@@ -175,6 +175,8 @@
       "conversa": {"tipo": ["texto"], "obrigatorio": false},
       "validacao": {"tipo": ["texto"], "obrigatorio": false},
       "pid": {"tipo": ["inteiro"], "obrigatorio": false},
+      "politica_projeto": {"tipo": ["booleano"], "obrigatorio": false},
+      "mediacao": {"tipo": ["booleano"], "obrigatorio": false},
       "coordenador_sessao": {"tipo": ["texto"], "obrigatorio": false},
       "motivo_espera": {"tipo": ["texto"], "obrigatorio": false},
       "ferramenta_pendente": {"tipo": ["objeto"], "obrigatorio": false, "campos": {

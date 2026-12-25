@@ -427,6 +427,19 @@ resultado.
 
 ## 4. SESSAO.json
 
+Com política de projeto, `politica_projeto` e `mediacao` são booleanos
+opcionais informativos em `agentes/SESSAO.json`. O primeiro indica regras em
+`executar`. A política completa `politica_sessao` e seu `politica_sha256`
+ficam apenas em `revisoes/SESSAO.json`, gravados pelo controlador na abertura.
+O hash usa JSON canônico, chaves ordenadas, separadores sem espaços e UTF-8.
+A restauração confere os dois campos juntos, o esquema, o hash e a raiz.
+Com política, também confere a pasta da sessão contra `worktree` ou `raiz`
+do registro protegido, nos três provedores. Não relê a configuração de
+projeto nem aceita política da cópia gravável em `agentes/`.
+Registro protegido ausente mantém a compatibilidade com sessões antigas;
+registro existente ilegível, simbólico ou não regular impede restauração.
+
+
 - **Caminho:** `$JANGADA_ESTADO/agentes/SESSAO.json`.
 - **Quem escreve:** `bin/jangada-agente:499` a `:516` cria;
   `bin/jangada-hook-claude` (linha 82), `bin/jangada-hook-agy` e

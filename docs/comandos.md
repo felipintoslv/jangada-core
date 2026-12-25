@@ -126,3 +126,14 @@ se há entradas desabilitadas; não comprova o fornecimento efetivo dos hooks.
 As pastas ausentes não
 são criadas. Dono e modos são observados, sem criar arquivos de teste ou analisar ACL.
 Dentro de isolamento, os resultados descrevem apenas o ambiente visível ali.
+
+## Política de projeto na abertura
+
+`jangada-agente --sem-mediacao` desliga a mediação na cópia da sessão.
+`--sem-politica-projeto` remove suas regras de execução. As duas opções
+apenas reduzem a política e não permitem ignorar um arquivo inválido.
+São repassadas por `--janela` e recusadas ao anexar uma sessão existente.
+Sem arquivo de política, preservam comandos e registros anteriores.
+A abertura com política ou essas opções exige o controlador fora do
+isolamento. Nesta versão, a política ainda não libera comando algum.
+Veja o [formato e os limites](isolamento.md#política-de-projeto).

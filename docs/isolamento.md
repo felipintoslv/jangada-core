@@ -710,3 +710,50 @@ Veja o [contrato do piloto](coordenacao-central/10-executor-agy.md).
 definida vazia, remove os ocultos opcionais. Para acrescentar caminhos sem
 perder a lista padrão, use `JANGADA_ISOLAR_OCULTAR_EXTRA`.
 As pastas protegidas do controlador continuam ocultas independentemente dessas opções.
+
+## Política de projeto
+
+O dono pode gravar `$JANGADA_CONFIG/projetos/<slug>.json`, usando o mesmo
+nome de projeto normalizado pelo `jangada-agente`. O Core só lê esse arquivo;
+nunca cria nem altera `projetos/`. A pasta e o arquivo devem pertencer ao
+usuário, sem escrita para grupo ou outros, sem ligações simbólicas.
+O arquivo deve ser regular, ter uma única ligação e até 64 KiB.
+`JANGADA_CONFIG` pode ser ligação simbólica. Quando `projetos/` existe,
+a pasta de configuração resolvida também precisa pertencer ao usuário, sem
+escrita para grupo ou outros. Configuração ausente ou que não seja pasta
+é tratada como política ausente.
+
+Exemplo mínimo:
+
+```json
+{"versao":1,"raiz":"/caminho/absoluto/do/projeto"}
+```
+
+`raiz` é obrigatória e precisa resolver para a raiz do repositório.
+Projetos homônimos com raízes diferentes são recusados antes da criação
+da sessão. JSON precisa ser UTF-8 estrito, sem chaves repetidas ou desconhecidas.
+Os campos opcionais são `mediacao` (booleano, padrão `false`),
+`timeout_max_s` (inteiro de 1 a 600, padrão 180), `saida_max_bytes`
+(inteiro de 1024 a 1048576, padrão 262144) e `executar` (até 64 regras,
+padrão vazio). Booleanos não substituem inteiros.
+
+Cada regra tem `id` único de 1 a 64 letras ASCII, números, pontos,
+sublinhados ou hífens. Exige exatamente um entre `binario` e
+`script_relativo`. `binario` aceita apenas esses caracteres, exceto `.` e
+`..`; comandos `jangada`, `jangada-*`, nomes terminados em `ctl` e a lista
+restritiva de `nucleo/politica.py` são recusados. `script_relativo` não
+aceita caminho absoluto, componentes vazios, `.` ou `..`, nem controles.
+O arquivo do script só será conferido na futura etapa de execução.
+`prefixo_obrigatorio` e `proibir_flags` são listas opcionais de textos sem
+controle; `argumentos_obrigatorios` só aceita lista vazia.
+
+O controlador lê e confere antes de criar a sessão e congela os padrões
+preenchidos e o hash em `revisoes/SESSAO.json`, oculta no isolamento.
+As opções redutoras são aplicadas após conferir o arquivo inteiro.
+Editar `projetos/` depois não altera sessões abertas ou restauradas.
+A recusa dentro do isolamento é um aviso ao usuário; a fronteira de
+proteção é a cópia protegida em `revisoes/`.
+
+Nesta versão a política ainda não libera comandos nem muda permissões.
+Mesmo um interpretador permitido, como `python3`, pode rodar qualquer
+código do clone. A proteção é o isolamento, não a lista de nomes recusados.
