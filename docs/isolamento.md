@@ -395,6 +395,59 @@ funciona. A defesa fica na integração: o `--integrar` só aceita o commit e a
 Repositório com refs em reftable guarda tudo numa pasta só; ali o
 `jangada-isolar` recusa abrir o worktree e mostra o comando de conversão.
 
+## Dono do .git
+
+Numa pasta sem git, o agente pode gravar um arquivo `.git` que aponta para
+outro repositório. Antes de criar ou montar qualquer coisa, a
+`jangada_git_da_pasta` (`bin/jangada-config`) confere se o git achado
+pertence à pasta. Usam a função o `jangada-isolar`, o `jangada-agente` (antes
+de clonar, criar ramo ou abrir direto) e a restauração.
+
+A raiz é a primeira pasta, da aberta para cima, que tem `.git`. O `.git` dela
+tem de ser pasta ou arquivo regular; link é recusado. O git é aceito em três
+casos:
+
+| Caso | Prova |
+|---|---|
+| repositório comum, clone ou repositório nu (`proj/.bare`) | o gitdir e o `.git` comum são o `.git` da raiz, ou os dois ficam dentro da pasta aberta |
+| worktree | o gitdir está em `worktrees/` do `.git` comum, e o arquivo `gitdir` dele aponta para o `.git` da raiz |
+| submódulo | o `core.worktree` do destino é a raiz; com sparse-checkout, o git guarda essa chave no `config.worktree` |
+
+Nos dois últimos, a prova está no destino, que o agente não grava.
+
+- Link dentro do `.git` também é recusado em `config`, `commondir`,
+  `config.worktree`, `logs`, `refs`, `worktrees`, `modules`, `objects`,
+  `rr-cache`, `reftable`, no `alternates` e na pasta do ramo de um worktree. O
+  `hooks` pode ser link para uma pasta do próprio repositório: a sessão em
+  clone abre, mas direto no repositório o `bwrap` recusa montar sobre o link.
+- Pasta sem git abre como antes. Um `.git` regular que o git não lê é
+  ignorado, e nada de fora é montado.
+- O `--p3` e o perfil do implementador não montam o git de fora e não passam
+  por esta conferência.
+
+A recusa sai com código 1 e diz para onde o `.git` leva. Se você não criou
+esse `.git` ou esse link, apague-o. Os comandos abaixo registram a pasta no
+destino, e com um `.git` forjado entregariam ao agente o repositório de outro
+projeto. Rode-os só se o destino mostrado for mesmo o desta pasta:
+
+| Situação | Comando |
+|---|---|
+| `git init --separate-git-dir`, que não deixa prova no destino | `git config --file DESTINO/config core.worktree RAIZ` |
+| worktree movido à mão | `git -C RAIZ worktree repair` |
+
+Limites:
+
+- Um registro velho vale como prova. Se um worktree foi apagado à mão, sem
+  `git worktree prune`, ou se um submódulo removido deixou a pasta em
+  `.git/modules`, um `.git` forjado no mesmo caminho é aceito e abre aquele
+  repositório.
+- A conferência vale para o momento da abertura. Outra sessão já aberta na
+  mesma pasta pode trocar um caminho entre a conferência e a montagem.
+- Num repositório nu, o arquivo `.git` da pasta segue gravável na sessão. Um
+  `.git` trocado ali é recusado na abertura seguinte, mas o git que você roda
+  fora do isolamento o segue.
+- O conteúdo do `objects/info/alternates` não é conferido.
+
 ## Casa mínima
 
 Desde 30/10/2026 é o padrão (antes, só com `JANGADA_ISOLAR_CASA=minima`): a
@@ -688,6 +741,7 @@ e o processo de `inotifywait` são encerrados junto com o isolamento.
 | Arquivo | O que cobre |
 |---|---|
 | `testes/isolar.sh` | argumentos do bwrap (gravável, somente leitura, oculto, `/tmp`, marca), repositório direto, `JANGADA_AGENTE_ISOLAR=0`, variável sem marca não dispensa, recusa sem bwrap e um isolamento de verdade: gravação, commit, chave oculta, D-Bus restrito e PID próprio |
+| `testes/git-forjado.sh` | `.git` forjado, link e `commondir` para fora recusados pelo `jangada-isolar`, pelo `jangada-agente` e pela restauração, sem mudança na vítima; repositório comum, clone, worktree, submódulo e repositório nu abrem no bwrap |
 | `testes/rodar.sh` | `--p3` com bwrap real e `jangada.conf` hostil, `.git` forjado, links em `--cwd` e no script, protocolo, `proibir_flags`, prazo, corte, registro e teto, sinais, encerramento com execução ativa e códigos do `jangada-rodar` |
 | `testes/restaurar.sh` | comando gravado e `.isolar: false` ignorados, `JANGADA_AGENTE_ISOLAR=0` abre fora, campos inválidos recusados, perfil não desliga o isolamento, protocolo refeito sem seguir link, delegação passada ao isolamento |
 | `testes/isolar-provedores.py` | isolamento real com credenciais fictícias: cada provedor lê só o próprio login, comando comum não recebe nenhum, delegação concede só o destino, conta do agy só a escolhida, transição com aviso, execuções simultâneas separadas, sessão aninhada recusa provedor não concedido, modos inválidos recusados |
