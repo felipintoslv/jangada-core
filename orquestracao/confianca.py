@@ -43,11 +43,17 @@ def codificar(valor):
 LIMITE_REGISTRO = 64 * 1024 * 1024
 
 
-def ler_regular(caminho):
+def ler_regular(caminho, pasta_fd=None):
+    """Com pasta_fd, abre pela pasta já aberta; o caminho é o dela mais o nome."""
     caminho = Path(caminho)
+    nome = caminho if pasta_fd is None else caminho.name
     if caminho.parent.resolve() != caminho.parent.absolute():
         raise ValueError('evidência não pode atravessar ligação simbólica')
-    fd = os.open(caminho, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        fd = os.open(nome, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=pasta_fd)
+    except OSError as erro:
+        erro.filename = str(caminho)
+        raise
     with os.fdopen(fd, 'rb') as arquivo:
         antes = os.fstat(arquivo.fileno())
         if not stat.S_ISREG(antes.st_mode) or antes.st_nlink != 1:
@@ -59,10 +65,34 @@ def ler_regular(caminho):
     if (antes.st_size, antes.st_mtime_ns, antes.st_ctime_ns) != (
             depois.st_size, depois.st_mtime_ns, depois.st_ctime_ns):
         raise ValueError('evidência mudou durante leitura')
-    atual = caminho.lstat()
+    atual = os.stat(nome, dir_fd=pasta_fd, follow_symlinks=False)
     if (atual.st_ino, atual.st_dev, atual.st_ctime_ns) != (depois.st_ino, depois.st_dev, depois.st_ctime_ns):
         raise ValueError('evidência substituída durante leitura')
     return conteudo
+
+
+def pasta_da_sessao(estado, sessao):
+    """resolver do núcleo, importado só no uso: guardas e isolamento não o exigem."""
+    nucleo = str(Path(__file__).resolve().parent.parent / 'nucleo')
+    if nucleo not in sys.path:
+        sys.path.append(nucleo)
+    from pasta_sessao import resolver
+    return resolver(estado, sessao)
+
+
+def ler_da_pasta(estado, pasta_fd, nome):
+    """Conteúdo de um arquivo da pasta da sessão; None se ele não existe."""
+    try:
+        os.stat(nome, dir_fd=pasta_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if estado.resolve() != estado.absolute():
+        raise ValueError('evidência não pode atravessar ligação simbólica')
+    return ler_regular(Path(os.readlink(f'/proc/self/fd/{pasta_fd}')) / nome, pasta_fd)
+
+
+def ler_do_caminho(caminho):
+    return ler_regular(caminho) if caminho.exists() or caminho.is_symlink() else None
 
 
 def guardar(pasta, documento):
@@ -202,16 +232,16 @@ def registrar_inicio(estado, sessao):
     if not re.fullmatch(r'[A-Za-z0-9_.-]+', sessao) or sessao in ('.', '..'):
         raise ValueError('sessão inválida')
     estado = Path(estado)
-    documentos = {}
-    for pasta, nomes in (('agentes', [f'prompt-{sessao}.md', f'protocolo-{sessao}.md']),
-                          ('revisoes', [f'{sessao}.json'])):
-        for nome in nomes:
-            origem = estado / pasta / nome
-            if origem.exists() or origem.is_symlink():
-                conteudo = ler_regular(origem)
-                documentos[pasta + '/' + nome] = {
-                    'sha256': hashlib.sha256(conteudo).hexdigest(),
-                    'conteudo_base64': base64.b64encode(conteudo).decode('ascii')}
+    lidos = {}
+    with pasta_da_sessao(estado, sessao) as pasta:
+        if pasta.fd is not None:
+            for nome in (f'prompt-{sessao}.md', f'protocolo-{sessao}.md'):
+                # A chave é a mesma nos dois lugares: o formato da evidência não muda.
+                lidos['agentes/' + nome] = ler_da_pasta(estado, pasta.fd, nome)
+    lidos[f'revisoes/{sessao}.json'] = ler_do_caminho(estado / 'revisoes' / (sessao + '.json'))
+    documentos = {chave: {'sha256': hashlib.sha256(conteudo).hexdigest(),
+                          'conteudo_base64': base64.b64encode(conteudo).decode('ascii')}
+                  for chave, conteudo in lidos.items() if conteudo is not None}
     return guardar(estado / 'revisoes/inicios' / sessao, {
         'sessao': sessao, 'origem': 'controlador antes de iniciar ou retomar agente',
         'documentos': documentos, 'revisao_executada': False})
@@ -224,28 +254,35 @@ def arquivar(estado, sessao):
     estado = Path(estado)
     documentos = {}
     tamanho = 0
-    for nome in ('agentes', 'revisoes'):
-        pasta = estado / nome
-        fixos = [pasta / (sessao + '.json'), pasta / ('validacao-' + sessao + '.aprovado')]
-        if nome == 'agentes':
-            fixos += [pasta / ('prompt-' + sessao + '.md'), pasta / ('protocolo-' + sessao + '.md')]
-        else:
-            # Só o de revisoes/: um homônimo em agentes/ seria do executor.
-            fixos.append(pasta / ('execucoes-' + sessao + '.jsonl'))
-        rodadas = [p for p in pasta.glob('validacao-' + sessao + '-r*') if re.fullmatch(
-            r'validacao-' + re.escape(sessao) + r'-r[0-9]+\..+', p.name)]
-        for caminho in sorted(set(fixos + rodadas)):
-            if not caminho.exists() and not caminho.is_symlink():
+    padrao = re.compile(r'validacao-' + re.escape(sessao) + r'-r[0-9]+\..+')
+
+    def juntar(area, proprios, presentes, ler):
+        nonlocal tamanho
+        nomes = {sessao + '.json', 'validacao-' + sessao + '.aprovado', *proprios,
+                 *filter(padrao.fullmatch, presentes)}
+        for nome in sorted(nomes):
+            conteudo = ler(nome)
+            if conteudo is None:
                 continue
-            conteudo = ler_regular(caminho)
             tamanho += 4 * ((len(conteudo) + 2) // 3)
             if tamanho > LIMITE_REGISTRO:
                 raise ValueError('sessão excede 64 MiB em base64; preservar originais e arquivar sob supervisão')
-            documentos[str(caminho.relative_to(estado))] = {
+            documentos[area + '/' + nome] = {
                 'sha256': hashlib.sha256(conteudo).hexdigest(),
                 'conteudo_base64': base64.b64encode(conteudo).decode('ascii'),
-                'confianca': 'controlador' if nome == 'revisoes' else 'declarado_pelo_executor',
+                'confianca': 'controlador' if area == 'revisoes' else 'declarado_pelo_executor',
             }
+
+    with pasta_da_sessao(estado, sessao) as pasta:
+        if pasta.fd is not None:
+            # A chave é a mesma nos dois lugares: o formato da evidência não muda.
+            juntar('agentes', ('prompt-' + sessao + '.md', 'protocolo-' + sessao + '.md'),
+                   os.listdir(pasta.fd), lambda nome: ler_da_pasta(estado, pasta.fd, nome))
+    revisoes = estado / 'revisoes'
+    # O execucoes- só vale em revisoes/: um homônimo na pasta da sessão seria do executor.
+    juntar('revisoes', ('execucoes-' + sessao + '.jsonl',),
+           [p.name for p in revisoes.glob('validacao-' + sessao + '-r*')],
+           lambda nome: ler_do_caminho(revisoes / nome))
     if not documentos:
         raise ValueError('não há documentos para arquivar')
     metadados = {}
@@ -284,6 +321,7 @@ def arquivar(estado, sessao):
 
 
 if __name__ == '__main__':
+    sys.dont_write_bytecode = True
     try:
         if sys.argv[1] == 'preparar-isolamento':
             preparar_isolamento(sys.argv[2])
