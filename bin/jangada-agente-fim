@@ -120,7 +120,8 @@ identidade="$(identidade_registro <<<"$registro")" || identidade=""
 #   e a sessão é REPO--NOME: outro worktree do jangada é de outra sessão;
 # - com a pasta no disco, ela precisa ser clone de sessão da raiz
 #   (jangada_clone_da_raiz) ou worktree registrado no repositório da raiz,
-#   com o mesmo diretório git comum; sem ela, a raiz precisa ser a raiz de um
+#   com o mesmo diretório git comum; no clone, o alternates é vazio ou a linha
+#   da raiz (jangada_clone_alternates); sem ela, a raiz precisa ser a raiz de um
 #   repositório com o nome que deu REPO;
 # - a base precisa ser um nome de ramo válido que não comece com "-", para
 #   não virar opção do git log.
@@ -177,6 +178,18 @@ dir_comum() {
   realpath -e -- "$d" 2>/dev/null
 }
 
+# Confere o alternates do clone antes de o git daqui de fora ler objetos dele.
+# Com o agente vivo, o arquivo ainda pode ser trocado entre a conferência e a
+# leitura: o git ficaria preso num FIFO ou traria um objeto de outro repositório
+# cujo hash o agente já soubesse. A limpeza confere de novo depois de encerrar a
+# sessão. Fora do modo clone não há o que conferir.
+alternates_da_raiz() {
+  ((modo_clone)) || return 0
+  jangada_clone_alternates "$fonte" "$raiz" && return 0
+  echo "clone recusado: $JANGADA_GIT_MOTIVO" >&2
+  return 1
+}
+
 # fonte: o repositório onde o ramo da sessão mora. No clone é ele, cujos
 # objetos e refs o agente grava; num worktree antigo é a raiz, que divide
 # as refs com ele.
@@ -222,9 +235,15 @@ conferir_estado() {
   fonte="$raiz"
   if [[ -e "$worktree" || -L "$worktree" ]]; then
     [[ -d "$worktree" && ! -L "$worktree" ]] || recusar "worktree não é pasta: $worktree"
+    jangada_alternates_regular "$worktree" \
+      || recusar "$worktree/.git/objects/info/alternates não é arquivo regular, e o git ficaria preso nele"
     if jangada_clone_da_raiz "$(realpath -e -- "$raiz")" "$real"; then
       modo_clone=1
       fonte="$worktree"
+      if ! alternates_da_raiz; then
+        echo "nada foi feito; o git de fora do isolamento leria essa pasta" >&2
+        exit 1
+      fi
       return 0
     fi
     [[ ! -d "$worktree/.git" ]] || recusar "$worktree não é clone de sessão de $raiz"
@@ -339,6 +358,7 @@ aprovada() {
 # espelho, nunca direto do clone.
 objetos_integros() {
   local comum espelho chave lista rc=0
+  alternates_da_raiz || return 1
   comum="$(dir_comum "$raiz")" && espelho="$(jangada_espelho "$comum")" || return 1
   chave="$(printf '%s' "$s" | sha256sum | cut -c1-16)"
   if ((modo_clone)); then
@@ -480,6 +500,7 @@ filtro_local() {
 # impede editores nem Git externo: por isso o avanço é --ff-only, que não
 # grava por cima de alteração local, e nenhuma falha é desfeita com descarte.
 integrar_sob_trava() {
+  alternates_da_raiz || return 11
   if ! aprovada; then
     echo "$motivo_marca" >&2
     return 11
@@ -666,6 +687,11 @@ limpar() {
   fi
   # Parar o agente não apaga os documentos nem o trabalho produzido.
   "${JANGADA_TMUX[@]}" kill-session -t "=$s" 2>/dev/null || true
+  # Sem o agente, o que se confere aqui vale para o fetch e a remoção abaixo.
+  if ((modo_clone)) && [[ -d "$worktree" ]] && ! alternates_da_raiz; then
+    echo "encerramento bloqueado: a sessão parou, e o clone $worktree e os registros foram mantidos; confira e repita jangada-agente-fim $s" >&2
+    return 1
+  fi
   # O agente estava vivo desde a primeira leitura e pode ter fechado a pasta.
   if [[ -n "$identidade_pasta" ]] && ! liberar_pasta; then
     echo "encerramento bloqueado: registros mantidos em $pasta_registros; confira e repita jangada-agente-fim $s" >&2
@@ -937,7 +963,7 @@ if [[ "${JANGADA_SESSAO:-}" == "$s" ]]; then
     assinar=0
   fi
   export s worktree ramo raiz arq pasta_registros identidade identidade_pasta copia_rc copia_hash tem_registro TRAVA_ABERTURA execucao_sessao forcar apagar_ramo integrado assinar modo_clone fonte
-  export -f limpar registrar_consumo_tarefa apagar_registros sem_documentos identidade_registro ler_copia resumo liberar_pasta mesma_abertura \
+  export -f limpar alternates_da_raiz registrar_consumo_tarefa apagar_registros sem_documentos identidade_registro ler_copia resumo liberar_pasta mesma_abertura \
     travar_abertura soltar_abertura
   # shellcheck disable=SC2016
   if ! em_separado "$pasta_registros" "fim-$s.log" bash -c 'sleep 0.5; source "$1"; limpar' _ "$JANGADA_CORE_PATH/bin/jangada-config"; then

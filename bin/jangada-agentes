@@ -748,6 +748,12 @@ finally:
     recusa "pasta fora de JANGADA_WORKTREES e de JANGADA_PROJETOS, ou que não é repositório git"
     return 1
   fi
+  # O isolamento confere de novo; aqui a recusa aparece a quem restaura, e não
+  # só na janela de uma sessão que morreu ao abrir. Cópia que falta ou não serve
+  # fica com ele: até lá, nenhum git daqui lê objetos da pasta.
+  pasta_rc=0
+  jangada_clone_conferir "$dir" "$s" || pasta_rc=$?
+  ((pasta_rc != 1)) || { recusa "$JANGADA_GIT_MOTIVO"; return 1; }
   if [[ -n "$rev" && ! "$rev" =~ ^(claude|agy|codex)$ ]]; then
     recusa "revisor inválido no estado"
     return 1
