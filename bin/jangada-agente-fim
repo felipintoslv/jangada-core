@@ -287,7 +287,7 @@ confirmar() {
 #
 # O git roda aqui fora do isolamento sobre o worktree e o repositório do
 # agente, cujo .git o agente pode alterar: todas as chamadas passam por
-# jangada_git_seguro (sem fsmonitor nem ganchos), e o status ignora submódulos.
+# jangada_git_seguro (sem fsmonitor nem ganchos), e o status não entra em submódulos.
 #
 # A cópia instalada não é atualizada aqui: o que entrou no repositório de
 # origem dela só chega por uma atualização feita à mão (git fetch e merge
@@ -481,25 +481,20 @@ verificar_fora() {
   return "$rc"
 }
 
-# git status do worktree. Com arquivo marcado assume-unchanged ou skip-worktree,
-# com que o agente esconde alteração, lê uma cópia do índice sem as marcas. O da
-# raiz não passa por aqui: ali a marca pode ser do dono.
+# git status do worktree, com o índice refeito e os objetos de HEAD recalculados
+# numa pasta temporária: marcas, tempos e árvores que o agente grava não escondem
+# alteração. O da raiz não passa por aqui: ali a marca pode ser do dono. Submódulo
+# entra só pelo commit em que está, sem rodar git dentro dele. Uma falha do git
+# conta como alteração.
 estado_worktree() { # opções do git status
-  local pasta opcao rc=0
-  pasta="$(mktemp -d)" || return 1
-  jangada_indice_marcas "$worktree" >"$pasta/marcados"
-  (
-    if [[ -s "$pasta/marcados" ]]; then
-      cp "$(jangada_git_seguro -C "$worktree" rev-parse --path-format=absolute --git-path index)" "$pasta/indice" || exit 1
-      export GIT_INDEX_FILE="$pasta/indice"
-      for opcao in --no-assume-unchanged --no-skip-worktree; do
-        jangada_git_seguro -C "$worktree" update-index -z "$opcao" --stdin <"$pasta/marcados" || exit 1
-      done
-    fi
-    jangada_git_seguro -C "$worktree" status --ignore-submodules=all "$@"
-  ) || rc=1
+  local pasta cabeca_worktree rc=0
+  pasta="$(mktemp -d)" || rc=1
+  cabeca_worktree="$(jangada_git_seguro -C "$worktree" rev-parse --verify --quiet 'HEAD^{commit}')" || cabeca_worktree=""
+  ((rc)) || { jangada_indice_refazer "$worktree" "$pasta" "$cabeca_worktree" \
+    && jangada_git_refeito "$worktree" "$pasta" "$pasta/objetos" status --no-renames \
+      --untracked-files=normal --ignore-submodules=dirty "$@"; } || rc=1
   rm -rf "$pasta"
-  return "$rc"
+  ((!rc)) || echo "!! o git status falhou em $worktree"
 }
 
 # Opções na linha de comando: status.showUntrackedFiles, diff.ignoreSubmodules

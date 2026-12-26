@@ -618,55 +618,16 @@ limpar_fotos() {
   [[ -z "$foto_exec" ]] || rm -rf "$foto_exec"
 }
 trap limpar_fotos EXIT
-# git na pasta do agente, com um índice temporário e gravando no espelho: o
-# conteúdo dos arquivos é lido e resumido aqui, sem passar por .git/objects. A
-# configuração e os atributos do repositório valem, porque dizem como o arquivo
-# vira blob. Sem o sparse-checkout, o add não pula arquivo fora do cone.
-pasta_git() {
-  GIT_INDEX_FILE="$indice/indice" GIT_OBJECT_DIRECTORY="$espelho/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES='' \
-    jangada_git_seguro -C "$origem_dir" -c core.sparseCheckout=false "$@"
-}
-# Monta em $indice/indice o índice do agente só com modo, blob e caminho: o que
-# ele pôs com git add conta como rastreado. Ficam para trás as marcas
-# assume-unchanged e skip-worktree, os tempos e as extensões (árvores prontas,
-# arquivos novos já vistos), que fariam o git dar por igual o arquivo mudado.
-copiar_indice() {
+# git na pasta do agente, com o índice refeito e gravando no espelho: o conteúdo
+# dos arquivos é lido e resumido aqui, sem passar por .git/objects.
+pasta_git() { jangada_git_refeito "$origem_dir" "$indice" "$espelho/objects" "$@"; }
+avisar_marcas() {
   local marcados
-  if [[ ! -e "$(origem_git rev-parse --path-format=absolute --git-path index)" ]]; then
-    pasta_git read-tree "$cabeca"
-    return
-  fi
-  # O arquivo que o sparse-checkout deixou fora da pasta não foi apagado.
-  origem_git ls-files -s -z >"$indice/lista" \
-    && pasta_git update-index -z --index-info <"$indice/lista" \
-    && pasta_git update-index -z --skip-worktree --stdin < <(jangada_indice_marcas "$origem_dir" ausentes) || return 1
   marcados="$(jangada_indice_marcas "$origem_dir" | tr '\0' ' ' | tr -d '\000-\037\177' | head -c 300)"
   if [[ -n "$marcados" ]]; then
     echo "jangada-validar: aviso: marca assume-unchanged ou skip-worktree no índice, que a revisão ignora: $marcados" >&2
   fi
 }
-# Arquivo igual ao que o checkout do blob do índice grava não mudou, mesmo que o
-# add dê outro blob: é o que acontece com CRLF gravado antes do atributo text.
-# Sem os tempos do índice, ele apareceria como alterado. Lista em $indice/iguais
-# as linhas do índice a repor depois de cada add.
-achar_iguais() {
-  local linha arq
-  : >"$indice/iguais"
-  while IFS= read -r -d '' linha; do
-    arq="${linha#*$'\t'}"
-    [[ "$linha" == 100* && -f "$origem_dir/$arq" && ! -L "$origem_dir/$arq" ]] || continue
-    linha="${linha%%$'\t'*}"
-    [[ "$linha" == *" 0" ]] || continue
-    linha="${linha% 0}"
-    # Pasta trocada por link: o arquivo do outro lado não é o da entrega.
-    [[ "$(realpath -m -- "$origem_dir/$arq")" == "$(realpath -- "$origem_dir")/$arq" ]] || continue
-    if pasta_git cat-file --filters --path="$arq" "${linha#* }" >"$indice/blob" 2>/dev/null \
-       && cmp -s "$indice/blob" "$origem_dir/$arq"; then
-      printf '%s 0\t%s\0' "$linha" "$arq" >>"$indice/iguais"
-    fi
-  done < <(LC_ALL=C comm -z -23 <(LC_ALL=C sort -z "$indice/lista") <(pasta_git ls-files -s -z | LC_ALL=C sort -z))
-}
-arvore_do_indice() { pasta_git update-index -z --index-info <"$indice/iguais" && pasta_git write-tree; }
 # Identidade e data fixas: o candidato depende só da árvore e do pai.
 commit_da_arvore() (
   export GIT_AUTHOR_NAME=jangada GIT_AUTHOR_EMAIL=jangada@localhost GIT_AUTHOR_DATE='@0 +0000' \
@@ -676,9 +637,10 @@ commit_da_arvore() (
 congelar() {
   local indice arvore_rastreados rastreados fotos rc=0
   indice="$(mktemp -d)" || return 1
-  : >"$indice/lista"; : >"$indice/iguais"
-  { copiar_indice && pasta_git add -u && achar_iguais && arvore_rastreados="$(arvore_do_indice)" \
-      && pasta_git add -A && arvore_candidato="$(arvore_do_indice)"; } || rc=1
+  avisar_marcas
+  { jangada_indice_refazer "$origem_dir" "$indice" "$cabeca" "$espelho/objects" \
+      && pasta_git add -u && arvore_rastreados="$(pasta_git write-tree)" \
+      && pasta_git add -A && arvore_candidato="$(pasta_git write-tree)"; } || rc=1
   rm -rf "$indice"
   ((!rc)) || return 1
   limpo=sujo; candidato="$cabeca"; rastreados="$cabeca"

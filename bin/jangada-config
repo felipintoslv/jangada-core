@@ -843,6 +843,87 @@ jangada_indice_marcas() {
   done < <(jangada_git_seguro -C "$pasta" ls-files -v -z | awk -v RS='\0' -v ORS='\0' '/^[a-zS] /')
 }
 
+# git sobre os arquivos de PASTA, com o índice de TMP e os objetos de OBJETOS, sem
+# os de PASTA. As opções que fariam o git confiar no índice em vez do arquivo
+# ficam desligadas; core.fileMode, atributos e filtros valem, porque dizem como o
+# arquivo vira blob. Sem o sparse-checkout, o add não pula arquivo fora do cone.
+# Uso: jangada_git_refeito PASTA TMP OBJETOS COMANDO...
+jangada_git_refeito() {
+  GIT_INDEX_FILE="$2/indice" GIT_OBJECT_DIRECTORY="$3" GIT_ALTERNATE_OBJECT_DIRECTORIES='' \
+    jangada_git_seguro -C "$1" -c core.sparseCheckout=false -c core.splitIndex=false -c core.untrackedCache=false \
+    -c core.ignoreStat=false -c core.trustctime=true -c core.checkStat=default "${@:4}"
+}
+
+# Leva de PASTA a OBJETOS os objetos cujos nomes vêm na entrada, um por linha. O
+# unpack-objects recalcula cada hash: um objeto trocado chega com outro nome, e
+# quem precisar do nome pedido falha.
+_jangada_levar_objetos() {
+  local nomes
+  nomes="$(jangada_git_seguro -C "$1" cat-file --batch-check='%(objectname) %(objecttype)' | awk '$2 ~ /^(blob|tree|commit)$/ { print $1 }')"
+  [[ -n "$nomes" ]] || return 0
+  jangada_git_seguro -C "$1" pack-objects -q --stdout <<<"$nomes" | jangada_git_refeito "$1" "$2" "$3" unpack-objects -q
+}
+
+# Refaz em TMP/indice o índice de PASTA, onde um agente grava, com HEAD em
+# CABECA. Do índice dele valem só modo, blob e caminho: o que ele pôs com git add
+# conta como rastreado. As marcas assume-unchanged e skip-worktree, os tempos e as
+# extensões (árvores prontas, arquivos novos já vistos), que fariam o git dar por
+# igual um arquivo mudado, ficam para trás, e o git relê cada arquivo.
+#
+# Duas marcas são postas aqui. O arquivo que o sparse-checkout deixou fora da
+# pasta não foi apagado. E o arquivo de mesmo modo, igual ao que o checkout do
+# blob grava, não mudou, mesmo que o git add dê outro blob: é o caso do CRLF
+# gravado antes do atributo text, que só os tempos do índice escondiam.
+#
+# OBJETOS tem CABECA inteiro e recebe os blobs do índice que não estão nele. Sem
+# OBJETOS, vale TMP/objetos, com o commit, as árvores e os links de CABECA.
+# Uso: jangada_indice_refazer PASTA TMP CABECA [OBJETOS]
+jangada_indice_refazer() {
+  local pasta="$1" tmp="$2" cabeca="$3" objetos="${4:-}" dados arq modo modo_novo blob tipo
+  local -A unidos=()
+  : >"$tmp/lista"; : >"$tmp/mudados"; : >"$tmp/iguais"
+  if [[ -z "$objetos" ]]; then
+    objetos="$tmp/objetos"; mkdir -p "$objetos" || return 1
+    if [[ -n "$cabeca" ]]; then
+      { printf '%s\n%s^{tree}\n' "$cabeca" "$cabeca"
+        jangada_git_seguro -C "$pasta" ls-tree -r -t -d --format='%(objectname)' "$cabeca"; } \
+        | _jangada_levar_objetos "$pasta" "$tmp" "$objetos" || return 1
+    fi
+  fi
+  if [[ -e "$(jangada_git_seguro -C "$pasta" rev-parse --path-format=absolute --git-path index)" ]]; then
+    jangada_git_seguro -C "$pasta" ls-files -s -z >"$tmp/lista" \
+      && jangada_git_refeito "$pasta" "$tmp" "$objetos" update-index -z --index-info <"$tmp/lista" \
+      && jangada_git_refeito "$pasta" "$tmp" "$objetos" update-index -z --skip-worktree --stdin \
+        < <(jangada_indice_marcas "$pasta" ausentes) || return 1
+  elif [[ -n "$cabeca" ]]; then
+    jangada_git_refeito "$pasta" "$tmp" "$objetos" read-tree "$cabeca" || return 1
+  fi
+  # Além dos que não estão em CABECA, o git lê o blob do link, para comparar, e o
+  # do .gitignore e do .gitattributes que o sparse-checkout deixou fora da pasta.
+  { tr '\n\0' ' \n' <"$tmp/lista" | awk '$1 == "120000" || ($1 != "160000" && /[\t\/]\.git(ignore|attributes)$/) { print $2 }'
+    [[ -z "$cabeca" ]] || LC_ALL=C comm -z -23 <(LC_ALL=C sort -z "$tmp/lista") \
+      <(jangada_git_refeito "$pasta" "$tmp" "$objetos" ls-tree -r -z --format='%(objectmode) %(objectname) 0%x09%(path)' "$cabeca" \
+        | LC_ALL=C sort -z) | tr '\n\0' ' \n' | awk '$1 != "160000" { print $2 }'
+  } | sort -u | _jangada_levar_objetos "$pasta" "$tmp" "$objetos" || return 1
+  # Grava os tempos de quem confere pelo conteúdo; os demais saem no diff-files.
+  jangada_git_refeito "$pasta" "$tmp" "$objetos" update-index -q --refresh >/dev/null || true
+  while IFS= read -r -d '' dados && IFS= read -r -d '' arq; do
+    read -r modo modo_novo blob _ tipo <<<"${dados#:}"
+    [[ "$tipo" != U ]] || unidos["$arq"]=1
+    [[ "$tipo" == M && "$modo" == 100* && "$modo" == "$modo_novo" && -z "${unidos["$arq"]:-}" ]] || continue
+    printf '%s %s\0' "$blob" "$arq" >>"$tmp/mudados"
+  done < <(jangada_git_refeito "$pasta" "$tmp" "$objetos" diff-files -z --no-renames)
+  tr '\n\0' ' \n' <"$tmp/mudados" | cut -d' ' -f1 | sort -u | _jangada_levar_objetos "$pasta" "$tmp" "$objetos" || return 1
+  while IFS= read -r -d '' dados; do
+    blob="${dados%% *}"; arq="${dados#* }"
+    if jangada_git_refeito "$pasta" "$tmp" "$objetos" cat-file --filters --path="$arq" "$blob" >"$tmp/blob" 2>/dev/null \
+       && cmp -s -- "$tmp/blob" "$pasta/$arq"; then
+      printf '%s\0' "$arq" >>"$tmp/iguais"
+    fi
+  done <"$tmp/mudados"
+  jangada_git_refeito "$pasta" "$tmp" "$objetos" update-index -z --assume-unchanged --stdin <"$tmp/iguais"
+}
+
 # Espelho do repositório cuja pasta .git comum é COMUM, em revisoes/, que o
 # isolamento oculta. O agente grava em .git/objects e o git não reconfere o
 # hash de um objeto solto ao ler; o que entra no espelho vem por fetch, que
