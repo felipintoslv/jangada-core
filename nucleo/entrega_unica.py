@@ -99,13 +99,15 @@ class Espelho:
         return saida
 
 
-def motivo_nome(nome, projeto):
+def motivo_nome(nome, projeto, *, diretorio=False):
     if '\n' in nome or '\r' in nome:
         return 'nome com quebra de linha'
     partes = PurePosixPath(nome).parts
     if any(p.casefold() in PROIBIDOS for p in partes):
         return 'arquivo ou pasta exige dois provedores'
     if projeto == 'core':
+        if diretorio and (nome == 'docs' or nome.startswith('docs/')):
+            return ''
         if nome != 'README.md' and not (nome.startswith('docs/') and nome.endswith('.md')):
             return 'Core aceita somente README.md e docs/**/*.md'
     if projeto == 'shell' and any(nome == p or nome.startswith(p + '/') for p in SHELL):
@@ -173,6 +175,33 @@ def alvo_submodulo(espelho, sha, nome, arvore):
     return alvo
 
 
+def sob_protecao(nome, protegidos):
+    return any(not p or nome == p or nome.startswith(p + '/') for p in protegidos)
+
+
+def fechar_protegidos(arvore, espelho, projeto):
+    protegidos = {nome for nome in arvore if motivo_nome(nome, projeto)}
+    for nome in arvore:
+        protegidos.update(str(p) for p in PurePosixPath(nome).parents
+                          if str(p) != '.' and motivo_nome(str(p), projeto, diretorio=True))
+    links = {n: objeto for n, (modo, _, objeto) in arvore.items() if modo == '120000'}
+    expandidos = set()
+    # Cada link entra uma vez; o fechamento termina também quando há ciclos.
+    while True:
+        pendentes = {n for n in links.keys() - expandidos if sob_protecao(n, protegidos)}
+        if not pendentes:
+            return protegidos
+        for nome in sorted(pendentes):
+            destinos = []
+            alvo = os.fsdecode(espelho.git('cat-file', 'blob', links[nome]))
+            motivo = destino_seguro(nome, alvo, arvore, espelho, projeto,
+                                    resolvidos=destinos, conferir_nome=False)
+            if motivo and motivo != 'ciclo de links no destino':
+                raise ValueError(f'link protegido {nome} não pôde ser resolvido: {motivo}')
+            protegidos.update(destinos)
+            expandidos.add(nome)
+
+
 def arquivos(espelho):
     antes, depois = espelho.arvore(espelho.base), espelho.arvore(espelho.cabeca)
     sinais = {os.fsdecode(r.split(b'\t', 1)[1]) for r in espelho.git(
@@ -233,17 +262,11 @@ def arquivos(espelho):
     if esperados != listados:
         raise ValueError('diff não corresponde à lista completa das árvores')
     for arvore, versao in ((antes, 'base'), (depois, 'cabeça')):
-        for nome, (modo, _, objeto) in arvore.items():
-            if modo != '120000' or not motivo_nome(nome, projeto):
-                continue
-            destinos = []
-            alvo = os.fsdecode(espelho.git('cat-file', 'blob', objeto))
-            destino_seguro(nome, alvo, arvore, espelho, projeto,
-                           resolvidos=destinos, conferir_nome=False)
-            for alterado in sorted(listados):
-                if any(not d or alterado == d or alterado.startswith(d + '/') for d in destinos):
-                    resultado['recusados'].append(dict(caminho=alterado,
-                        motivo=f'destino protegido por link {nome} na {versao}'))
+        protegidos = fechar_protegidos(arvore, espelho, projeto)
+        for alterado in sorted(listados):
+            if sob_protecao(alterado, protegidos):
+                resultado['recusados'].append(dict(caminho=alterado,
+                    motivo=f'caminho protegido pelo fechamento na {versao}'))
     # Alterar só .gitmodules também troca o destino de gitlinks inalterados.
     if projeto != 'core' and antes.get('.gitmodules') != depois.get('.gitmodules'):
         for arvore, sha in ((antes, espelho.base), (depois, espelho.cabeca)):
@@ -269,42 +292,65 @@ def conferir_casa(estado):
     casa = Path(os.environ['HOME']).resolve(strict=True)
     if not casa.is_dir():
         raise ValueError('HOME não é pasta')
-    config = Path(os.environ.get('JANGADA_CONFIG') or
-                  str(Path(os.environ.get('XDG_CONFIG_HOME', str(casa / '.config'))) / 'jangada'))
-    caminhos = {'ESTADO': Path(estado), 'configuração do jangada': config,
-                'CODEX_HOME': Path(os.environ.get('CODEX_HOME') or casa / '.codex'),
-                'CLAUDE_CONFIG_DIR': Path(os.environ.get('CLAUDE_CONFIG_DIR') or casa / '.claude')}
+    estado = Path(estado).absolute()
+    # A tabela concentra origem e regra: confinados à casa ou ocultos do dono.
+    caminhos = [
+        ('ESTADO', estado, True),
+        ('JANGADA_CONFIG', os.environ.get('JANGADA_CONFIG') or
+         str(Path(os.environ.get('XDG_CONFIG_HOME', str(casa / '.config'))) / 'jangada'), True),
+        ('JANGADA_WORKTREES', os.environ.get('JANGADA_WORKTREES') or
+         casa / '.local/share/jangada-worktrees', True),
+        ('JANGADA_SESSOES', os.environ.get('JANGADA_SESSOES') or Path(estado) / 'agentes', True),
+        ('JANGADA_ASSINATURA_CHAVE', os.environ.get('JANGADA_ASSINATURA_CHAVE') or
+         casa / '.ssh/id_ed25519', True),
+        ('CODEX_HOME', os.environ.get('CODEX_HOME') or casa / '.codex', True),
+        ('CLAUDE_CONFIG_DIR', os.environ.get('CLAUDE_CONFIG_DIR') or casa / '.claude', True),
+        ('JANGADA_AGY_SETTINGS', os.environ.get('JANGADA_AGY_SETTINGS') or
+         casa / '.gemini/antigravity-cli/settings.json', True),
+        ('Core em execução', CORE, False),
+    ]
     for relativo in ('.claude', '.claude.json', '.config/claude', '.codex', '.gemini',
                      '.gemini/antigravity-cli', '.gemini/config', '.local/share/claude'):
         p = casa / relativo
         if p.exists() or p.is_symlink():
-            caminhos[relativo] = p
+            caminhos.append((relativo, p, True))
+    for variavel in ('JANGADA_ISOLAR_OCULTAR', 'JANGADA_ISOLAR_OCULTAR_EXTRA'):
+        for i, caminho in enumerate(os.environ.get(variavel, '').split(':')):
+            if caminho:
+                caminhos.append((f'{variavel}[{i}]', caminho, False))
     reais = {}
-    for nome, caminho in caminhos.items():
-        try:
-            real = caminho.resolve()
-        except RuntimeError as erro:
-            raise ValueError(f'{nome} não pode ser resolvido: {caminho}') from erro
-        if real == casa or not real.is_relative_to(casa):
-            raise ValueError(f'{nome} fora da pasta pessoal real: {real}')
-        reais[nome] = real
     visiveis = [casa / p for p in ('.local/bin', '.local/lib', '.local/share/claude',
                 '.local/share/mise', '.config/mise', '.config/git', '.gitconfig', 'R')]
-    ocultos = [str(CORE), os.environ.get('JANGADA_ISOLAR_OCULTAR_EXTRA', '')]
-    for nome, real in reais.items():
+    ocultos = set()
+    estado_real = Path(estado).resolve()
+    for nome, caminho, confinado in caminhos:
+        texto = str(caminho)
+        if texto == '~' or texto.startswith('~/'):
+            texto = str(casa) + texto[1:]
+        original = Path(texto)
+        if not original.is_absolute():
+            original = casa / original
+        try:
+            real = original.resolve()
+        except RuntimeError as erro:
+            raise ValueError(f'{nome} não pode ser resolvido: {original}') from erro
+        if confinado and (real == casa or not real.is_relative_to(casa)):
+            raise ValueError(f'{nome} fora da pasta pessoal real: {real}')
+        reais[nome] = real
+        esconder = set() if confinado else {real, original}
         for p in visiveis:
             mostrado = p.resolve()
-            original = caminhos[nome].absolute()
             alias_original = original.is_relative_to(p)
             if alias_original or real.is_relative_to(mostrado) or mostrado.is_relative_to(real):
-                if reais['ESTADO'].is_relative_to(real):
+                if confinado and estado_real.is_relative_to(real):
                     raise ValueError(f'{nome} aparece na casa mínima e contém a pasta da cópia: {real}')
                 alias = (original if alias_original else
                          p / real.relative_to(mostrado) if real.is_relative_to(mostrado) else p)
-                if ':' in str(real) or ':' in str(alias):
-                    raise ValueError(f'{nome} não cabe na lista de ocultos: {original}')
-                ocultos.extend((str(real), str(alias)))
-    return casa, reais, ':'.join(p for p in ocultos if p)
+                esconder.update((real, alias))
+        if any(':' in str(p) for p in esconder):
+            raise ValueError(f'{nome} não cabe na lista de ocultos: {original}')
+        ocultos.update(map(str, esconder))
+    return casa, reais, ':'.join(sorted(ocultos))
 
 
 def ler_saida(arquivo):
@@ -361,7 +407,7 @@ def suite(espelho, estado, prazo):
     except (TimeoutError, subprocess.TimeoutExpired):
         return resultado_vazio('suite') | dict(codigo=124, prazo_vencido=True,
                         recusados=[dict(motivo='prazo da conferência vencido')])
-    except (OSError, ValueError, subprocess.SubprocessError) as erro:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as erro:
         return resultado_vazio('suite') | dict(recusados=[dict(motivo=str(erro))])
     finally:
         espelho.limite = None
@@ -491,7 +537,7 @@ def main():
                 raise ValueError('suite exige --estado e prazo entre 0 e 3600 segundos')
             resultado = suite(espelho, args.estado, args.prazo)
             recusado = resultado['recusado']
-    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError, InterruptedError) as erro:
+    except (OSError, ValueError, RuntimeError, KeyError, IndexError, subprocess.SubprocessError, InterruptedError) as erro:
         resultado = resultado_vazio(comando)
         resultado['recusados'].append(dict(motivo=str(erro)))
         recusado = True

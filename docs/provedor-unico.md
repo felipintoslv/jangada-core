@@ -143,8 +143,11 @@ proibido, ou destino fora do repositório, são recusados. Links encadeados
 também são conferidos. O destino de submódulo vem do `.gitmodules` da mesma
 árvore; destino ausente, ambíguo, absoluto ou remoto é recusado. Os demais
 links e submódulos, e executáveis novos, aparecem em `destaques`.
-Se um caminho protegido é link, seus destinos são resolvidos em cadeia
-na base e na cabeça. Alterar o destino ou algo abaixo dele também é recusado,
+Cada árvore tem seu conjunto fechado de caminhos protegidos. Ele começa
+pelos nomes proibidos. Para cada link no conjunto ou abaixo dele, acrescenta
+os links intermediários e o destino final. Repete até o conjunto não crescer,
+inclusive quando o destino é uma pasta com outros links. Ciclos terminam.
+Toda mudança no conjunto ou abaixo dele, na base ou na cabeça, é recusada,
 mesmo quando o link protegido fica intacto ou é removido na cabeça.
 
 `suite` roda o `testes/verificar.sh` da cabeça pelo perfil `verificacao`,
@@ -153,14 +156,23 @@ e configuração e estado temporários. Os arquivos necessários do isolador
 do Core em execução são copiados para essa área, sem remontar a sessão.
 Não chama `verificar_fora` nem roda código do projeto fora do isolamento.
 
-Antes de montar a cópia, resolve a pasta pessoal, o estado, a configuração
-e os lugares de login existentes, incluindo `CODEX_HOME` e
-`CLAUDE_CONFIG_DIR`. Qualquer um fora da pasta pessoal real recusa a suíte
-com o nome e o caminho, inclusive quando um link leva para fora.
-Os dois caminhos de login resolvidos são repassados ao isolador. Os ocultos
-recebidos são somados aos do executor. Caminhos sensíveis nas pastas que a
-casa mínima mostra também ficam ocultos, incluindo o caminho de acesso por
-link. Se ocultar um deles ocultaria a própria cópia, a suíte é recusada.
+Antes de montar a cópia, usa uma tabela única de nomes, caminhos e regras.
+O estado, a configuração, `JANGADA_WORKTREES` (padrão
+`~/.local/share/jangada-worktrees`), `JANGADA_SESSOES`,
+`JANGADA_ASSINATURA_CHAVE`, `JANGADA_AGY_SETTINGS`, `CODEX_HOME`,
+`CLAUDE_CONFIG_DIR` e os lugares padrão de login são resolvidos.
+Qualquer um fora da pasta pessoal real recusa a suíte com o nome e o caminho,
+inclusive por link. Se a casa mínima mostrar um deles, ele fica oculto,
+incluindo os caminhos de acesso por link. Se isso ocultaria a própria
+cópia, a suíte é recusada. Os caminhos resolvidos de Codex e Claude são
+repassados ao isolador.
+
+A segunda regra da tabela atende aos ocultos escolhidos pelo dono.
+Todos os itens de `JANGADA_ISOLAR_OCULTAR` e
+`JANGADA_ISOLAR_OCULTAR_EXTRA` são somados no `OCULTAR_EXTRA` do isolador,
+com os do executor, mantendo a lista padrão de proteção. Relativo é a
+partir da pasta pessoal, e `~/` usa essa mesma pasta. Esses itens podem
+estar fora dela. O caminho original e o resolvido ficam ocultos.
 
 A cópia vem dos blobs do espelho, sem filtros nem `export-ignore`.
 Uma pasta privada por execução fica em `ESTADO/integracoes`, obtida por
@@ -179,8 +191,8 @@ informa quantas linhas ficaram de fora e quantas foram cortadas.
 Projeto sem o arquivo na base e na cabeça é aceito com `sem_suite`;
 se ele existia na base e foi apagado, renomeado ou encoberto por link,
 a suíte é recusada com o motivo.
-arquivo que não é regular, falha ao abrir isolamento, prazo vencido ou
-suíte com código diferente de 0 são recusados.
+Também são recusados `testes/verificar.sh` que não é arquivo regular,
+falha ao abrir o isolamento, prazo vencido e suíte com código diferente de 0.
 
 ## Avisos
 

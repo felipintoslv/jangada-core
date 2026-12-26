@@ -251,7 +251,9 @@ class Entrega(unittest.TestCase):
         esp = self.espelho()
         externo = self.raiz / 'externo'
         externo.mkdir()
-        for campo in ('CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'JANGADA_CONFIG', 'ESTADO', '.gemini'):
+        for campo in ('CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'JANGADA_CONFIG',
+                      'JANGADA_WORKTREES', 'JANGADA_SESSOES', 'JANGADA_ASSINATURA_CHAVE',
+                      'JANGADA_AGY_SETTINGS', 'ESTADO', '.gemini'):
             for link in (False, True):
                 with self.subTest(campo=campo, link=link):
                     alvo = externo
@@ -266,7 +268,7 @@ class Entrega(unittest.TestCase):
                         r = entrega.suite(esp, estado, 20)
                     self.assertTrue(r['recusado'])
                     self.assertIn('fora da pasta pessoal real', r['recusados'][0]['motivo'])
-                    self.assertIn(campo if campo != 'JANGADA_CONFIG' else 'configuração',
+                    self.assertIn(campo if campo != '.gemini' else str(externo),
                                   r['recusados'][0]['motivo'])
                     self.assertFalse((self.estado / 'integracoes').exists())
                     if campo == '.gemini':
@@ -344,6 +346,104 @@ class Entrega(unittest.TestCase):
         (self.repo / '.codex').symlink_to('outro')
         r = self.conferir()
         self.assertTrue(any(v['caminho'] == 'outro/token' for v in r['recusados']))
+
+    def test_fechamento_protegido_abrange_links_abaixo_do_destino(self):
+        self.gravar('docs/skill.md')
+        self.gravar('docs/final.md')
+        (self.repo / '.claude/skills').mkdir(parents=True)
+        (self.repo / '.claude/skills/x').symlink_to('../../ferramentas/x')
+        (self.repo / 'ferramentas/x').mkdir(parents=True)
+        (self.repo / 'ferramentas/x/SKILL.md').symlink_to('../../docs/skill.md')
+        (self.repo / 'ferramentas/x/terceiro').symlink_to('../../terceira')
+        (self.repo / 'terceira').mkdir()
+        (self.repo / 'terceira/fim').symlink_to('../docs/final.md')
+        self.base = self.commit()
+        self.gravar('docs/skill.md', 'alterado')
+        self.gravar('docs/final.md', 'alterado')
+        r = self.conferir()
+        self.assertTrue({'docs/skill.md', 'docs/final.md'} <=
+                        {v['caminho'] for v in r['recusados']})
+
+    def test_worktrees_fora_da_casa_recusa_antes_da_copia(self):
+        self.gravar('testes/verificar.sh', 'exit 0')
+        with mock.patch.dict(os.environ, {'JANGADA_WORKTREES': str(self.raiz / 'fora')}):
+            r = entrega.suite(self.espelho(), self.estado, 20)
+        self.assertTrue(r['recusado'])
+        self.assertIn('JANGADA_WORKTREES', r['recusados'][0]['motivo'])
+        self.assertFalse((self.estado / 'integracoes').exists())
+
+    def test_fechamento_com_ciclo_termina_e_preserva_fora(self):
+        (self.repo / '.agents').symlink_to('inicio')
+        (self.repo / 'inicio').mkdir()
+        (self.repo / 'inicio/volta').symlink_to('../inicio')
+        (self.repo / 'inicio/passo').symlink_to('../outro')
+        (self.repo / 'outro').mkdir()
+        (self.repo / 'outro/volta').symlink_to('../inicio')
+        self.gravar('outro/dado')
+        self.base = self.commit()
+        self.gravar('outro/dado', 'alterado')
+        self.gravar('fora', 'permitido')
+        esp = self.espelho()
+        p = subprocess.run([sys.executable, '-I', '-B', str(MODULO), 'arquivos',
+                            str(esp.caminho), esp.base, esp.cabeca], capture_output=True, timeout=5)
+        r = json.loads(p.stdout)
+        self.assertEqual({v['caminho'] for v in r['recusados']}, {'outro/dado'})
+        arvore = esp.arvore(esp.base)
+        fechado = entrega.fechar_protegidos(arvore, esp, 'comum')
+        self.assertEqual(fechado, entrega.fechar_protegidos(dict(reversed(list(arvore.items()))), esp, 'comum'))
+
+    def test_fechamento_com_ciclo_de_links_diretos(self):
+        (self.repo / '.claude').symlink_to('a')
+        (self.repo / 'a').symlink_to('b')
+        (self.repo / 'b').symlink_to('a')
+        esp = self.espelho()
+        self.assertEqual(entrega.fechar_protegidos(esp.arvore(esp.cabeca), esp, 'comum'),
+                         {'.claude', 'a', 'b'})
+
+    def test_ambas_listas_de_ocultos_somam_sem_substituir_padrao(self):
+        locais = [self.home / '.local/lib/segredo', self.home / '.local/bin/oculto',
+                  self.raiz / 'escolhido-fora-da-casa']
+        for p in locais:
+            p.mkdir(parents=True)
+            (p / 'segredo').write_text('oculto')
+        with mock.patch.dict(os.environ, {
+                'JANGADA_ISOLAR_OCULTAR': '.local/lib/segredo:' + str(locais[2]),
+                'JANGADA_ISOLAR_OCULTAR_EXTRA': '~/.local/bin/oculto'}):
+            _, _, ocultos = entrega.conferir_casa(self.estado)
+            self.assertTrue(set(map(str, locais)) <= set(ocultos.split(':')))
+            self.exigir_bwrap()
+            script = 'set -eu\n' + '\n'.join(f'test ! -e {str(p)!r}/segredo' for p in locais)
+            script += '\ntest ! -e "$HOME/.codex/segredo"\n'
+            self.assertEqual(self.executar_suite(script)['codigo'], 0)
+
+    def test_lugares_confinados_em_pasta_visivel_ficam_ocultos(self):
+        variaveis = ('JANGADA_WORKTREES', 'JANGADA_CONFIG', 'JANGADA_SESSOES',
+                     'JANGADA_ASSINATURA_CHAVE', 'JANGADA_AGY_SETTINGS',
+                     'CODEX_HOME', 'CLAUDE_CONFIG_DIR')
+        paths = {n: self.home / '.local/lib' / n.lower() for n in variaveis}
+        for p in paths.values():
+            p.mkdir(parents=True)
+            (p / 'segredo').write_text('oculto')
+        with mock.patch.dict(os.environ, {n: str(p) for n, p in paths.items()}):
+            _, reais, ocultos = entrega.conferir_casa(self.estado)
+            self.assertTrue(set(map(str, paths.values())) <= set(ocultos.split(':')))
+            self.assertTrue(all(reais[n] == p for n, p in paths.items()))
+            self.exigir_bwrap()
+            self.gravar('testes/verificar.sh', 'set -eu\n' + '\n'.join(
+                f'test ! -e {str(p)!r}/segredo' for p in paths.values()))
+            r = entrega.suite(self.espelho(), self.estado, 20)
+            self.assertEqual(r['codigo'], 0, r)
+
+    def test_variaveis_excluidas_nao_sao_herdadas_pela_suite(self):
+        campos = ('JANGADA_CORE_PATH', 'JANGADA_CORE_PY', 'JANGADA_PROJETOS',
+                  'JANGADA_REPO', 'JANGADA_ISOLAR_ESCRITA')
+        with mock.patch.dict(os.environ, {n: str(self.raiz / 'nao-herdar') for n in campos}):
+            _, reais, _ = entrega.conferir_casa(self.estado)
+            self.assertFalse(set(campos) & reais.keys())
+            self.exigir_bwrap()
+            script = "python3 - <<'PY'\nimport os\n"
+            script += f'assert all("nao-herdar" not in os.environ.get(n, "") for n in {campos!r})\nPY\n'
+            self.assertEqual(self.executar_suite(script)['codigo'], 0)
 
     def test_json_mesmos_campos_em_sucesso_e_erro_pela_linha_de_comando(self):
         esp = self.espelho()
