@@ -938,6 +938,11 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
 - O `PostToolUse` do agy não dispara para ferramenta recusada (sondagem de
   15/12/2026): o `ferramenta_pendente` de um comando recusado só sai no
   `PreInvocation` ou no `Stop` seguinte.
+- Sessão presa em `aguardando` com `motivo_espera` igual a
+  `pergunta_coordenador` não é hook quebrado: enquanto a pergunta do
+  `jangada-perguntar` está aberta, os hooks não mudam o estado. Responda com
+  `jangada-agentes --responder`. A resposta não acorda o agente cuja espera já
+  venceu (75): avise-o na janela.
 - Ao ensaiar o hook à mão dentro de uma sessão, use `env -u JANGADA_SESSAO` ou
   outro `XDG_STATE_HOME`: a variável herdada faz o ensaio gravar no registro
   da própria sessão.

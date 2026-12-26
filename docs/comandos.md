@@ -20,6 +20,7 @@ Os comandos da área de trabalho (jangada-shell) e do painel e dos indicadores
 | `jangada-retomar` | recoloca na fila tarefas que esperavam cota ou provedor, quando há executor, orçamento e tentativas (`--atualizar`, `--executar`) |
 | `jangada-task ID AÇÃO` | controla uma tarefa: `pausar`, `retomar`, `cancelar`, `repetir`, `revisar --aprovar\|--reprovar --parecer` (aceita `ID1,ID2` no mesmo parecer), e `assumir`, `entregar` e `executar-principal` para os agentes principais |
 | `jangada-rodar` | de dentro da sessão isolada, roda uma ferramenta listada na política do projeto (`--listar`, `--cwd SUBPASTA`, `--timeout SEG`, `-- ID [ARGUMENTOS]`) |
+| `jangada-perguntar` | de dentro da sessão isolada, pergunta ao coordenador ou ao dono e espera a resposta (`--tipo duvida\|aval\|bloqueio`, `--esperar SEG`, `--mensagem TEXTO`, `--consultar ID`); só com `mediacao` na política do projeto |
 | `jangada-router status` | estado, cota e espera dos provedores (`--atualizar`, `--atualizar-codex`) |
 | `jangada-modo unico PROVEDOR --projeto PASTA [--ate PRAZO]` | registra que o projeto usa só `claude`, `codex` ou `agy` até o prazo (1h a 7d; padrão 24h), depois de o dono digitar o nome do projeto no terminal; `dois --projeto PASTA` desfaz e `--lista` mostra os registros; o `jangada-agente`, o `jangada-agentes --restaurar` e o `jangada-validar` obedecem, e a integração ainda não. Veja [provedor único](provedor-unico.md) |
 | `jangada-provedor pausar\|ativar ID` | tira um provedor da execução da fila ou o devolve |
@@ -27,7 +28,7 @@ Os comandos da área de trabalho (jangada-shell) e do painel e dos indicadores
 | `jangada-mapa [PASTA]` | mapa compacto do repositório (arquivos e assinaturas de funções) para dar contexto a um agente |
 | `jangada-worktree-preparar` | leva para um worktree novo os arquivos ignorados que o projeto precisa (chamado pelo `jangada-agente`) |
 | `jangada-validar` | confere a entrega localmente e manda o diff ao revisor configurado (Claude, agy ou Codex) e devolve `STATUS: APROVADO` ou `REVISAR`; ferramenta aplicável ausente, validação pulada e autorrevisão não aprovam; na sessão de [provedor único](provedor-unico.md#revisão), devolve `APROVADO_PROVEDOR_UNICO` com código 6; o agente chama antes de entregar |
-| `jangada-agentes` | lista as sessões de agentes, com estado, e permite abrir, integrar ou encerrar (`--proximo`, `--anterior`, `--restaurar`), com o aviso de [provedor único](provedor-unico.md#avisos) nas sessões do modo; `--ultimo-turno SESSAO [--json]` mostra, fora do isolamento, a última resposta do autor agy, marcada como dado não confiável; `--limpar-antigos [--dias N]` lista os dados de sessões encerradas há mais de N dias (padrão 30) e, entrada por entrada, os sem prova de encerramento; com `--aplicar`, fora do isolamento e num terminal, apaga depois de o usuário digitar `apagar`, com registro em `limpezas.jsonl`; `--aprovadas` lê `$JANGADA_CONFIG/limpeza-aprovada.txt`, com nomes exatos aprovados pelo dono para dados sem prova, mantendo as demais travas; `JANGADA_SIMULAR=1` faz o `--aplicar` só listar |
+| `jangada-agentes` | lista as sessões de agentes, com estado, e permite abrir, integrar ou encerrar (`--proximo`, `--anterior`, `--restaurar`), com o aviso de [provedor único](provedor-unico.md#avisos) nas sessões do modo; `--ultimo-turno SESSAO [--json]` mostra, fora do isolamento, a última resposta do autor agy, marcada como dado não confiável; `--mensagens SESSAO [--pendentes] [--json]` mostra as perguntas do autor e `--responder SESSAO --pergunta ID` com `--mensagem TEXTO` ou `--arquivo ARQUIVO` responde, os dois fora do isolamento; `--limpar-antigos [--dias N]` lista os dados de sessões encerradas há mais de N dias (padrão 30) e, entrada por entrada, os sem prova de encerramento; com `--aplicar`, fora do isolamento e num terminal, apaga depois de o usuário digitar `apagar`, com registro em `limpezas.jsonl`; `--aprovadas` lê `$JANGADA_CONFIG/limpeza-aprovada.txt`, com nomes exatos aprovados pelo dono para dados sem prova, mantendo as demais travas; `JANGADA_SIMULAR=1` faz o `--aplicar` só listar |
 | `jangada-coordenador` | abre ou retoma a atuação do projeto (`--projeto PASTA [--provedor claude\|codex\|agy] [--modelo MODELO] [--janela]`), preservando identidade e data original; um por projeto, sem worktree nem isolamento, com modelo forte explícito (`opus`, `gpt-6-astra` ou, no agy, `gemini-4-hydrogen-high` com conferência de catálogo e cota do grupo `gemini`); falhas mantêm o painel; outro provedor exige saída voluntária, conforme a [passagem manual](ciclo-da-tarefa.md#coordenador); `--finalizar SESSAO` encerra explicitamente após a saída, salva checkpoint e informa pendências; `--fim SESSAO` permanece compatível e também mata a sessão; `--onde-parou [--json]` lista, só lendo os registros, as atuações abertas da mais recente para a mais antiga, com projeto, provedor, sessão viva, data, comando de retomada e a seção "O que falta" da última resposta. Consulta: `jangada-agentes --coordenadores-json` |
 | `jangada-agente-fim` | encerra uma sessão e remove o worktree após conferência; `--integrar` exige aprovação independente protegida, confirmação humana e testes; mantém sessão, ramo e worktree. Veja [ciclo da tarefa](ciclo-da-tarefa.md#fim-da-sessão) |
 | `jangada-gancho` | roda os ganchos do usuário de um evento (chamado pelos outros comandos) |
@@ -59,7 +60,8 @@ janela para tudo fora dos nove comandos liberados (`git status`, `git diff`,
 
 O `jangada-rodar` não pergunta porque quem decide o que roda é o atendente,
 pela [política da sessão](#execução-pela-política); sem política, ele recusa.
-Só vale o nome sem caminho nem atribuição antes. `jangada-validar`,
+Com `mediacao` na política, o `jangada-perguntar` entra na lista pelo mesmo
+motivo. Só vale o nome sem caminho nem atribuição antes. `jangada-validar`,
 `jangada-delegar` e `jangada-filtrar` seguem perguntando. A lista foi sondada
 no agy 1.5.30 sem terminal, antes de incluir o `jangada-rodar`; o modo com
 terminal ainda não foi homologado com o agy real.
@@ -171,3 +173,34 @@ avisado no stderr. A saída só chega no fim da execução. Interromper o
 Um comando também pode sair com esses códigos; a mensagem que começa por
 `jangada-rodar:` no stderr indica que o código é do próprio `jangada-rodar`.
 Veja [o que o comando alcança](isolamento.md#execução-pela-política).
+
+## Perguntas ao coordenador
+
+Com `mediacao: true` na política do projeto, o autor pergunta de dentro da
+sessão e espera a resposta:
+
+```sh
+jangada-perguntar --tipo aval --mensagem "Posso trocar o formato do arquivo?"
+jangada-perguntar --consultar msg-0001 --esperar 60
+```
+
+De fora, o coordenador do projeto ou o dono lê e responde:
+
+```sh
+jangada-agentes --mensagens SESSAO --pendentes
+jangada-agentes --responder SESSAO --pergunta msg-0001 --mensagem "Pode."
+```
+
+A espera padrão é de 300 s e vai até 600. Vencida, o `jangada-perguntar` sai
+com 75, a pergunta continua aberta e a sessão segue `aguardando`. A resposta
+devolve a sessão a `trabalhando`, mas não acorda o agente que já parou: se a
+espera venceu, avise-o na janela. Uma pergunta por vez.
+
+| Código do `jangada-perguntar` | Quando |
+|---|---|
+| 0 | respondida |
+| 1 | fora do isolamento, canal desligado, atendente sem resposta ou pedido recusado |
+| 2 | uso errado |
+| 75 | sem resposta no prazo; a pergunta continua aberta |
+
+Veja [quem pode responder e os limites](isolamento.md#perguntas-ao-coordenador).

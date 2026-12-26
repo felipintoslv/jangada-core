@@ -224,7 +224,8 @@ uma sessão de agente roda fora, pedida pelo soquete.
   na partida. Se o registro traz política e o atendente não abre, inclusive
   por política que não confere, o `jangada-isolar` sai com 1 e a sessão não
   abre. Com regras em `executar`, ele cria também o `rodar.sock`
-  ([execução pela política](#execução-pela-política)).
+  ([execução pela política](#execução-pela-política)); com `mediacao`, o
+  `perguntar.sock` ([perguntas](#perguntas-ao-coordenador)).
 
 ## A marca de isolamento
 
@@ -1089,3 +1090,53 @@ letra, agrupada (`-xvf`) ou com o valor colado. Na dúvida, recusa: `-x`
 proibida também barra `-max`. Só os argumentos do pedido são conferidos, não
 o `prefixo_obrigatorio`. É proteção contra engano, não fronteira: um arquivo
 de configuração do clone pode ligar a mesma opção.
+
+## Perguntas ao coordenador
+
+Com `mediacao: true` na política congelada, o autor pergunta pelo
+`jangada-perguntar`, e o coordenador ou o dono responde por
+`jangada-agentes --responder`. Sem ela não há `perguntar.sock`, registro nem
+permissão nova, e o comando diz que o canal está desligado.
+
+**A resposta nunca vem pelo soquete.** O atendente só grava perguntas; a
+resposta é lida de `revisoes/mensagens/SESSAO.jsonl`, que o agente não vê
+([registros](registros.md#15-mensagenssessaojsonl)).
+
+### O pedido do autor
+
+Uma linha JSON, até 24 KiB e em 5 s, sem chave extra ou repetida:
+`{"acao":"perguntar","tipo","texto","esperar_s"}` ou
+`{"acao":"consultar","id","esperar_s"}`.
+
+- O texto vai até 8 KiB, sem controle além da quebra de linha, sem caractere
+  que troca a direção da escrita e sem os separadores de linha do Unicode.
+- Uma pergunta aberta por vez e 100 por execução da sessão.
+- A espera confere o registro a cada 0,5 s. Ela não toma a trava da revisão nem
+  a do `jangada-rodar` e cai com a sessão. Quatro esperas por vez; além
+  delas, a consulta devolve a situação na hora.
+- Desconectar encerra a espera, e a pergunta continua aberta.
+
+### Quem responde
+
+`--mensagens` e `--responder` só rodam fora do isolamento, e nenhuma opção
+escolhe o remetente:
+
+- **Dono:** nem o ambiente nem a cadeia de processos indicam agente, pela mesma
+  apuração do `jangada-modo`.
+- **Coordenador:** há agente na cadeia, e `JANGADA_COORDENADOR` e
+  `JANGADA_ATUACAO_ID` levam a uma atuação aberta, do mesmo provedor e do
+  projeto da sessão. O ambiente com que o agente nasceu precisa concordar com
+  o do comando. O Codex não deixa ler o dele; ali vale só o do comando.
+- **Outro caso:** recusa, também para ler. Um Claude aberto à mão não responde.
+
+**Limite:** o coordenador roda com o usuário do dono. Um que solte um processo
+fora da própria cadeia e com o ambiente limpo passa por dono, e um que grave
+direto em `revisoes/` forja a linha. A apuração evita engano entre atuações;
+a fronteira de proteção é entre o autor isolado e o que está fora.
+
+### O texto é dado
+
+Cada saída cerca o texto com marcas de 16 dígitos sorteados na hora e põe `| `
+no começo de cada linha dele. Um texto que imite a marca sai prefixado e sem o
+sorteio certo. A do coordenador avisa que não é do dono, e nenhuma autoriza
+envio, instalação, exclusão nem execução fora da proteção.
