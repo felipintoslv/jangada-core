@@ -351,10 +351,15 @@ class Remocao(Base):
     def test_encerrada_antiga_sai_e_arquivo_fica(self):
         self.encerrada('antiga')
         self.envelhecer()
+        # As duas marcas de aprovação são do encerramento: a limpeza não as toca.
+        marcas = [self.estado / f'revisoes/validacao-antiga{s}' for s in ('.aprovado', '.unico')]
+        for marca in marcas:
+            marca.write_text('{}')
         arquivo = retrato(self.estado / 'revisoes/arquivo')
         consumo = (self.estado / 'consumo-tarefas.jsonl').read_bytes()
         _, erro = self.aplicar()
         self.assertEqual(erro, '')
+        self.assertTrue(all(marca.exists() for marca in marcas))
         for relativo in ('codex/antiga', 'codex/revisao-codex-antiga', 'provedores/claude/antiga',
                          'revisoes/inicios/antiga', 'agentes/validacao-antiga-r1.md.log',
                          'agentes/validacao-antiga-r2.contexto.json', 'agentes/fim-antiga.log',

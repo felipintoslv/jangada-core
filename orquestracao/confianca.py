@@ -18,6 +18,8 @@ import time
 
 MARCA = '/tmp/.jangada-sem-autoridade'
 ENTREGAS = ('fotos', 'integracoes')
+# Aprovação independente e aprovação do próprio provedor (docs/provedor-unico.md).
+MARCAS = ('.aprovado', '.unico')
 
 
 def isolado():
@@ -258,7 +260,7 @@ def arquivar(estado, sessao):
 
     def juntar(area, proprios, presentes, ler):
         nonlocal tamanho
-        nomes = {sessao + '.json', 'validacao-' + sessao + '.aprovado', *proprios,
+        nomes = {sessao + '.json', *('validacao-' + sessao + sufixo for sufixo in MARCAS), *proprios,
                  *filter(padrao.fullmatch, presentes)}
         for nome in sorted(nomes):
             conteudo = ler(nome)
@@ -299,9 +301,10 @@ def arquivar(estado, sessao):
         if hashlib.sha256(conteudo).hexdigest() != caminho.stem:
             raise ValueError('registro de início adulterado')
         historico['registros_inicio'][caminho.stem] = json.loads(conteudo)
-    marca = 'revisoes/validacao-' + sessao + '.aprovado'
     problemas = []
-    if marca in documentos:
+    for marca in ('revisoes/validacao-' + sessao + sufixo for sufixo in MARCAS):
+        if marca not in documentos:
+            continue
         aprovacao = json.loads(base64.b64decode(documentos[marca]['conteudo_base64']))
         rodada = aprovacao.get('num')
         contexto = f'revisoes/validacao-{sessao}-r{rodada}.contexto.json'

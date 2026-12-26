@@ -419,6 +419,24 @@ else:
         self.assertTrue(contexto['pedido'])
         self.assertFalse((self.estado / 'revisoes/validacao-teste.aprovado').exists())
 
+    def test_FG_encerramento_guarda_e_retira_a_marca_do_provedor_unico(self):
+        self.documentos()
+        marca = self.estado / 'revisoes/validacao-teste.unico'
+        dados = json.loads((self.estado / 'revisoes/validacao-teste.aprovado').read_text())
+        dados.update(independent=False, provedor='agy', ativacao='a' * 32, ate=1)
+        (self.estado / 'revisoes/validacao-teste.aprovado').unlink()
+        marca.write_text(json.dumps(dict(dados, candidate_tree='0' * 40)))
+        self.assertNotEqual(self.encerrar().returncode, 0)
+        self.assertTrue(marca.exists())
+        marca.write_text(json.dumps(dados))
+        resultado = self.encerrar()
+        self.assertEqual(resultado.returncode, 0, resultado.stderr)
+        self.assertFalse(marca.exists())
+        historicos = [json.loads(p.read_text()) for p in (self.estado / 'revisoes/arquivo').glob('*.json')]
+        self.assertEqual(sorted(bool(h['pendencias']) for h in historicos), [False, True])
+        for historico in historicos:
+            self.assertIn('revisoes/validacao-teste.unico', historico['documentos'])
+
     def test_H_falha_publicacao_preserva_originais(self):
         originais = self.documentos()
         (self.estado / 'revisoes/arquivo').write_text('impedimento sintético')

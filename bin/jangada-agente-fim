@@ -810,7 +810,8 @@ limpar() {
   for parecer in "$JANGADA_ESTADO/revisoes/validacao-$s-r"[0-9]*.md; do
     [[ "${parecer#"$JANGADA_ESTADO/revisoes/validacao-$s-r"}" =~ ^[0-9]+\.md$ ]] && rm -f "$parecer"
   done
-  rm -f "$JANGADA_ESTADO/revisoes/validacao-$s.aprovado" "$JANGADA_ESTADO/revisoes/validacao-$s.erros" \
+  rm -f "$JANGADA_ESTADO/revisoes/validacao-$s.aprovado" "$JANGADA_ESTADO/revisoes/validacao-$s.unico" \
+    "$JANGADA_ESTADO/revisoes/validacao-$s.erros" \
     "$JANGADA_ESTADO/revisoes/execucoes-$s.jsonl" "$JANGADA_ESTADO/revisoes/$s.json"
   # Um gancho pode deixar processo vivo, que herdaria as travas.
   [[ -z "$trava_rodar" ]] || exec {trava_rodar}<&-
@@ -905,7 +906,7 @@ apagar_registros() {
     [[ "${parecer#"$pasta_registros/validacao-$s-r"}" =~ ^[0-9]+\.md$ ]] || continue
     rm -f "$parecer" || falha=4
   done
-  rm -f "$pasta_registros/validacao-$s.aprovado" "$pasta_registros/prompt-$s.md" \
+  rm -f "$pasta_registros/validacao-$s.aprovado" "$pasta_registros/validacao-$s.unico" "$pasta_registros/prompt-$s.md" \
     "$pasta_registros/protocolo-$s.md" || falha=4
   return "$falha"
 }
