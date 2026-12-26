@@ -7,7 +7,8 @@ do dono, que pode gravar o arquivo direto.
 
 A sessão aberta com o modo leva em ESTADO/revisoes/SESSAO.json o campo
 modo_unico. "congelado" lê e confere essa cópia; "valer" decide se a sessão
-ainda pode seguir, comparando com o modo de agora. As duas só valem fora do
+ainda pode seguir, comparando com o modo de agora. "situacao" e "aviso" dizem o
+mesmo a quem consulta, sem recusar nem alterar nada. As quatro só valem fora do
 isolamento: dentro dele, revisoes/ é uma pasta que o agente grava.
 """
 import argparse
@@ -32,6 +33,12 @@ from politica import LIMITE, NOME, campos, decodificar, exigir, seguro, texto  #
 PROVEDORES = ('claude', 'codex', 'agy')
 CAMPOS = {'versao', 'raiz', 'provedor', 'desde', 'ate', 'ativacao'}
 CONGELADOS = {'provedor', 'ate', 'ativacao'}
+# A marca que o jangada-validar grava, como em marca_unica de lá.
+MARCA = {**dict.fromkeys(('cabeca', 'base', 'base_sha', 'ponto', 'candidate_sha', 'candidate_tree', 'reviewer',
+                          'model', 'author', 'provedor', 'ativacao'), str),
+         **dict.fromkeys(('limpo', 'local_verified', 'independent'), bool), 'num': int, 'ate': int}
+# A situação entra uma vez por sessão numa resposta que tem limite de tamanho.
+MOTIVO_MAX = 500
 # Destinos de delegação que não saem do provedor, os mesmos de
 # jangada_delegacao_unica em bin/jangada-config.
 DELEGACOES = {'claude': ('claude', 'local'), 'codex': ('local',), 'agy': ('nativo', 'local')}
@@ -241,6 +248,66 @@ def valer(config, estado, sessao, agora=None):
     else:
         fim += f": os arquivos de {fixo['raiz']} ficam como estão"
     raise ValueError(f'a sessão {sessao} não reabre nem é entregue: {motivo}. O trabalho foi mantido. {fim}')
+
+
+# --- consulta ----------------------------------------------------------------
+
+def ler_marca(estado, sessao):
+    """A marca .unico da sessão, ou {} se ela falta, é link ou não tem a forma que o validar grava."""
+    try:
+        with pasta_sessao.base(estado, 'revisoes') as fd:
+            marca = {} if fd is None else decodificar(pasta_sessao.ler(fd, f'validacao-{sessao}.unico').encode())
+        certa = (type(marca) is dict and set(marca) == set(MARCA)
+                 and all(type(marca[campo]) is tipo for campo, tipo in MARCA.items())
+                 and marca['local_verified'] and not marca['independent'])
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return marca if certa else {}
+
+
+def marca_vale(marca, fixo, candidato, base_sha):
+    provedor = fixo['provedor']
+    esperado = dict({chave: fixo[chave] for chave in CONGELADOS}, candidate_sha=candidato, base_sha=base_sha,
+                    reviewer=provedor, author=provedor, model=fixo['modelos_tarefa']['revisor']['modelo'])
+    return all(marca.get(chave) == valor for chave, valor in esperado.items())
+
+
+def situacao(config, estado, sessao, entrega=None, agora=None):
+    """O que mostrar da sessão aberta com o modo, ou {} se ela não é do modo.
+
+    Não recusa: com a cópia ilegível, "vale" é None e o motivo diz por quê. Com
+    ENTREGA, o commit do ramo e o da base de agora, traz também a marca da
+    aprovação do próprio provedor e se ela é dessa entrega e deste modo."""
+    fixo = None
+    try:
+        fixo = congelado(estado, sessao)
+    except (OSError, ValueError) as erro:
+        saida = dict(provedor=None, ate=None, vale=None, motivo=str(erro))
+    else:
+        if not fixo:
+            return {}
+        motivo = motivo_de_nao_valer(config, fixo, time.time() if agora is None else agora)
+        saida = dict(provedor=fixo['provedor'], ate=fixo['ate'], vale=not motivo, motivo=motivo)
+    saida['motivo'] = limpar(saida['motivo'])[:MOTIVO_MAX]
+    if entrega is not None:
+        marca = ler_marca(estado, sessao)
+        saida.update(marca=marca, marca_atual=bool(marca and saida['vale'] and marca_vale(marca, fixo, *entrega)))
+    return saida
+
+
+def aviso(dados):
+    """Texto de situacao: uma linha, e outra quando há marca."""
+    if dados['vale'] is None:
+        linhas = [f"provedor único: situação desconhecida ({dados['motivo']})"]
+    elif dados['vale']:
+        linhas = [f"provedor único ({dados['provedor']}) até {data(dados['ate'])}"]
+    else:
+        linhas = [f"provedor único: não vale mais ({dados['motivo']})"]
+    if dados.get('marca'):
+        commit = limpar(dados['marca']['candidate_sha'])[:12]
+        linhas.append(f'aprovada só pelo próprio provedor (commit {commit})' if dados['marca_atual'] else
+                      f'a marca do próprio provedor ({commit}) não é do commit, da base e do modo de agora')
+    return '\n'.join(linhas)
 
 
 # --- recusas de ligar --------------------------------------------------------
@@ -563,7 +630,9 @@ def main():
                                 ('ligar', ('config', 'slug', 'raiz', 'provedor', 'prazo')),
                                 ('desligar', ('config', 'slug', 'raiz')), ('lista', ('config',)),
                                 ('ativos', ('config',)), ('congelado', ('estado', 'sessao')),
-                                ('valer', ('config', 'estado', 'sessao'))):
+                                ('valer', ('config', 'estado', 'sessao')),
+                                ('situacao', ('config', 'estado', 'sessao', 'candidato', 'base_sha')),
+                                ('aviso', ('config', 'estado', 'sessao', 'candidato', 'base_sha'))):
         p = sub.add_parser(comando)
         for argumento in argumentos:
             p.add_argument(argumento)
@@ -581,6 +650,12 @@ def main():
             print(congelado(args.estado, args.sessao).get('provedor', ''))
         elif args.comando == 'valer':
             print(json.dumps(valer(args.config, args.estado, args.sessao), ensure_ascii=False))
+        elif args.comando in ('situacao', 'aviso'):
+            dados = situacao(args.config, args.estado, args.sessao, (args.candidato, args.base_sha))
+            if args.comando == 'situacao':
+                print(json.dumps(dados, ensure_ascii=False))
+            elif dados:
+                print(aviso(dados))
         else:
             listar(args.config)
     except KeyboardInterrupt:

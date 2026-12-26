@@ -233,6 +233,9 @@ def consultar(raiz, projeto=None):
             pertence = filtro is not None and str(Path(caminho).resolve()) == filtro
             if filtro and not pertence:
                 continue
+            # O agente grava este campo; quem diz se a sessão é do modo é o
+            # jangada-agentes, pela cópia protegida.
+            dados = {campo: valor for campo, valor in dados.items() if campo != 'provedor_unico'}
             conferir_registro(dados)
             p = next((p for p in resultado['projetos'] if p['caminho'] == caminho or p['id'] == chave(caminho)), None)
             if p is None:

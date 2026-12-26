@@ -119,8 +119,49 @@ eh_estado() {
 }
 
 # Uma linha por sessão: estado<TAB>sessão<TAB>diretório<TAB>atualizado<TAB>ramo<TAB>tarefa
+# e, só na sessão de um provedor só, <TAB>aviso. No isolamento a configuração não
+# vai: ali revisoes/ não é a pasta protegida, e nada de lá vale como aviso.
 listar() {
-  sessoes_vivas | python3 "$JANGADA_CORE_PY/nucleo/sessoes.py" "$estado_dir" "$guardar_horas" "$guardar_interrompido_horas" "${1:-tsv}" "$JANGADA_ESTADO"
+  local config=""
+  [[ -n "${JANGADA_ISOLADO:-}" ]] || config="$JANGADA_CONFIG"
+  sessoes_vivas | python3 "$JANGADA_CORE_PY/nucleo/sessoes.py" "$estado_dir" "$guardar_horas" "$guardar_interrompido_horas" "${1:-tsv}" "$JANGADA_ESTADO" "$config"
+}
+
+# A sessão S abriu com um provedor só, ou a cópia protegida dela não se lê. As
+# outras não passam pelo nucleo/modos.py: têm de aparecer também numa instalação
+# incompleta. No isolamento, nenhuma.
+pode_ser_unica() {
+  local com_modo
+  [[ -z "${JANGADA_ISOLADO:-}" ]] || return 1
+  com_modo="$(jangada_copia_com_modo "$1" 2>/dev/null)" || return 0
+  [[ -n "$com_modo" ]]
+}
+
+# O que mostrar dessa sessão. FORMA é aviso (texto) ou situacao (JSON). Só lê, e
+# não falha: o que não se consegue ler sai como situação desconhecida.
+# Uso: provedor_unico FORMA SESSAO CANDIDATO BASE_SHA
+provedor_unico() {
+  python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" "$1" "$JANGADA_CONFIG" "$JANGADA_ESTADO" "$2" "$3" "$4" 2>/dev/null && return 0
+  if [[ "$1" == aviso ]]; then
+    echo "provedor único: situação desconhecida"
+  else
+    echo '{"provedor":null,"ate":null,"vale":null,"motivo":"nucleo/modos.py não respondeu","marca":{},"marca_atual":false}'
+  fi
+}
+
+# O aviso da sessão S com a marca conferida contra o commit do ramo e o da base.
+aviso_unico() {
+  local copia="$JANGADA_ESTADO/revisoes/$1.json" raiz ramo base candidato="" base_sha=""
+  pode_ser_unica "$1" || return 0
+  raiz="$(jq -r '.raiz // "" | tostring' "$copia" 2>/dev/null || true)"
+  ramo="$(jq -r '.ramo // "" | tostring' "$copia" 2>/dev/null || true)"
+  base="$(jq -r '.base // "" | tostring' "$copia" 2>/dev/null || true)"
+  if [[ "$ramo" =~ ^agente/[a-z0-9_][a-z0-9_-]*$ && "$raiz" == /* && -d "$raiz" && -n "$base" ]] \
+     && jangada_alternates_regular "$raiz"; then
+    candidato="$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "$ramo^{commit}" 2>/dev/null || true)"
+    base_sha="$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "$base^{commit}" 2>/dev/null || true)"
+  fi
+  provedor_unico aviso "$1" "$candidato" "$base_sha"
 }
 
 # Remove arquivos de estado de sessões que já não existem. Um ciclo que terminou
@@ -1113,6 +1154,8 @@ proximo() {
 previa() {
   local s="$1" pasta registro estado msg
   pasta="$(jangada_pasta_sessao "$s")" || { jangada_pasta_recusada jangada-agentes "$s"; return 1; }
+  # Antes de tudo o que o agente grava ou mostra na tela dele.
+  aviso_unico "$s"
 
   # Sessão viva: o que está na tela do agente.
   if "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null; then
@@ -1202,7 +1245,7 @@ previa() {
 previa_integracao() {
   local s="$1" meta="$JANGADA_ESTADO/revisoes/$1.json"
   [[ "$s" =~ ^[A-Za-z0-9_.-]+$ && "$s" != . && "$s" != .. ]] || return 1
-  local raiz ramo base candidato base_sha resumo="" marca="{}" parecer="" local_estado="não informado" marca_atual=false
+  local raiz ramo base candidato base_sha resumo="" marca="{}" parecer="" local_estado="não informado" marca_atual=false unico="{}"
   raiz="$(jq -er '.raiz' "$meta")" && ramo="$(jq -er '.ramo' "$meta")" \
     && base="$(jq -er '.base' "$meta")" || return 1
   [[ "$raiz" == /* && "$ramo" =~ ^agente/[a-z0-9_][a-z0-9_-]*$ ]] || return 1
@@ -1230,10 +1273,13 @@ previa_integracao() {
   elif [[ "$marca" != '{}' ]]; then
     local_estado="marca de outra entrega; validação atual desconhecida"
   fi
+  ! pode_ser_unica "$s" || unico="$(provedor_unico situacao "$s" "$candidato" "$base_sha")"
   jq -n --arg sessao "$s" --arg base_sha "$base_sha" --arg candidate_sha "$candidato" \
     --arg arquivos "$resumo" --arg parecer "$parecer" --arg local_estado "$local_estado" --argjson marca "$marca" --argjson marca_atual "$marca_atual" \
+    --argjson unico "$unico" \
     '{sessao: $sessao, base_sha: $base_sha, candidate_sha: $candidate_sha,
-      arquivos: $arquivos, validacao_local: $local_estado, marca: $marca, marca_atual: $marca_atual, parecer: $parecer}'
+      arquivos: $arquivos, validacao_local: $local_estado, marca: $marca, marca_atual: $marca_atual, parecer: $parecer}
+      + (if $unico == {} then {} else {provedor_unico: $unico} end)'
 }
 
 # Arquivo PREFIXO<n>.md de maior n. Glob em vez de ls: sem correspondência o
@@ -1322,7 +1368,7 @@ case "${1:-}" in
     ((interrompido > 0)) && texto+="  󰜺 $interrompido"
     dica="󰚩 Sessões de agentes ($total):"
     cont=0
-    while IFS="$US" read -r est s _dir _atz ramo tarefa; do
+    while IFS="$US" read -r est s _dir _atz ramo tarefa aviso; do
       [[ -n "$s" ]] || continue
       cont=$((cont + 1))
       if ((cont > 10)); then
@@ -1341,6 +1387,7 @@ case "${1:-}" in
       dica+=$'\n\n'"$simb $s_pango [$est]"
       [[ -n "$ramo" ]] && dica+=$'\n   ramo: '"$ramo"
       [[ -n "$tarefa" ]] && dica+=$'\n   tarefa: '"$tarefa"
+      [[ -n "$aviso" ]] && dica+=$'\n   '"$aviso"
     done < <(campos "$linhas")
     if ((total > 10)); then
       dica+=$'\n\n... e mais '"$((total - 10))"' sessões'
@@ -1389,8 +1436,9 @@ case "${1:-}" in
       if [[ -z "$linhas" ]]; then
         echo "nenhum agente ativo. SUPER+A abre Nova tarefa."
       else
-        while IFS="$US" read -r estado s dir atualizado _resto; do
+        while IFS="$US" read -r estado s dir atualizado _ramo _tarefa aviso; do
           printf '%s  %-12s %-32s %s\n' "$(icone "$estado")" "$estado" "$s" "${atualizado:11:8}"
+          [[ -z "$aviso" ]] || printf '   %s\n' "$aviso"
         done < <(campos "$linhas")
         # O estado é o primeiro campo da linha.
         if grep -qE '^(concluido|aguardando)' <<<"$linhas"; then
@@ -1454,8 +1502,8 @@ case "${1:-}" in
     ;;
   "")
     limpar_orfaos || true
-    escolha="$(listar | awk -F'\t' '{printf "%s\t%s\t%s\n", $1, $2, $3}' | fzf \
-      --delimiter '\t' --with-nth 1,2 --prompt 'agente > ' --reverse \
+    escolha="$(listar | awk -F'\t' '{printf "%s\t%s\t%s%s\n", $1, $2, $3, ($7 != "" ? "\t" $7 : "")}' | fzf \
+      --delimiter '\t' --with-nth 1,2,4 --prompt 'agente > ' --reverse \
       --header 'Enter: abrir (ou restaurar)   Alt+I: integrar   Ctrl+X: fechar   Alt+L: limpar concluídos' \
       --expect ctrl-x,alt-i,alt-l \
       --preview "'$0' --previa {2}")" || exit 0

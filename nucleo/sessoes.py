@@ -182,9 +182,56 @@ def pid_vivo(pid):
         return False
 
 
-def selecionar(pasta, vivas, horas, horas_interrompido, estrito, raiz=None):
+def pode_ter_modo(revisoes, sessao):
+    """A cópia protegida traz modo_unico, ou não se lê e ninguém sabe."""
+    from pasta_sessao import ler
+    try:
+        copia = json.loads(ler(revisoes, sessao + '.json'))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, RecursionError):
+        return True
+    return not isinstance(copia, dict) or 'modo_unico' in copia
+
+
+def provedores_unicos(raiz, config, nomes):
+    """{sessão: (situação, aviso)} das sessões abertas com um provedor só.
+
+    Decidem a cópia em revisoes/ e o modo em CONFIG, que o agente não grava; o
+    registro dele não é olhado. O modos.py só é carregado se alguma sessão
+    precisa: as outras têm de aparecer também numa instalação incompleta.
+    """
+    if raiz is None or not config:
+        return {}
+    pasta = Path(raiz) / 'revisoes'
+    try:
+        os.lstat(pasta)
+    except FileNotFoundError:
+        return {}
+    sys.dont_write_bytecode = True
+    from pasta_sessao import pasta_leitura
+    try:
+        with pasta_leitura(pasta) as fd:
+            suspeitas = [] if fd is None else [nome for nome in nomes if pode_ter_modo(fd, nome)]
+    except OSError:
+        suspeitas = nomes
+    achadas = {}
+    for nome in suspeitas:
+        try:
+            import modos
+            situacao = modos.situacao(config, raiz, nome)
+            if situacao:
+                achadas[nome] = (situacao, modos.aviso(situacao))
+        except ImportError as erro:
+            achadas[nome] = (dict(provedor=None, ate=None, vale=None, motivo=str(erro)),
+                             'provedor único: situação desconhecida')
+    return achadas
+
+
+def selecionar(pasta, vivas, horas, horas_interrompido, estrito, raiz=None, config=None):
     """Sessões a mostrar. A pasta é agentes/; com a raiz do estado, entram
-    também as de sessoes/, que valem sobre as de agentes/."""
+    também as de sessoes/, que valem sobre as de agentes/. Com a configuração,
+    a sessão de um provedor só leva a situação dela."""
     if any(not nome_valido(s) for s in vivas):
         sys.stderr.write('Nome tmux alheio ao contrato de sessões ignorado.\n')
     vivas = [s for s in vivas if nome_valido(s)]
@@ -280,6 +327,10 @@ def selecionar(pasta, vivas, horas, horas_interrompido, estrito, raiz=None):
                 if tamanho > LIMITE:
                     raise ValueError('Resposta excedeu 1 MiB.')
             sessoes.append(s)
+        unicos = provedores_unicos(raiz, config, [s['nome'] for s in sessoes])
+        for s in sessoes:
+            if s['nome'] in unicos:
+                s['provedor_unico'] = unicos[s['nome']][0 if estrito else 1]
         return sessoes
     finally:
         if pasta_fd is not None:
@@ -297,6 +348,8 @@ def emitir(sessoes, formato):
                 tarefa = tarefa[:47] + '...'
             campos = [s['estado'], s['nome'], s['dir'], s['atualizado'],
                       html.escape(s['ramo'], quote=False), tarefa]
+            if 'provedor_unico' in s:
+                campos.append(html.escape(s['provedor_unico'], quote=False))
             linhas.append('\t'.join(re.sub(r'[\t\n\x1f]', ' ', c) for c in campos))
         saida = ''.join(linha + '\n' for linha in linhas)
     if formato == 'json' and len(saida.encode('utf-8')) > LIMITE:
@@ -317,7 +370,8 @@ if __name__ == '__main__':
         if horas < 0 or horas_interrompido < 0:
             raise ValueError('Retenção inválida.')
         raiz = sys.argv[5] if len(sys.argv) > 5 else None
-        emitir(selecionar(sys.argv[1], vivas, horas, horas_interrompido, formato == 'json', raiz), formato)
+        config = sys.argv[6] if len(sys.argv) > 6 else None
+        emitir(selecionar(sys.argv[1], vivas, horas, horas_interrompido, formato == 'json', raiz, config), formato)
     except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as erro:
         sys.stderr.write('Não foi possível consultar sessões: ' + str(erro) + '\n')
         sys.exit(1)
