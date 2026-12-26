@@ -673,7 +673,7 @@ class Estado:
         # Entrada que não se mede deixa as sessões donas sem a conferência de alteração.
         unidade = dict(partes=partes, nome=nome, donos=tuple(s for s, _ in donos))
         try:
-            unidade['bytes'], maior = medir(fd, base, nome, espera_pasta, pontos, partes == ('encerradas',))
+            unidade['bytes'], maior, unidade['parcial'] = medir(fd, base, nome, espera_pasta, pontos, partes == ('encerradas',))
         except FileNotFoundError:
             unidade['motivo'] = 'sumiu'
             return unidade
@@ -692,10 +692,10 @@ class Estado:
 
 
 def medir(fd, base, nome, espera_pasta, pontos, fechadas=False):
-    """(bytes ocupados, maior mtime em ns) sem seguir link nem atravessar montagem.
+    """(bytes ocupados, maior mtime em ns, medida parcial) sem seguir link nem atravessar montagem.
 
     Com fechadas, a subpasta que não abre por falta de permissão conta só por
-    ela mesma: a listagem não muda nada, e o agente não prende a pasta assim."""
+    ela mesma, e a medida é parcial: serve para listar, não para apagar."""
     caminho = os.path.join(base, nome)
     info = os.stat(nome, dir_fd=fd, follow_symlinks=False)
     if os.path.realpath(caminho) != caminho or os.path.dirname(caminho) != base:
@@ -708,13 +708,13 @@ def medir(fd, base, nome, espera_pasta, pontos, fechadas=False):
         filho = os.open(nome, PASTA, dir_fd=fd)
         try:
             conferir_mesma(filho, info)
-            total, maior = percorrer(filho, info.st_dev, 0, fechadas)
+            total, maior, parcial = percorrer(filho, info.st_dev, 0, fechadas)
         finally:
             os.close(filho)
-        return total + info.st_blocks * 512, max(maior, info.st_mtime_ns)
+        return total + info.st_blocks * 512, max(maior, info.st_mtime_ns), parcial
     if not stat.S_ISREG(info.st_mode):
         raise Recusa('esperado arquivo regular')
-    return info.st_blocks * 512, info.st_mtime_ns
+    return info.st_blocks * 512, info.st_mtime_ns, False
 
 
 def conferir_mesma(fd, info):
@@ -726,7 +726,7 @@ def conferir_mesma(fd, info):
 def percorrer(fd, dispositivo, profundidade, fechadas=False):
     if profundidade > PROFUNDIDADE:
         raise Recusa('profundidade excedida')
-    total = maior = 0
+    total, maior, parcial = 0, 0, False
     with os.scandir(fd) as entradas:
         for entrada in entradas:
             info = entrada.stat(follow_symlinks=False)
@@ -736,16 +736,54 @@ def percorrer(fd, dispositivo, profundidade, fechadas=False):
                 if info.st_dev != dispositivo:
                     raise Recusa('ponto de montagem')
                 if fechadas and info.st_mode & 0o500 != 0o500:
+                    parcial = True
                     continue
                 filho = os.open(entrada.name, PASTA, dir_fd=fd)
                 try:
                     conferir_mesma(filho, info)
-                    parcial, mtime = percorrer(filho, dispositivo, profundidade + 1, fechadas)
+                    ocupados, mtime, faltou = percorrer(filho, dispositivo, profundidade + 1, fechadas)
                 finally:
                     os.close(filho)
-                total += parcial
+                total += ocupados
                 maior = max(maior, mtime)
-    return total, maior
+                parcial = parcial or faltou
+    return total, maior, parcial
+
+
+def abrir_fechadas(estado, nome):
+    """Devolve ao dono a permissão da árvore encerradas/NOME, pelo descritor de cada pasta.
+
+    A data de modificação não muda. O que não abre fica como está: quem chama
+    mede de novo e decide."""
+    def descer(fd, dispositivo, profundidade):
+        if profundidade > PROFUNDIDADE:
+            raise Recusa('profundidade excedida')
+        with os.scandir(fd) as entradas:
+            pastas = [(e.name, e.stat(follow_symlinks=False)) for e in entradas if e.is_dir(follow_symlinks=False)]
+        for filha, info in pastas:
+            if info.st_dev != dispositivo:
+                raise Recusa('ponto de montagem')
+            filho = abrir_liberada(fd, filha)
+            try:
+                conferir_mesma(filho, info)
+                descer(filho, dispositivo, profundidade + 1)
+            finally:
+                os.close(filho)
+
+    try:
+        fd, _ = estado.abrir_area(('encerradas',), montagens())
+        if fd is None:
+            return
+        try:
+            pasta = abrir_liberada(fd, nome)
+        finally:
+            os.close(fd)
+        try:
+            descer(pasta, os.fstat(pasta).st_dev, 0)
+        finally:
+            os.close(pasta)
+    except (Recusa, OSError):
+        pass
 
 
 def abrir_filha(fd, nome):
@@ -972,6 +1010,16 @@ def agrupar(unidades):
     return sorted(grupos.values(), key=lambda g: (g['sessao'], g['tipo'], g['partes']))
 
 
+def medida(unidades):
+    """Soma para o dono; com subpasta que não abriu, é só o mínimo."""
+    texto = tamanho(sum(u['bytes'] for u in unidades))
+    return 'pelo menos ' + texto if any(u.get('parcial') for u in unidades) else texto
+
+
+def marca_parcial(unidades):
+    return '  (parcial)' if any(u.get('parcial') for u in unidades) else ''
+
+
 def listar(estado, unidades, saida):
     todos = agrupar(unidades)
     grupos = [g for g in todos if not g['base']]
@@ -984,10 +1032,10 @@ def listar(estado, unidades, saida):
         escrever(f'  {"SESSÃO":<{largura}}  {"TIPO":<{largura_tipo}}  {"TAMANHO":>9}  ENCERRADA EM\n')
         for g in grupos:
             escrever(f'  {g["sessao"]:<{largura}}  {g["tipo"]:<{largura_tipo}}  {tamanho(g["bytes"]):>9}  '
-                     f'{g["fim"].strftime("%d/%m/%Y")}\n')
+                     f'{g["fim"].strftime("%d/%m/%Y")}{marca_parcial(g["unidades"])}\n')
         sessoes = len({g['sessao'] for g in grupos})
         escrever(f'Total: {plural(len(grupos), "item", "itens")} de {plural(sessoes, "sessão", "sessões")}, '
-                 f'{tamanho(sum(g["bytes"] for g in grupos))}.\n')
+                 f'{medida([u for g in grupos for u in g["unidades"]])}.\n')
     else:
         escrever(f'Nenhum dado de sessão encerrada há mais de {plural(estado.dias, "dia", "dias")} com prova de encerramento.\n')
     if estado.config is not None:
@@ -997,29 +1045,32 @@ def listar(estado, unidades, saida):
             listar_entradas(entradas, escrever)
         escrever(f'Total: {plural(len(aprovados), "item", "itens")} de '
                  f'{plural(len({g["sessao"] for g in aprovados}), "sessão", "sessões")}, '
-                 f'{tamanho(sum(g["bytes"] for g in aprovados))}.\n')
+                 f'{medida(entradas)}.\n')
     escrever('\nMantidos, só para informação:\n')
     for motivo, texto in MOTIVOS:
         lista = [u for u in unidades if u.get('motivo') == motivo]
         if lista or motivo == 'sem_prova':
             escrever(f'  {texto.format(dias=plural(estado.dias, "dia", "dias"))}: {plural(len(lista), "item", "itens")}, '
-                     f'{tamanho(sum(u["bytes"] for u in lista))}\n')
+                     f'{medida(lista)}\n')
             if motivo == 'sem_prova' and lista:
                 listar_entradas(lista, escrever)
     recusadas = sum(1 for u in unidades if u.get('motivo') == 'recusada')
     if recusadas:
         escrever(f'  recusados (link, montagem, tipo ou nome fora do padrão): {plural(recusadas, "item", "itens")}\n')
+    if any(u.get('parcial') for u in unidades):
+        escrever('\n(parcial): há subpasta sem permissão de leitura, fora do tamanho e das datas. Antes de apagar, '
+                 'ela é aberta e medida, e o que mudou depois do prazo fica.\n')
     return todos
 
 
 
 def listar_entradas(unidades, escrever):
     """Uma linha por entrada, com o caminho relativo à raiz do estado."""
-    linhas = sorted((u['sessao'], u['tipo'], '/'.join(u['partes'] + (u['nome'],)), tamanho(u['bytes']))
+    linhas = sorted((u['sessao'], u['tipo'], '/'.join(u['partes'] + (u['nome'],)), tamanho(u['bytes']), marca_parcial([u]))
                     for u in unidades)
     largura = [max(len(linha[i]) for linha in linhas + [('SESSÃO', 'TIPO', 'CAMINHO')]) for i in range(3)]
-    for linha in [('SESSÃO', 'TIPO', 'CAMINHO', 'TAMANHO')] + linhas:
-        escrever(f'    {linha[0]:<{largura[0]}}  {linha[1]:<{largura[1]}}  {linha[2]:<{largura[2]}}  {linha[3]:>9}\n')
+    for linha in [('SESSÃO', 'TIPO', 'CAMINHO', 'TAMANHO', '')] + linhas:
+        escrever(f'    {linha[0]:<{largura[0]}}  {linha[1]:<{largura[1]}}  {linha[2]:<{largura[2]}}  {linha[3]:>9}{linha[4]}\n')
 
 
 def abrir_registro(estado):
@@ -1076,21 +1127,32 @@ def registrar(fd, linha):
 def reconferir(estado, unidade, grupo, travadas):
     """A unidade lida agora pelo mesmo caminho da listagem, para todas as áreas das sessões travadas.
 
-    Devolve (unidade, None) se continua elegível, ou (None, motivo). Impedimento levanta Recusa."""
-    estado.atualizar()
-    atuais = medir_todas(estado, travadas)
-    if estado.impedimentos:
-        raise Recusa('; '.join(sorted(estado.impedimentos)))
-    atual = next((u for u in atuais if u['partes'] == unidade['partes'] and u['nome'] == unidade['nome']), None)
-    if atual is None:
-        return None, 'sumiu'
-    if atual['motivo'] != 'elegivel':
-        return None, atual['motivo']
-    if atual.get('base') != grupo.get('base'):
-        return None, 'aprovação ou prova mudou'
-    if atual['sessao'] != grupo['sessao'] or atual['tipo'] != grupo['tipo'] or not set(atual['travas']) <= travadas:
-        return None, 'dono'
-    return atual, None
+    Medida parcial não autoriza apagar: as subpastas fechadas das sessões são
+    abertas, e tudo é medido de novo. Devolve (unidade, None) se continua
+    elegível, ou (None, motivo). Impedimento levanta Recusa."""
+    for abertas in (False, True):
+        estado.atualizar()
+        atuais = medir_todas(estado, travadas)
+        if estado.impedimentos:
+            raise Recusa('; '.join(sorted(estado.impedimentos)))
+        atual = next((u for u in atuais if u['partes'] == unidade['partes'] and u['nome'] == unidade['nome']), None)
+        if atual is None:
+            return None, 'sumiu'
+        if atual['motivo'] != 'elegivel':
+            # A aprovada volta a "sem prova"; o motivo é o que apareceu nas subpastas.
+            recente = any(u.get('maior', 0) / 1e9 > estado.limite.timestamp() for u in atuais)
+            return None, 'modificada' if abertas and grupo.get('base') and recente else atual['motivo']
+        if atual.get('base') != grupo.get('base'):
+            return None, 'aprovação ou prova mudou'
+        if atual['sessao'] != grupo['sessao'] or atual['tipo'] != grupo['tipo'] or not set(atual['travas']) <= travadas:
+            return None, 'dono'
+        parciais = [u for u in atuais if u.get('parcial')]
+        if not parciais:
+            return atual, None
+        if not abertas:
+            for parcial in parciais:
+                abrir_fechadas(estado, parcial['nome'])
+    return None, 'fechada'
 
 
 def aplicar(estado, grupos, registro, erro=sys.stderr):
@@ -1120,7 +1182,8 @@ def aplicar_grupos(estado, grupos, registro, erro, mascara):
     linha gravada e as travas soltas; o pendente é entregue entre dois grupos."""
     apagados = falhas = 0
     textos = dict(MOTIVOS, sumiu='não existe mais', recusada='link, montagem, tipo ou nome fora do padrão',
-                  dono='donos diferentes dos listados')
+                  dono='donos diferentes dos listados', modificada='dado modificado há menos de {dias}',
+                  fechada='subpasta sem permissão que não pôde ser aberta e medida')
     prazo = plural(estado.dias, 'dia', 'dias')
     rotulo = None
     try:
@@ -1312,7 +1375,7 @@ def main(argumentos):
         if not grupos:
             print('Nada a apagar.')
             return 0
-        total = tamanho(sum(g['bytes'] for g in grupos))
+        total = medida([u for g in grupos for u in g['unidades']])
         sys.stdout.write(f'\nPara apagar {plural(len(grupos), "item", "itens")} ({total}) '
                          f'sem cópia de segurança, digite {CONFIRMACAO}: ')
         sys.stdout.flush()

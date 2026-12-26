@@ -1921,6 +1921,91 @@ class Encerradas(Base):
         self.assertFalse(self.existe(self.PASTA))
         self.assertEqual(retrato(self.fora), fora)
 
+    def fechada_com_recente(self, *caminho, modo=0o000):
+        """Subpastas uma dentro da outra, fechadas, com um arquivo de agora na mais funda."""
+        pasta = self.estado / self.PASTA
+        funda = pasta.joinpath(*caminho)
+        funda.mkdir(parents=True)
+        (funda / 'a').write_bytes(b'x' * 200000)
+        self.envelhecer()
+        agora = time.time()
+        os.utime(funda / 'a', (agora, agora))
+        while funda != pasta:
+            os.chmod(funda, modo)
+            funda = funda.parent
+        return pasta
+
+    @unittest.skipIf(os.geteuid() == 0, 'root lê pasta fechada')
+    def test_arquivo_recente_em_subpasta_fechada_mantem_a_sessao(self):
+        self.encerrada('antiga')
+        for i, (caminho, modo) in enumerate(((('f',), 0), (('f',), 0o100), (('f', 'g'), 0), (('f', 'g', 'h'), 0o300))):
+            with self.subTest(caminho=caminho, modo=modo):
+                pasta = self.fechada_com_recente(f'n{i}', *caminho, modo=modo)
+                unidade = [u for u in retencao.medir_todas(self.abrir()) if u['partes'] == ('encerradas',)][0]
+                self.assertEqual((unidade['motivo'], unidade['parcial']), ('elegivel', True))
+                self.assertEqual(stat.S_IMODE(os.lstat(pasta / f'n{i}').st_mode), modo, 'a listagem não abre')
+                antes = [item[0] for item in dados(self.estado)]
+                _, erro = self.aplicar()
+                self.assertIn(f'{self.PASTA} mantido na reconferência: alterada depois do encerramento', erro)
+                self.assertTrue(self.existe('codex/antiga'), 'os outros dados da sessão também ficam')
+                self.assertTrue((pasta.joinpath(f'n{i}', *caminho) / 'a').exists())
+                self.assertLessEqual(set(antes), {item[0] for item in dados(self.estado)})
+                self.assertEqual(self.registros(), [])
+                # Aberta, a listagem seguinte já a vê inteira.
+                unidade = [u for u in retencao.medir_todas(self.abrir()) if u['partes'] == ('encerradas',)][0]
+                self.assertEqual((unidade['motivo'], unidade['parcial']), ('alterada', False))
+                shutil.rmtree(pasta / f'n{i}')
+
+    @unittest.skipIf(os.geteuid() == 0, 'root lê pasta fechada')
+    def test_subpasta_que_nao_abre_fica_com_motivo(self):
+        self.encerrada('antiga')
+        self.fechada_com_recente('f')
+        with mock.patch.object(retencao, 'abrir_liberada', side_effect=PermissionError('não')):
+            _, erro = self.aplicar()
+        self.assertTrue(self.existe(self.PASTA))
+        self.assertTrue(self.existe('codex/antiga'))
+        self.assertIn('subpasta sem permissão que não pôde ser aberta e medida', erro)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root lê pasta fechada')
+    def test_tamanho_parcial_e_dito_e_o_registro_traz_o_inteiro(self):
+        self.encerrada('antiga')
+        pasta = self.fechada_com_recente('f', 'g')
+        for item in ('f', 'f/g'):
+            os.chmod(pasta / item, 0o700)
+        self.envelhecer()
+        inteiro = blocos(pasta)
+        for item in ('f/g', 'f'):
+            os.chmod(pasta / item, 0)
+        p = self.comando('--limpar-antigos')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        linha = next(l for l in p.stdout.splitlines() if 'registros da sessão' in l)
+        self.assertTrue(linha.endswith('(parcial)'), linha)
+        self.assertRegex(p.stdout, r'Total: [^\n]*, pelo menos ')
+        self.assertIn('\n(parcial): há subpasta sem permissão', p.stdout)
+        self.assertEqual(self.aplicar()[1], '')
+        registro = next(r for r in self.registros() if r['caminhos'] == [self.PASTA])
+        self.assertEqual(registro['bytes'], inteiro)
+        self.dados('sem-prova')
+        self.assertNotIn('parcial', self.comando('--limpar-antigos').stdout)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root lê pasta fechada')
+    def test_aprovada_com_arquivo_recente_em_subpasta_fechada_fica(self):
+        self.fechada_com_recente('f', 'g')
+        config = self.tmp / 'config/jangada'
+        config.mkdir(parents=True)
+        (config / 'limpeza-aprovada.txt').write_text('antiga\n')
+        estado = retencao.Estado(str(self.estado), ['claude'], 30, ['sh', '-c', FALSO_TMUX, str(self.vivas)], str(config))
+        self.addCleanup(estado.fechar)
+        saida = io.StringIO()
+        grupos = retencao.listar(estado, retencao.medir_todas(estado), saida)
+        self.assertEqual([g['base'] for g in grupos], ['aprovacao_do_dono'])
+        self.assertRegex(saida.getvalue(), self.PASTA + r' .*\(parcial\)')
+        registro, erro = retencao.abrir_registro(estado), io.StringIO()
+        self.addCleanup(os.close, registro)
+        self.assertEqual(retencao.aplicar(estado, grupos, registro, erro), (0, 0))
+        self.assertIn('dado modificado há menos de 30 dias', erro.getvalue())
+        self.assertTrue(self.existe(self.PASTA))
+
     def test_link_no_lugar_da_pasta_fica(self):
         shutil.rmtree(self.estado / self.PASTA)
         (self.estado / self.PASTA).symlink_to(self.fora / 'pasta')

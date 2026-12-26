@@ -1246,8 +1246,12 @@ bordas para conferir assinaturas não entra nessas contagens.
   sessão, tipo `registros da sessão`, com as mesmas provas e o mesmo prazo, e
   nome fora do padrão fica. Os relatórios de delegação vão com ela; na sessão
   antiga, eles ficam em `agentes/` sem prazo. Subpasta a que o agente tirou a
-  permissão de leitura entra na medida só por ela mesma; na remoção, a
-  permissão volta pelo descritor, sem seguir link.
+  permissão de leitura deixa a medida parcial: a listagem não a abre, marca a
+  linha com `(parcial)` e dá os totais como "pelo menos". Antes de apagar
+  qualquer dado da sessão, a permissão volta pelo descritor, sem seguir link, e
+  tudo é medido de novo. Arquivo alterado depois do `fim`, ou subpasta que não
+  abre, mantém a sessão inteira, com aviso; a permissão devolvida fica. O
+  `bytes` do `limpezas.jsonl` é sempre o da medida completa.
 - **Aprovação do dono:** `--limpar-antigos --aprovadas` lê somente
   `$JANGADA_CONFIG/limpeza-aprovada.txt`, escrito à mão pelo dono. Um nome
   exato por linha, no padrão `^[A-Za-z0-9_.-]+$`, exceto `.` e `..`;
