@@ -487,7 +487,9 @@ flowchart TD
   último parecer gravado. APROVADO e REVISAR da verificação local também
   devolvem o parecer gravado, com ou sem resposta. No pedido, a resposta vai
   delimitada, como argumento do autor a conferir no código.
-- **Ponto de comparação.** Parte do `merge-base` entre a base e o `HEAD`.
+- **Ponto de comparação.** Parte do `merge-base` entre a base e o `HEAD`,
+  calculado no espelho: o que o agente grava no `.git` dele não o move
+  ([história do clone](isolamento.md#história-do-clone)).
   Direto no ramo base, vale o commit `inicio` gravado na abertura. Depois de
   um APROVADO, a próxima chamada é outra entrega: a revisão parte do commit
   aprovado (`validacao-ROTULO.aprovado`) e as rodadas recomeçam, somente
@@ -500,9 +502,10 @@ flowchart TD
   durante a revisão fica fora do parecer e da aprovação. Fora do isolamento,
   a cópia fica em `fotos/` do estado, pasta privada que o isolamento oculta,
   e não em `revisoes/`, porque leva os links versionados da entrega. Os
-  objetos passam antes por `git fetch` para um espelho em `revisoes/espelhos/`,
+  commits passam antes por `git fetch` para um espelho em `revisoes/espelhos/`,
   que recalcula cada hash: o agente grava em `.git/objects`, e o git não
-  reconfere um objeto solto ao ler. A integração confere os objetos com o
+  reconfere um objeto solto ao ler. Os arquivos sem commit são relidos da pasta
+  e gravados direto no espelho, sem confiar nas marcas nem nos tempos do índice. A integração confere os objetos com o
   mesmo espelho e faz o avanço lendo só os objetos dele. Uma divergência
   posterior ao avanço só gera aviso: não autoriza rollback destrutivo na
   cópia principal.
@@ -594,8 +597,9 @@ não libera. As etapas, na ordem:
    `config.worktree` e o que entra por include, não pode definir chave
    `filter.*`: o comando recusa antes de qualquer `git status` e de novo sob
    a trava, porque o filtro rodaria comando ao gravar os arquivos.
-2. Se a base andou, o ramo é refeito sobre ela com `git rebase` na worktree
-   da tarefa. O commit muda, e o comando recusa pedindo
+2. O ramo e a base vão ao espelho, e é nele que se vê se a base andou e se
+   lista o que entra. Se ela andou, o ramo é refeito sobre ela com `git rebase`
+   na worktree da tarefa. O commit muda, e o comando recusa pedindo
    `jangada-validar` para o commit novo. Um conflito deixa o rebase parado na
    worktree.
 3. A marca `revisoes/validacao-SESSAO.aprovado` tem de registrar revisão
@@ -680,6 +684,7 @@ prazo para sair.
 | Arquivo | O que cobre |
 |---|---|
 | `testes/validar.sh` | veredito, rodadas, limite, ponto de comparação, verificação local, pareceres e métricas, com claude e agy falsos |
+| `testes/diff-revisado.sh` | o clone não escolhe o que o revisor lê nem o que o `--integrar` lista; o diff honesto não muda |
 | `testes/fim.sh` | estado adulterado; integração por avanço rápido com parecer do commit final, recusa por parecer inválido, base alterada, cópia principal alterada, suíte com falha e objeto forjado; preservação de arquivos, índice, HEAD, sessão, ramo e worktree, inclusive com trabalho concorrente e chamadas simultâneas |
 | `testes/baseline.py` | reprodução do rollback antigo, conflito, repetição após publicação manual, interrupção da trava, ferramentas ausentes, marcas inválidas e recuperação sintética |
 | `testes/update.sh` | a integração não mexe na cópia instalada, não envia ao remoto, não assina nem roda ganchos; atualização e assinatura continuam ensaiadas com Git sintético |

@@ -379,6 +379,13 @@ O agente aberto pelo `jangada-agente` roda no bubblewrap, com
   FIFO em qualquer elo prende o comando: chame `jangada_pasta_conferir` antes do
   primeiro git numa pasta de agente, e use `git -C /` no que não depende dela.
   `testes/git-alternates.sh` falha se um dos seis comandos ganha git sem `-C`.
+- `refs/replace`, `info/grafts`, `shallow` e `objects/info/commit-graph` mudam a
+  história que o git mostra sem mudar hash, e o agente grava os quatro. Calcule
+  no espelho. No fetch de um repositório local, o git limpa do outro lado o
+  ambiente e os `-c`: passe `--upload-pack "$JANGADA_GIT_ENVIO"`. O fetch que
+  recusa uma ref por causa do `shallow` sai com 0: confira a ref.
+- O `git add` e o `git status` confiam nos tempos do índice, não só nas marcas:
+  um índice gravado à mão esconde arquivo alterado.
 - Um soquete numa pasta montada com `--ro-bind` continua aceitando conexão.
 - Sessão antiga em worktree (aberta antes do clone, `.git` como arquivo):
   segue assim até o fim, com aviso ao reabrir. O `.git` comum é somente leitura, menos `objects`,

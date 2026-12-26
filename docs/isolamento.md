@@ -556,6 +556,49 @@ Limites:
 - Numa sessão antiga em worktree, o agente grava em `objects` da raiz e pode
   criar ali um `alternates`. O isolamento não o monta, mas o git de fora o lê.
 
+## História do clone
+
+O agente grava no `.git` da pasta dele dados que mudam o que o git mostra sem
+mudar o hash de nenhum commit. Até 26/12/2026 o ponto de partida da revisão saía
+do clone, e um commit podia ficar fora do diff que o revisor lia.
+
+| Dado gravado pelo agente | O que mudava | Tratamento |
+|---|---|---|
+| `refs/replace`, `info/grafts` | pais e árvore de um commit | ignorados por todo git de fora, no clone, no espelho e na raiz; o `jangada-validar` avisa e segue |
+| `objects/info/commit-graph` | pais e árvore de um commit | não é lido (`core.commitGraph=false`) |
+| `shallow` | corta a história | no clone, recusa, salvo se a raiz também é rasa; no repositório direto, aviso, e o corte não vale |
+| objeto solto trocado | conteúdo de um commit ou arquivo | o fetch para o espelho recalcula o hash; a base vem da raiz, não do clone |
+| marcas `assume-unchanged` e `skip-worktree`, tempos e árvores prontas do índice | alteração sem commit fora da revisão e da lista de pendências | o `jangada-validar` refaz o índice só com modo, blob e caminho, relê os arquivos e avisa; o `jangada-agente-fim` tira as marcas numa cópia |
+| `info/attributes`, `info/exclude` | nada do que entra no commit | valem para o que está sem commit, como o `.gitattributes` e o `.gitignore`: arquivo novo citado no `info/exclude` não vai ao revisor, e só entra na base por um commit, que é revisado |
+
+O que cada comando lê, e de onde:
+
+| Leitura | De onde | Por quê |
+|---|---|---|
+| ponto de partida, aprovação anterior, diff, arquivos, commits, regras da base | espelho, direto ou pela foto, que só tem os objetos dele | o agente não grava ali |
+| ponta da base | raiz | no clone, o ramo base é do agente |
+| sha do `HEAD` e do ramo, lista do índice, arquivos sem commit | pasta do agente | só existem nela; o conteúdo dos arquivos é gravado direto no espelho |
+| base andou, lista do que entra e árvore aprovada, no `--integrar` | espelho | o mesmo dado que o revisor leu |
+| `rebase` | clone ou worktree | reescreve o ramo da sessão; o resultado exige revisão nova |
+| refs e commits que o encerramento descartaria, alterações sem commit | clone ou worktree | só existem ali; a resposta só decide se há pergunta ao usuário |
+
+O manual do git documenta `GIT_NO_REPLACE_OBJECTS` e `core.commitGraph`. Para os
+`grafts` não há opção: vale `GIT_GRAFT_FILE`, que o git 2.98 aceita sem
+documentar, num caminho que não pode existir. O `testes/diff-revisado.sh` falha se
+uma versão nova deixar de aceitá-la.
+
+Limites:
+
+- Repositório raso não é revisado nem integrado, como antes: falta a história
+  que o espelho confere. A mensagem traz o `git fetch --unshallow`.
+- Reler todos os arquivos custa: com 20 mil arquivos e 170 MB, a revisão com
+  revisor falso passou de 2,6 s para 4,3 s.
+- No `--direto` e na sessão antiga em worktree, as refs e os objetos são os da
+  raiz. O agente do `--direto` move o ramo base, e a revisão parte de onde ele
+  estiver.
+- As listas do encerramento leem objetos do clone sem recalcular o hash. Um
+  objeto trocado pode omitir trabalho do próprio agente, nunca pôr algo na raiz.
+
 ## Casa mínima
 
 Desde 30/10/2026 é o padrão (antes, só com `JANGADA_ISOLAR_CASA=minima`): a
@@ -846,6 +889,7 @@ e o processo de `inotifywait` são encerrados junto com o isolamento.
 | `testes/isolar.sh` | argumentos do bwrap (gravável, somente leitura, oculto, `/tmp`, marca), repositório direto, `JANGADA_AGENTE_ISOLAR=0` ignorado com aviso, variável sem marca não dispensa, recusa sem bwrap e um isolamento de verdade: gravação, commit, chave oculta, D-Bus restrito e PID próprio |
 | `testes/isolar-sessao.sh` | registros da sessão com bwrap real: a sessão com pasta própria não alcança as outras, hooks e delegação gravam na pasta dela, travas valem entre sessões, um caso por recusa, argumentos iguais aos de antes para a sessão antiga, `agentes/` vazia sem sessão, só as pastas da chamada ao agy, o ciclo completo da sessão nova e da antiga num tmux próprio, e o Codex aberto e restaurado com `JANGADA_AGENTE_ISOLAR=0`, com o protocolo legível lá dentro |
 | `testes/git-alternates.sh` | `alternates`, `objects/info` e `objects` trocados de dentro do bwrap não mostram pasta alheia na reabertura; cópia protegida inválida, FIFO e link recusados pelo `jangada-isolar` e pelos comandos de fora; troca antes do `kill-session`; usos legítimos no repositório direto |
+| `testes/diff-revisado.sh` | `replace`, `grafts`, `shallow`, `commit-graph`, objeto da base e índice trocados no clone não tiram arquivo da revisão nem da lista da integração; raiz com trocas do dono é revisada e integrada; o diff honesto é o do git na pasta, byte a byte, em clone, worktree e repositório direto |
 | `testes/git-forjado.sh` | `.git` forjado, link e `commondir` para fora recusados pelo `jangada-isolar`, pelo `jangada-agente` e pela restauração, sem mudança na vítima; repositório comum, clone, worktree, submódulo e repositório nu abrem no bwrap |
 | `testes/rodar.sh` | `--p3` com bwrap real e `jangada.conf` hostil, `.git` forjado, links em `--cwd` e no script, protocolo, `proibir_flags`, prazo, corte, registro e teto, sinais, encerramento com execução ativa e códigos do `jangada-rodar` |
 | `testes/restaurar.sh` | comando gravado e `.isolar: false` ignorados, `JANGADA_AGENTE_ISOLAR=0` mantém o isolamento, campos inválidos recusados, perfil não desliga o isolamento, protocolo refeito sem seguir link, delegação passada ao isolamento |
