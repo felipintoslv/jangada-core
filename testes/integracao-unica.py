@@ -30,7 +30,7 @@ PAR = {'agy': ('gemini-4-neon-high', 'gemini-4-hydrogen-high'),
 # O intermediário sai: o terminal simula o dono, sem herdar o processo do agente
 # que executa a suíte. O isolamento de montagem continua sendo o mesmo.
 LANCADOR = r'''
-import ctypes, fcntl, json, os, subprocess, sys, termios
+import ctypes, fcntl, json, os, signal, subprocess, sys, termios
 escravo, resultado, origem, *comando = sys.argv[1:]
 if os.fork(): os._exit(0)
 os.setsid()
@@ -39,6 +39,7 @@ if escravo != '-':
     fd = os.open(escravo, os.O_RDWR)
     fcntl.ioctl(fd, termios.TIOCSCTTY, 0)
 ctypes.CDLL(None).prctl(15, origem.encode(), 0, 0, 0)
+signal.signal(signal.SIGINT, lambda *_: None)
 r = subprocess.run(comando, input=os.environ.get('ENTRADA_TESTE', '').encode(),
                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 with open(resultado + '.tmp', 'w') as f: json.dump(dict(codigo=r.returncode, saida=r.stdout.decode()), f)
@@ -164,14 +165,21 @@ else:
                     dict(motivo='suíte ou isolamento terminou com código 9'), dict(motivo='execução recusada')])
             if caso == 'sem-suite': r['sem_suite'] = True
             if caso == 'avisos':
-                r.update(pulados=['pulado: aviso\\x1b[31m\\u202e'], pulados_omitidos=2, pulados_cortados=1)
+                r.update(pulados=['pulado: suíte\\x1b[31m\\u202e'], pulados_omitidos=2, pulados_cortados=1)
             if caso == 'ambiente':
                 nomes = ('JANGADA_CONFIG', 'JANGADA_WORKTREES', 'JANGADA_ISOLAR_OCULTAR',
                          'JANGADA_ISOLAR_OCULTAR_EXTRA', 'JANGADA_AGY_SETTINGS')
                 (pasta / 'ambiente.json').write_text(json.dumps({n: os.environ.get(n) for n in nomes}))
         if etapa == 'arquivos':
             if caso == 'arquivo': r.update(recusado=True, recusados=[dict(motivo='arquivo recusado')])
-            if caso == 'avisos': r.update(arquivos=[dict(destino='nome\\x1b[31m\\u202e')], destaques=['executável novo'])
+            if caso == 'avisos':
+                r.update(arquivos=[
+                    dict(status='M', origem='docs/configuração.md', destino='docs/configuração.md',
+                         modo_origem='100644', modo_destino='100644'),
+                    dict(status='R100', origem='antigo á.md', destino='novo ç\\u202e.md',
+                         modo_origem='100644', modo_destino='100644'),
+                    dict(status='M', origem='rodar', destino='rodar', modo_origem='100644', modo_destino='100755')],
+                    destaques=[dict(caminho='rodar', modo='100755', motivo='executável novo')])
             if (pasta / 'recusar-arquivos').exists():
                 r.update(recusado=True, recusados=[dict(motivo='arquivos recusados sob a trava')])
         print(json.dumps(sanitizar(r), ensure_ascii=True))
@@ -185,7 +193,7 @@ else:
         return self.saida
 
     def terminal(self, resposta=None, mudar=lambda: None, *, origem='jangada-central',
-                 central=True, tty=True, env=None, exigir_pergunta=True):
+                 central=True, tty=True, env=None, exigir_pergunta=True, interromper=False):
         mestre, escravo = pty.openpty()
         resultado = self.home / 'resultado.json'
         resultado.unlink(missing_ok=True)
@@ -211,7 +219,7 @@ else:
                     if chamadas.exists():
                         self.assertEqual(chamadas.read_text(), 'arquivos\nsuite\n')
                     mudar()
-                    os.write(mestre, ((resposta or self.cabeca[:12]) + '\n').encode())
+                    os.write(mestre, bytes([3]) if interromper else ((resposta or self.cabeca[:12]) + '\n').encode())
                     respondeu = True
             p.wait(timeout=5)
             dados = json.loads(resultado.read_text())
@@ -517,6 +525,94 @@ else:
                 self.assertIn('não houve revisão de outro provedor'.encode(), self.saida.stdout)
                 self.assertNotIn(b'\x1b', self.saida.stdout)
                 self.assertNotIn('\u202e', self.saida.stdout.decode())
+
+    def test_confirmacao_legivel_com_acentos_e_escapes(self):
+        self.executor('avisos')
+        antes = self.retrato()
+        self.terminal('0' * 12)
+        self.recusa(antes, 'o commit digitado não confere')
+        linhas = self.saida.stdout.decode().splitlines()
+        self.assertIn('modificado: docs/configuração.md', linhas)
+        self.assertIn(r'renomeado: novo ç\u202e.md (origem: antigo á.md)', linhas)
+        self.assertIn('modificado: rodar (modo 100644 para 100755)', linhas)
+        self.assertIn('rodar: executável novo', linhas)
+        self.assertIn(r'pulado: suíte\u001b[31m\u202e', linhas)
+        self.assertNotIn('\u202e', ''.join(linhas))
+        self.assertNotIn(chr(27), ''.join(linhas))
+
+    def test_filtro_aceita_byte_invalido_em_fluxo_estrito(self):
+        codigo = ('import runpy,sys; sys.stdin.reconfigure(encoding="utf-8",errors="strict"); '
+                  'runpy.run_path(sys.argv.pop(1),run_name="__main__")')
+        r = subprocess.run([sys.executable, '-I', '-B', '-c', codigo,
+                            str(self.core / 'nucleo/modos.py'), 'saida-integracao'],
+                           input=b'arquivo-\xff.txt\n', capture_output=True,
+                           env=self.env | {'LC_ALL': 'C', 'PYTHONUTF8': '0', 'PYTHONCOERCECLOCALE': '0'},
+                           timeout=5)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.decode(), r'arquivo-\udcff.txt' + '\n')
+
+    def preparar_escritor(self):
+        pid = self.home / 'escritor.pid'
+        self.env['ESCRITOR_TESTE'] = str(pid)
+        comando = self.core / 'bin/jangada-agente-fim'
+        texto = comando.read_text()
+        alvo = '  PID_FILTRO_UNICO=$!\n'
+        self.assertEqual(texto.count(alvo), 1)
+        comando.write_text(texto.replace(alvo, alvo + '  sleep 20 &\n  printf "%s" "$!" >"$ESCRITOR_TESTE"\n'))
+
+        def retirar_escritor():
+            try:
+                os.kill(int(pid.read_text()), signal.SIGKILL)
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+
+        self.addCleanup(retirar_escritor)
+
+    def test_espera_filtro_lento_na_recusa(self):
+        fim = self.home / 'filtro-terminou'
+        self.env['FILTRO_FIM_TESTE'] = str(fim)
+        p = self.core / 'nucleo/modos.py'
+        texto = p.read_text().replace('def saida_integracao():', 'def saida_integracao_original():', 1)
+        wrapper = '''def saida_integracao():
+    time.sleep(0.4)
+    saida_integracao_original()
+    with open(os.environ['FILTRO_FIM_TESTE'], 'w') as f:
+        f.write('terminou')
+
+
+'''
+        p.write_text(texto.replace('def esperar_filtro_integracao(', wrapper + 'def esperar_filtro_integracao(', 1))
+        self.json(self.arq_marca, dict(self.marca, candidate_sha='0' * 40))
+        antes = self.retrato()
+        saida = self.home / 'saida.txt'
+        with saida.open('wb') as f:
+            processo = subprocess.Popen([str(self.core / 'bin/jangada-agente-fim'), '--integrar', self.sessao],
+                                        env=self.env, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                                        start_new_session=True)
+            self.assertEqual(processo.wait(timeout=5), 1)
+        self.assertTrue(fim.exists(), 'o comando devolveu o terminal antes de o filtro terminar')
+        self.assertIn('falta marca .unico válida', saida.read_text())
+        self.assertEqual(self.retrato(), antes)
+
+    def test_ctrl_c_codigo_e_retrato(self):
+        antes = self.retrato()
+        self.terminal(interromper=True, central=False)
+        self.assertEqual(self.saida.returncode, 130, self.saida.stdout.decode())
+        self.assertEqual(self.retrato(), antes)
+
+    def test_espera_filtro_tem_prazo_com_escritor_vivo(self):
+        self.preparar_escritor()
+        self.json(self.arq_marca, dict(self.marca, candidate_sha='0' * 40))
+        antes = self.retrato()
+        inicio = time.monotonic()
+        comando = [str(self.core / 'bin/jangada-agente-fim'), '--integrar', self.sessao]
+        r = subprocess.run(comando, env=self.env, stdin=subprocess.DEVNULL, capture_output=True,
+                           start_new_session=True, timeout=5)
+        self.assertLess(time.monotonic() - inicio, 5)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn('falta marca .unico válida', (r.stdout + r.stderr).decode())
+        os.kill(int((self.home / 'escritor.pid').read_text()), 0)
+        self.assertEqual(self.retrato(), antes)
 
     def suite_real(self, codigo='echo "pulado: caso opcional"\n', *, prazo=None):
         prova = subprocess.run(['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', 'true'],

@@ -202,7 +202,10 @@ jangada-agente-fim --integrar SESSAO
 ```
 
 A sessão precisa ter `modo_unico` na cópia protegida. A marca `.aprovado`
-não substitui a `.unico` nessa sessão. O comando exige, nesta ordem:
+não substitui a `.unico` nessa sessão. Se o commit já está na base, o comando
+responde `nada a integrar` com código 0, sem exigir marca nem rodar a suíte.
+Base que andou pede rebase na sessão antes de outra revisão, sem mudar o ramo.
+Quando há avanço a fazer, o comando exige, nesta ordem:
 
 1. `modos.py valer` aceita a sessão. A marca tem o provedor, a ativação e o
    prazo que ela fixou. Cabeça, árvore, base, `limpo` e `local_verified`
@@ -236,6 +239,9 @@ os mesmos limites da [integração comum](ciclo-da-tarefa.md#fim-da-sessão).
 O resultado e o reflog da base dizem **provedor único**. O resultado da suíte
 fica em `revisoes/verificar-SESSAO.log`, com essa identificação. Integrar
 mantém sessão, ramo, clone e marca; encerrar continua sendo outro comando.
+A saída filtrada termina antes de o comando devolver o terminal. Se outro
+processo mantiver o cano aberto, a espera tem prazo de 2 segundos, seguido
+de até 0,5 segundo para encerrar o filtro. O código de saída é preservado.
 
 ## Avisos
 

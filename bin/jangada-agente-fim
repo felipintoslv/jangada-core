@@ -97,9 +97,23 @@ resumo() { sha256sum <<<"$1" | cut -d' ' -f1; }
 copia_hash="$(resumo "$copia_lida")"
 unico=0
 modos() { python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" "$@"; }
+
+finalizar_saida_unica() {
+  local codigo="$1"
+  exec 1>&- 2>&-
+  modos esperar-filtro-integracao "$PID_FILTRO_UNICO" || kill -KILL "$PID_FILTRO_UNICO" 2>/dev/null || true
+  wait "$PID_FILTRO_UNICO" || true
+  exit "$codigo"
+}
+
 if ((integrar)) && jq -e 'has("modo_unico")' <<<"$copia_lida" >/dev/null; then
   unico=1
-  exec > >(modos saida-integracao) 2>&1
+  exec > >(trap '' INT; exec python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" saida-integracao) 2>&1
+  PID_FILTRO_UNICO=$!
+  trap 'finalizar_saida_unica "$?"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
 fi
 
 worktree=""; ramo=""; base=""; raiz=""; execucao_sessao=""; registro="{}"; ilegivel=0; tem_registro=0

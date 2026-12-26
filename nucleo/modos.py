@@ -17,8 +17,10 @@ import io
 import json
 import os
 import re
+import select
 import secrets
 import shutil
+import signal
 import stat
 import sys
 import termios
@@ -405,19 +407,34 @@ def confirmar_integracao(config, estado, sessao, candidato, base_sha, ramo_base)
     exigir(fixo and re.fullmatch(r'[0-9a-f]{40}', candidato)
            and re.fullmatch(r'[0-9a-f]{40}', base_sha), 'sessão ou commits inválidos para confirmar integração')
     arquivos, suite = json.load(sys.stdin)
-    # JSON mantém controles, direção e nomes distintos escapados no terminal.
-    def dado(valor):
-        return json.dumps(valor, ensure_ascii=True)
+    from entrega_unica import limpo
 
-    linhas = [f'Sessão: {dado(sessao)}', f'Provedor único: {fixo["provedor"]}',
-              f'Prazo: {data(fixo["ate"])}', f'Base: {dado(ramo_base)} em {base_sha}',
+    linhas = [f'Sessão: {limpo(sessao)}', f'Provedor único: {fixo["provedor"]}',
+              f'Prazo: {data(fixo["ate"])}', f'Base: {limpo(ramo_base)} em {base_sha}',
               f'Commit: {candidato}', 'Arquivos:']
-    linhas.extend(dado(a) for a in arquivos['arquivos'])
+    situacoes = dict(A='adicionado', M='modificado', D='removido', R='renomeado', T='tipo alterado')
+    # Arquivos, destaques e pulados já passaram por sanitizar no executor.
+    for item in arquivos['arquivos']:
+        situacao = situacoes[item['status'][0]]
+        linha = f'{situacao}: {item["destino"] or item["origem"]}'
+        if item['status'].startswith('R'):
+            linha += f' (origem: {item["origem"]})'
+        antes, depois = item['modo_origem'], item['modo_destino']
+        if antes != depois:
+            modo = (f'novo: {depois}' if antes == '000000' else f'removido: {antes}'
+                    if depois == '000000' else f'{antes} para {depois}')
+            linha += f' (modo {modo})'
+        linhas.append(linha)
     linhas.append('Destaques:')
-    linhas.extend(dado(d) for d in arquivos['destaques'])
+    for item in arquivos['destaques']:
+        descricao = item.get('motivo')
+        if not descricao:
+            tipo = 'link' if item['modo'] == '120000' else 'submódulo'
+            descricao = f'{tipo} para {item["destino"]}'
+        linhas.append(f'{item["caminho"]}: {descricao}')
     linhas.append('Resultado: projeto sem suíte' if suite['sem_suite'] else f'Resultado da suíte isolada: {suite["codigo"]}')
     linhas.append('Pulados:')
-    linhas.extend(dado(p) for p in suite['pulados'])
+    linhas.extend(suite['pulados'])
     linhas.append(f'Pulados omitidos: {suite["pulados_omitidos"]}; cortados: {suite["pulados_cortados"]}')
     linhas.append('Aviso: não houve revisão de outro provedor.')
     tty = abrir_terminal()
@@ -431,8 +448,28 @@ def confirmar_integracao(config, estado, sessao, candidato, base_sha, ramo_base)
 def saida_integracao():
     """Preserva os escapes do executor e filtra os demais caracteres externos."""
     from entrega_unica import limpo
+    sys.stdin.reconfigure(errors='surrogateescape')
     for linha in sys.stdin:
         print('\\'.join(limpo(trecho) for trecho in linha.rstrip('\n').split('\\')), flush=True)
+
+
+def esperar_filtro_integracao(pid):
+    """Limita a espera mesmo quando outro processo mantém o cano aberto."""
+    pid = int(pid)
+    exigir(pid > 0, 'PID do filtro inválido')
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return
+    try:
+        if not select.select([fd], [], [], 2)[0]:
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+            if not select.select([fd], [], [], 0.5)[0]:
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    finally:
+        os.close(fd)
 
 
 # --- comandos ----------------------------------------------------------------
@@ -683,6 +720,7 @@ def main():
                                 ('marca-integracao', ('config', 'estado', 'sessao', 'candidato', 'base_sha', 'ramo_base')),
                                 ('confirmar-integracao', ('config', 'estado', 'sessao', 'candidato', 'base_sha', 'ramo_base')),
                                 ('saida-integracao', ()),
+                                ('esperar-filtro-integracao', ('pid',)),
                                 ('situacao', ('config', 'estado', 'sessao', 'candidato', 'base_sha')),
                                 ('aviso', ('config', 'estado', 'sessao', 'candidato', 'base_sha'))):
         p = sub.add_parser(comando)
@@ -710,6 +748,8 @@ def main():
             confirmar_integracao(args.config, args.estado, args.sessao, args.candidato, args.base_sha, args.ramo_base)
         elif args.comando == 'saida-integracao':
             saida_integracao()
+        elif args.comando == 'esperar-filtro-integracao':
+            esperar_filtro_integracao(args.pid)
         elif args.comando in ('situacao', 'aviso'):
             dados = situacao(args.config, args.estado, args.sessao, (args.candidato, args.base_sha))
             if args.comando == 'situacao':
