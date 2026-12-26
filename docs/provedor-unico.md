@@ -166,6 +166,7 @@ inclusive por link. Se a casa mínima mostrar um deles, ele fica oculto,
 incluindo os caminhos de acesso por link. Se isso ocultaria a própria
 cópia, a suíte é recusada. Os caminhos resolvidos de Codex e Claude são
 repassados ao isolador.
+Antes da suíte, uma prova no mesmo isolamento confere os caminhos ocultos e o acesso só à execução atual no estado, dentro do prazo.
 
 A segunda regra da tabela atende aos ocultos escolhidos pelo dono.
 Todos os itens de `JANGADA_ISOLAR_OCULTAR` e

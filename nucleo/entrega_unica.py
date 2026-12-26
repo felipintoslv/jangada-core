@@ -24,6 +24,43 @@ SHELL = {'menus/tarefas',
 LIMITE_SAIDA = 64 * 1024
 LIMITE_PULADOS = 200
 LIMITE_LINHA = 2048
+VISIVEIS_CASA = ('.cache', '.local/bin', '.local/lib', '.local/share/claude',
+                 '.local/share/mise', '.config/mise', '.config/git', '.gitconfig', 'R')
+PROVA_VISIBILIDADE = r'''
+import json, os, stat, sys
+dados = json.loads(sys.argv[1])
+nulo = os.stat('/dev/null').st_rdev
+for lugar in dados:
+    nome, raiz, execucao = lugar
+    pendentes, vistos = [raiz], set()
+    try:
+        while pendentes:
+            caminho = pendentes.pop()
+            try:
+                info = os.stat(caminho)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISCHR(info.st_mode) and info.st_rdev == nulo:
+                continue
+            if not stat.S_ISDIR(info.st_mode):
+                raise ValueError()
+            if execucao and caminho == execucao:
+                continue
+            chave = (info.st_dev, info.st_ino)
+            if chave in vistos:
+                continue
+            vistos.add(chave)
+            with os.scandir(caminho) as entradas:
+                for entrada in entradas:
+                    filho = os.path.join(caminho, entrada.name)
+                    if execucao and not (execucao == filho or execucao.startswith(filho + '/')):
+                        raise ValueError()
+                    pendentes.append(filho)
+    except (OSError, ValueError):
+        print(json.dumps({'lugar': nome}))
+        sys.exit(1)
+print(json.dumps({'ok': True}))
+'''
 
 
 def resultado_vazio(comando):
@@ -286,7 +323,7 @@ def arquivos(espelho):
     return resultado
 
 
-def conferir_casa(estado):
+def conferir_casa(estado, *, prova=None):
     if not os.environ.get('HOME'):
         raise ValueError('HOME ausente')
     casa = Path(os.environ['HOME']).resolve(strict=True)
@@ -319,8 +356,7 @@ def conferir_casa(estado):
             if caminho:
                 caminhos.append((f'{variavel}[{i}]', caminho, False))
     reais = {}
-    visiveis = [casa / p for p in ('.local/bin', '.local/lib', '.local/share/claude',
-                '.local/share/mise', '.config/mise', '.config/git', '.gitconfig', 'R')]
+    visiveis = [casa / p for p in VISIVEIS_CASA]
     ocultos = set()
     estado_real = Path(estado).resolve()
     for nome, caminho, confinado in caminhos:
@@ -337,6 +373,7 @@ def conferir_casa(estado):
         if confinado and (real == casa or not real.is_relative_to(casa)):
             raise ValueError(f'{nome} fora da pasta pessoal real: {real}')
         reais[nome] = real
+        acessos = {real, original}
         esconder = set() if confinado else {real, original}
         for p in visiveis:
             mostrado = p.resolve()
@@ -347,9 +384,12 @@ def conferir_casa(estado):
                 alias = (original if alias_original else
                          p / real.relative_to(mostrado) if real.is_relative_to(mostrado) else p)
                 esconder.update((real, alias))
+                acessos.add(alias)
         if any(':' in str(p) for p in esconder):
             raise ValueError(f'{nome} não cabe na lista de ocultos: {original}')
         ocultos.update(map(str, esconder))
+        if confinado and prova is not None:
+            prova[nome] = sorted(map(str, acessos))
     return casa, reais, ':'.join(sorted(ocultos))
 
 
@@ -413,6 +453,24 @@ def suite(espelho, estado, prazo):
         espelho.limite = None
 
 
+def executar_isolado(executor, copia, env, comando, saida, espelho):
+    espelho.restante()
+    processo = subprocess.Popen(['/bin/bash', str(executor / 'bin/jangada-isolar'),
+                                  '--', *comando], env=env, cwd=copia, stdin=subprocess.DEVNULL,
+                                 stdout=saida, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        return processo.wait(timeout=espelho.restante()), False
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return 124, True
+    finally:
+        # A prova e a suíte usam a mesma montagem e encerram também os filhos.
+        try:
+            os.killpg(processo.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        processo.wait()
+
+
 def suite_com_prazo(espelho, estado):
     resultado = resultado_vazio('suite')
     arvore = espelho.arvore(espelho.cabeca)
@@ -423,14 +481,14 @@ def suite_com_prazo(espelho, estado):
         return resultado
     if arvore['testes/verificar.sh'][0] not in ('100644', '100755'):
         raise ValueError('testes/verificar.sh precisa ser arquivo regular')
-    casa, reais, ocultos = conferir_casa(estado)
+    prova = {}
+    casa, reais, ocultos = conferir_casa(estado, prova=prova)
     pasta = subprocess.run(['/usr/bin/python3', '-I', '-B', str(CORE / 'orquestracao/confianca.py'),
                             'pasta-entrega', str(reais['ESTADO']), 'integracoes'],
                            env=ambiente(), cwd='/', stdin=subprocess.DEVNULL,
                            capture_output=True, timeout=espelho.restante(30))
     if pasta.returncode:
         raise ValueError('não foi possível abrir pasta de entregas: ' + pasta.stderr.decode(errors='replace'))
-    processo = None
 
     def interromper(numero, _quadro):
         raise InterruptedError(f'interrompido pelo sinal {numero}')
@@ -486,23 +544,29 @@ def suite_com_prazo(espelho, estado):
                                      capture_output=True, timeout=espelho.restante())
                 if git.returncode:
                     raise ValueError('não foi possível preparar o Git da cópia')
-            with tempfile.TemporaryFile() as saida:
-                processo = subprocess.Popen(['/bin/bash', str(executor / 'bin/jangada-isolar'),
-                                              '--', '/bin/bash', 'testes/verificar.sh'],
-                                             env=env, cwd=copia, stdin=subprocess.DEVNULL,
-                                             stdout=saida, stderr=subprocess.STDOUT, start_new_session=True)
+            locais = [(nome, p, str(Path(p) / raiz.relative_to(reais['ESTADO']))
+                       if nome == 'ESTADO' else None)
+                      for nome, paths in prova.items() for p in paths]
+            with tempfile.TemporaryFile() as saida_prova:
+                codigo, venceu = executar_isolado(executor, copia, env,
+                    ['/usr/bin/python3', '-I', '-c', PROVA_VISIBILIDADE, json.dumps(locais)],
+                    saida_prova, espelho)
+                saida_prova.seek(0)
                 try:
-                    codigo = processo.wait(timeout=espelho.restante())
-                except (TimeoutError, subprocess.TimeoutExpired):
-                    resultado['prazo_vencido'] = True
-                    codigo = 124
-                finally:
-                    # Mata também filhos que sobreviveriam ao processo principal.
-                    try:
-                        os.killpg(processo.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    processo.wait()
+                    confirmado = json.loads(saida_prova.read(4096))
+                except (ValueError, UnicodeError):
+                    confirmado = {}
+            if codigo or confirmado != {'ok': True}:
+                nome = confirmado.get('lugar') if isinstance(confirmado, dict) else None
+                motivo = (f'prova de visibilidade recusou {nome}' if isinstance(nome, str) and nome in prova else
+                          'isolamento da prova de visibilidade não confirmou os caminhos ocultos')
+                resultado.update(codigo=codigo or 1, prazo_vencido=venceu)
+                resultado['recusados'].append(dict(motivo=motivo))
+                return resultado
+            with tempfile.TemporaryFile() as saida:
+                codigo, venceu = executar_isolado(executor, copia, env,
+                    ['/bin/bash', 'testes/verificar.sh'], saida, espelho)
+                resultado['prazo_vencido'] = venceu
                 resultado.update(ler_saida(saida))
             resultado.update(codigo=codigo, recusado=codigo != 0)
             if codigo:

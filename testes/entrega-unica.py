@@ -303,9 +303,11 @@ class Entrega(unittest.TestCase):
         (self.home / '.local/lib/alias').symlink_to(segredo)
         # A montagem da pasta inteira precisa preservar o destino oculto.
         with mock.patch.dict(os.environ, {'CODEX_HOME': str(self.home / '.local/lib/alias')}):
-            _, reais, ocultos = entrega.conferir_casa(self.estado)
+            prova = {}
+            _, reais, ocultos = entrega.conferir_casa(self.estado, prova=prova)
             self.assertEqual(reais['CODEX_HOME'], segredo)
             self.assertIn(str(self.home / '.local/lib/alias'), ocultos.split(':'))
+            self.assertTrue({str(segredo), str(self.home / '.local/lib/alias')} <= set(prova['CODEX_HOME']))
 
     def test_pulados_no_meio_da_saida_e_limites(self):
         with tempfile.TemporaryFile() as f:
@@ -444,6 +446,91 @@ class Entrega(unittest.TestCase):
             script = "python3 - <<'PY'\nimport os\n"
             script += f'assert all("nao-herdar" not in os.environ.get(n, "") for n in {campos!r})\nPY\n'
             self.assertEqual(self.executar_suite(script)['codigo'], 0)
+
+    def test_lugares_confinados_no_cache_ficam_ocultos(self):
+        campos = ('JANGADA_WORKTREES', 'JANGADA_CONFIG', 'JANGADA_SESSOES',
+                  'JANGADA_ASSINATURA_CHAVE', 'JANGADA_AGY_SETTINGS',
+                  'CODEX_HOME', 'CLAUDE_CONFIG_DIR')
+        paths = {n: self.home / '.cache' / n.lower() for n in campos}
+        for p in paths.values():
+            (p / 'fundo/mais').mkdir(parents=True)
+            (p / 'fundo/mais/segredo').write_text('NUNCA_DEVOLVER_CONTEUDO')
+        with mock.patch.dict(os.environ, {n: str(p) for n, p in paths.items()}):
+            _, _, ocultos = entrega.conferir_casa(self.estado)
+            self.assertTrue(set(map(str, paths.values())) <= set(ocultos.split(':')))
+            self.exigir_bwrap()
+            self.gravar('testes/verificar.sh', 'set -eu\n' + '\n'.join(
+                f'test ! -e {str(p)!r}/fundo/mais/segredo' for p in paths.values()))
+            r = entrega.suite(self.espelho(), self.estado, 20)
+        self.assertEqual(r['codigo'], 0, r)
+        self.assertFalse(list(self.estado.glob('integracoes/*')))
+        self.assertTrue(all((p / 'fundo/mais/segredo').read_text() == 'NUNCA_DEVOLVER_CONTEUDO'
+                            for p in paths.values()))
+
+    def test_estado_no_cache_recusa_antes_da_copia(self):
+        estado = self.home / '.cache/estado'
+        estado.mkdir(parents=True)
+        self.gravar('testes/verificar.sh', 'echo SUITE_NAO_DEVE_RODAR')
+        r = entrega.suite(self.espelho(), estado, 20)
+        self.assertTrue(r['recusado'])
+        self.assertIn('ESTADO', r['recusados'][0]['motivo'])
+        self.assertFalse((estado / 'integracoes').exists())
+        self.assertNotIn('SUITE_NAO_DEVE_RODAR', json.dumps(r))
+
+    def test_prova_pega_omissao_dos_visiveis_antes_da_suite(self):
+        self.exigir_bwrap()
+        config = self.home / '.local/lib/config'
+        (config / 'fundo/mais').mkdir(parents=True)
+        (config / 'fundo/mais/segredo').write_text('NUNCA_DEVOLVER_CONTEUDO')
+        self.gravar('testes/verificar.sh', 'echo SUITE_NAO_DEVE_RODAR')
+        estado_visivel = self.home / '.local/lib/estado'
+        estado_visivel.mkdir()
+        (estado_visivel / 'segredo').write_text('NUNCA_DEVOLVER_CONTEUDO')
+        for nome, estado, env in (('JANGADA_CONFIG', self.estado, {'JANGADA_CONFIG': str(config)}),
+                                  ('ESTADO', estado_visivel, {})):
+            with self.subTest(nome=nome), mock.patch.object(entrega, 'VISIVEIS_CASA', ()), \
+                    mock.patch.dict(os.environ, env):
+                r = entrega.suite(self.espelho(), estado, 20)
+                self.assertTrue(r['recusado'])
+                self.assertIn(nome, r['recusados'][0]['motivo'])
+                self.assertNotIn('SUITE_NAO_DEVE_RODAR', json.dumps(r))
+                self.assertNotIn('NUNCA_DEVOLVER_CONTEUDO', json.dumps(r))
+                self.assertFalse(list(estado.glob('integracoes/*')))
+
+    def provar(self, locais):
+        p = subprocess.run([sys.executable, '-I', '-c', entrega.PROVA_VISIBILIDADE,
+                            json.dumps(locais)], capture_output=True, timeout=5)
+        return p.returncode, json.loads(p.stdout)
+
+    def test_prova_recursiva_so_aceita_pastas_vazias_e_dev_null(self):
+        raiz = self.raiz / 'prova'
+        fundo = raiz.joinpath(*('d' for _ in range(80)))
+        fundo.mkdir(parents=True)
+        (fundo / 'nulo').symlink_to('/dev/null')
+        self.assertEqual(self.provar([('LOGIN', str(raiz), None)]), (0, {'ok': True}))
+        (fundo / 'arquivo').write_text('NUNCA_DEVOLVER_CONTEUDO')
+        self.assertEqual(self.provar([('LOGIN', str(raiz), None)]), (1, {'lugar': 'LOGIN'}))
+        self.assertEqual(self.provar([('LOGIN', str(raiz / 'ausente'), None)]), (0, {'ok': True}))
+
+    def test_prova_do_estado_so_aceita_caminho_ate_execucao(self):
+        estado = self.raiz / 'prova-estado'
+        execucao = estado / 'integracoes/execucao'
+        execucao.mkdir(parents=True)
+        (execucao / 'conteudo-da-copia').write_text('permitido')
+        locais = [('ESTADO', str(estado), str(execucao))]
+        self.assertEqual(self.provar(locais), (0, {'ok': True}))
+        (estado / 'outra-sessao').mkdir()
+        self.assertEqual(self.provar(locais), (1, {'lugar': 'ESTADO'}))
+
+    def test_prova_compartilha_prazo_da_suite(self):
+        self.exigir_bwrap()
+        self.gravar('testes/verificar.sh', 'echo SUITE_NAO_DEVE_RODAR')
+        with mock.patch.object(entrega, 'PROVA_VISIBILIDADE', 'import time; time.sleep(30)'):
+            r = entrega.suite(self.espelho(), self.estado, 3)
+        self.assertTrue(r['prazo_vencido'])
+        self.assertEqual(r['codigo'], 124)
+        self.assertNotIn('SUITE_NAO_DEVE_RODAR', json.dumps(r))
+        self.assertFalse(list(self.estado.glob('integracoes/*')))
 
     def test_json_mesmos_campos_em_sucesso_e_erro_pela_linha_de_comando(self):
         esp = self.espelho()
