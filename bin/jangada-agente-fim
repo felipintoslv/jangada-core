@@ -227,7 +227,7 @@ conferir_estado() {
   fi
 
   local topo clone_rc=0
-  jangada_alternates_regular "$raiz" || recusar "$JANGADA_ALTERNATES_MOTIVO, e o git ficaria preso nele"
+  jangada_alternates_regular "$raiz" || recusar "$JANGADA_ALTERNATES_MOTIVO"
   topo="$(jangada_git_seguro -C "$raiz" rev-parse --show-toplevel 2>/dev/null)" \
     || recusar "raiz não é repositório git: $raiz"
   [[ "$(realpath -m -- "$topo")" == "$(realpath -m -- "$raiz")" ]] \
@@ -248,7 +248,7 @@ conferir_estado() {
     fi
     [[ ! -d "$worktree/.git" ]] || recusar "$worktree não é clone de sessão de $raiz"
     local comum_wt comum_raiz linha registrado=0
-    jangada_alternates_regular "$worktree" || recusar "$JANGADA_ALTERNATES_MOTIVO, e o git ficaria preso nele"
+    jangada_alternates_regular "$worktree" || recusar "$JANGADA_ALTERNATES_MOTIVO"
     comum_wt="$(dir_comum "$worktree")" || recusar "worktree sem repositório git: $worktree"
     comum_raiz="$(dir_comum "$raiz")" || recusar "raiz sem repositório git: $raiz"
     [[ "$comum_wt" == "$comum_raiz" ]] \
