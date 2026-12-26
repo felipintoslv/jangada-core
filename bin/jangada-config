@@ -91,6 +91,7 @@ export JANGADA_CORE_PATH JANGADA_CORE_PY JANGADA_CONFIG JANGADA_ESTADO JANGADA_S
 # Só quando definido: ausente e vazio têm sentidos diferentes no jangada-isolar.
 if [[ -n "${JANGADA_ISOLAR_OCULTAR+x}" ]]; then export JANGADA_ISOLAR_OCULTAR; fi
 if [[ -n "${JANGADA_ISOLAR_OCULTAR_EXTRA+x}" ]]; then export JANGADA_ISOLAR_OCULTAR_EXTRA; fi
+if [[ -n "${JANGADA_AGY_SETTINGS+x}" ]]; then export JANGADA_AGY_SETTINGS; fi
 
 # Perfil de agente: ~/.config/jangada/agentes/NOME.conf, com linhas CHAVE=valor.
 # COMANDO e ARGS montam o comando; qualquer outra chave em maiúsculas vira

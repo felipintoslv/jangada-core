@@ -272,6 +272,17 @@ def marca_vale(marca, fixo, candidato, base_sha):
     return all(marca.get(chave) == valor for chave, valor in esperado.items())
 
 
+def marca_integracao(config, estado, sessao, candidato, base_sha, ramo_base):
+    """Marca da sessão ainda ativa; a árvore e a limpeza são conferidas pelo integrador."""
+    fixo = valer(config, estado, sessao)
+    exigir(fixo, 'a sessão não tem modo de provedor único na cópia protegida')
+    marca = ler_marca(estado, sessao)
+    exigir(marca and marca_vale(marca, fixo, candidato, base_sha)
+           and marca['cabeca'] == candidato and marca['base'] == ramo_base,
+           'a marca .unico não confere com a sessão, o provedor, a ativação, o prazo ou os commits')
+    return marca
+
+
 def situacao(config, estado, sessao, entrega=None, agora=None):
     """O que mostrar da sessão aberta com o modo, ou {} se ela não é do modo.
 
@@ -631,6 +642,7 @@ def main():
                                 ('desligar', ('config', 'slug', 'raiz')), ('lista', ('config',)),
                                 ('ativos', ('config',)), ('congelado', ('estado', 'sessao')),
                                 ('valer', ('config', 'estado', 'sessao')),
+                                ('marca-integracao', ('config', 'estado', 'sessao', 'candidato', 'base_sha', 'ramo_base')),
                                 ('situacao', ('config', 'estado', 'sessao', 'candidato', 'base_sha')),
                                 ('aviso', ('config', 'estado', 'sessao', 'candidato', 'base_sha'))):
         p = sub.add_parser(comando)
@@ -650,6 +662,9 @@ def main():
             print(congelado(args.estado, args.sessao).get('provedor', ''))
         elif args.comando == 'valer':
             print(json.dumps(valer(args.config, args.estado, args.sessao), ensure_ascii=False))
+        elif args.comando == 'marca-integracao':
+            print(json.dumps(marca_integracao(args.config, args.estado, args.sessao,
+                                             args.candidato, args.base_sha, args.ramo_base)))
         elif args.comando in ('situacao', 'aviso'):
             dados = situacao(args.config, args.estado, args.sessao, (args.candidato, args.base_sha))
             if args.comando == 'situacao':

@@ -333,23 +333,58 @@ negar() {
 # está agora, com verificação local completa e revisor que não é o autor. Os
 # pareceres em agentes/ e sessoes/ são graváveis pelo agente e não contam.
 motivo_marca=""
+unico=0; marca_unica=""; arquivos_unicos=""; suite_unica=""
+modos() { python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" "$@"; }
 aprovada() {
   local marca="$JANGADA_ESTADO/revisoes/validacao-$s.aprovado" c="" l="" b="" t="" i="" v=""
   motivo_marca="falta parecer APROVADO gravado fora do isolamento para o commit ${cabeca:0:12} de $ramo"
-  [[ -f "$marca" && ! -L "$marca" ]] || return 1
+  local texto="" entrada="$marca"
+  if ((unico)); then
+    motivo_marca="falta marca .unico válida para o commit ${cabeca:0:12}"
+    texto="$(modos marca-integracao "$JANGADA_CONFIG" "$JANGADA_ESTADO" "$s" "$cabeca" "$ponta_base" "$base")" || return 1
+    if [[ -n "$marca_unica" && "$texto" != "$marca_unica" ]]; then
+      motivo_marca="a marca .unico mudou depois da conferência"
+      return 1
+    fi
+    marca_unica="$texto"
+    entrada=/dev/stdin
+  else
+    [[ -f "$marca" && ! -L "$marca" ]] || return 1
+  fi
   IFS=$'\t' read -r c l b t i v < <(jq -r 'objects
     | [.candidate_sha, .limpo, .base_sha, .candidate_tree, .independent, .local_verified]
-    | map(tostring) | @tsv' "$marca" 2>/dev/null) || return 1
+    | map(tostring) | @tsv' "$entrada" <<<"$texto" 2>/dev/null) || return 1
   [[ "$c" == "$cabeca" && "$l" == true && "$v" == true ]] || return 1
   [[ "$t" == "$(espelho_git rev-parse --verify --quiet "$cabeca^{tree}" || true)" ]] || return 1
   if [[ "$b" != "$ponta_base" ]]; then
     motivo_marca="o parecer do commit ${cabeca:0:12} foi dado contra $base em ${b:0:12}, e ela está em ${ponta_base:0:12}"
     return 1
   fi
-  if [[ "$i" != true ]]; then
+  if ((unico)); then
+    [[ "$i" == false ]] || return 1
+  elif [[ "$i" != true ]]; then
     motivo_marca="o commit ${cabeca:0:12} só tem autorrevisão, que não vale como revisão independente"
     return 1
   fi
+}
+
+conferir_entrega_unica() {
+  local etapa="$1" texto rc=0 args=()
+  [[ "$etapa" != suite ]] || args=(--estado "$JANGADA_ESTADO" --prazo 300)
+  texto="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/entrega_unica.py" "$etapa" \
+    "$espelho" "$ponta_base" "$cabeca" "${args[@]}")" || rc=$?
+  if ((rc)) || ! jq -se --arg etapa "$etapa" 'length == 1 and (.[0] | type == "object"
+    and .recusado == false and .recusados == []
+    and (if $etapa == "arquivos" then (.arquivos | type == "array") and (.destaques | type == "array")
+      else .codigo == 0 and .prazo_vencido == false and (.sem_suite | type == "boolean")
+        and (.pulados | type == "array") and (.pulados_omitidos | type == "number")
+        and (.pulados_cortados | type == "number") end))' <<<"$texto" >/dev/null 2>&1; then
+    # JSON mantém controles e troca de direção escapados também nos motivos.
+    jq -ac '.recusados' <<<"$texto" >&2 2>/dev/null || true
+    echo "conferência de $etapa recusada, ausente ou malformada" >&2
+    return 1
+  fi
+  if [[ "$etapa" == arquivos ]]; then arquivos_unicos="$texto"; else suite_unica="$texto"; fi
 }
 
 espelho=""; chave=""
@@ -384,9 +419,11 @@ levar_ao_espelho() {
 # passa a apontar para a entrega, e os objetos dela entram na raiz pelo
 # espelho, nunca direto do clone.
 objetos_integros() {
-  local lista rc=0
+  local lista rc=0 origem_objetos="$raiz"
   levar_ao_espelho || return 1
-  if ((modo_clone)); then
+  if ((modo_clone && unico)); then
+    origem_objetos="$fonte"
+  elif ((modo_clone)); then
     jangada_git_seguro -C "$raiz" -c core.logAllRefUpdates=true fetch -q --no-tags "$espelho" \
       "+refs/jangada/$chave/candidato:refs/heads/$ramo" || return 1
     [[ "$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "refs/heads/$ramo^{commit}" || true)" == "$cabeca" ]] || return 1
@@ -396,7 +433,7 @@ objetos_integros() {
     espelho_git rev-list --objects --no-walk "$ponta_base" "$cabeca"
   } | cut -d' ' -f1 | sort -u >"$lista" || rc=1
   ((rc)) || cmp -s <(espelho_git cat-file --batch <"$lista") \
-                   <(jangada_git_seguro -C "$raiz" cat-file --batch <"$lista") || rc=1
+                   <(jangada_git_seguro -C "$origem_objetos" cat-file --batch <"$lista") || rc=1
   rm -f "$lista"
   return "$rc"
 }
@@ -515,14 +552,14 @@ principal_alterada() {
 # e o que entra por include ou includeIf. Uma falha do git config conta como
 # filtro.
 filtro_local() {
-  local lista chave
-  if ! lista="$(jangada_git_seguro -C "$raiz" config --includes --show-scope --name-only --list)"; then
-    echo "o git config falhou em $raiz" >&2
+  local lista chave pasta="${1:-$raiz}"
+  if ! lista="$(jangada_git_seguro -C "$pasta" config --includes --show-scope --name-only --list)"; then
+    echo "o git config falhou em $pasta" >&2
     return 0
   fi
   chave="$(awk -F'\t' '($1 == "local" || $1 == "worktree") && $2 ~ /^filter\./ { print $2; exit }' <<<"$lista")"
   [[ -n "$chave" ]] || return 1
-  echo "a configuração local de $raiz define $(tr -d '\000-\037\177' <<<"$chave")" >&2
+  echo "a configuração local de $pasta define $(tr -d '\000-\037\177' <<<"$chave")" >&2
 }
 
 # Roda sob a trava do repositório: entre a conferência e o avanço passam a
@@ -550,6 +587,10 @@ integrar_sob_trava() {
     echo "a cópia principal ($raiz) passou a ter filtro do git depois da conferência" >&2
     return 11
   fi
+  if ((unico)) && filtro_local "$fonte"; then
+    echo "a cópia da sessão ($fonte) passou a ter filtro do git depois da conferência" >&2
+    return 11
+  fi
   if principal_alterada; then
     echo "a cópia principal ($raiz) recebeu alterações depois da conferência" >&2
     return 11
@@ -557,6 +598,9 @@ integrar_sob_trava() {
   if ! objetos_integros; then
     echo "os objetos de $ramo ou de $base em $raiz não conferem com o espelho (objeto adulterado ou repositório corrompido)" >&2
     return 11
+  fi
+  if ((unico)); then
+    mesma_abertura && aprovada && conferir_entrega_unica arquivos || return 11
   fi
   # O avanço lê os objetos do espelho, que o fetch recalculou e o agente não
   # grava; os de $raiz/.git/objects e seus alternates ficam de fora. O reflog
@@ -588,8 +632,15 @@ if ((integrar)); then
   ((!sem_revisao)) || negar "--sem-revisao não libera a integração"
   [[ -z "${JANGADA_ISOLADO:-}" ]] || negar "dentro do isolamento não há parecer que valha; rode o --integrar fora dele"
   ((copia_protegida)) || negar "sem a cópia protegida $copia não há com que conferir ramo, base, raiz e worktree do registro"
+  if jq -e 'has("modo_unico")' <<<"$copia_lida" >/dev/null; then
+    unico=1
+    modos valer "$JANGADA_CONFIG" "$JANGADA_ESTADO" "$s" >/dev/null || negar "o modo de provedor único não vale mais"
+  fi
   # Antes de qualquer git status, que também roda o filtro.
   ! filtro_local || negar "a cópia principal ($raiz) tem filtro do git configurado, que rodaria comando no avanço"
+  if ((unico)) && filtro_local "$fonte"; then
+    negar "a cópia da sessão ($fonte) tem filtro do git configurado, que rodaria comando na conferência"
+  fi
   if [[ -n "$worktree" && -d "$worktree" && -n "$(estado_worktree --porcelain)" ]]; then
     estado_worktree --short | head -20 | tr -d '\000-\010\013-\037\177' >&2
     negar "o worktree $worktree tem alterações sem commit"
@@ -610,11 +661,16 @@ if ((integrar)); then
   fi
   levar_ao_espelho \
     || negar "os objetos de $ramo ou de $base não conferem com o espelho (objeto adulterado, repositório corrompido ou raiz rasa)"
+  if ((unico)); then
+    aprovada || negar "$motivo_marca; rode fora do isolamento: JANGADA_SESSAO=$s jangada-validar --base $base $worktree"
+    conferir_entrega_unica arquivos || negar "arquivos recusados no modo de provedor único"
+  fi
   if [[ "$cabeca" == "$ponta_base" ]] || espelho_git merge-base --is-ancestor "$cabeca" "$ponta_base"; then
     echo "o ramo $ramo não tem commits além de $base; nada a integrar"
     exit 0
   fi
   if ! espelho_git merge-base --is-ancestor "$ponta_base" "$cabeca"; then
+    ((!unico)) || negar "a base $base andou; faça o rebase na sessão e peça nova revisão com jangada-validar --base $base $worktree"
     [[ -n "$worktree" && -d "$worktree" ]] || negar "a base $base andou e não há worktree para o rebase de $ramo"
     [[ "$(jangada_git_seguro -C "$worktree" symbolic-ref -q HEAD || true)" == "refs/heads/$ramo" ]] \
       || negar "a base $base andou e o worktree $worktree não está em $ramo"
@@ -629,6 +685,11 @@ if ((integrar)); then
       || negar "o rebase de $ramo parou em $worktree; resolva (git -C $worktree rebase --continue) ou desfaça (git -C $worktree rebase --abort) e peça nova revisão"
     nova="$(jangada_git_seguro -C "$fonte" rev-parse --verify --quiet "refs/heads/$ramo^{commit}" || true)"
     negar "o rebase mudou $ramo de ${cabeca:0:12} para ${nova:0:12}, e o parecer tem de ser do commit novo; rode fora do isolamento: JANGADA_SESSAO=$s jangada-validar --base $base $worktree"
+  fi
+  if ((unico)); then
+    conferir_entrega_unica suite || negar "a suíte isolada não saiu com 0 dentro do prazo"
+    echo "arquivos conferidos: $(jq '.arquivos | length' <<<"$arquivos_unicos"); suíte: $(jq '.codigo' <<<"$suite_unica")"
+    negar "conferências concluídas; falta implementar a confirmação de provedor único no terminal"
   fi
   echo "commits de $ramo a integrar em $base ($raiz):"
   espelho_git log --oneline "$ponta_base..$cabeca" | tr -d '\000-\010\013-\037\177' | head -30
