@@ -673,6 +673,82 @@ class Leitura(Pasta):
                 self.invalido('slug', slug=slug)
 
 
+class Congelado(Pasta):
+    """A decisão sobre a sessão do modo, que a restauração e a entrega usam."""
+
+    def setUp(self):
+        super().setUp()
+        self.estado = self.tmp / 'estado'
+        (self.estado / 'revisoes').mkdir(parents=True)
+
+    def copia(self, sessao='app--x', modo=None, **campos):
+        modo = modo or self.modo()
+        dados = dict(sessao=sessao, raiz=str(self.projeto), worktree='/w', ramo='agente/x', agente='claude',
+                     revisor='claude', delegar='claude', modelos_tarefa=modos.par_unico('claude'),
+                     modo_unico={c: modo[c] for c in ('provedor', 'ate', 'ativacao')})
+        dados.update(campos)
+        (self.estado / f'revisoes/{sessao}.json').write_text(json.dumps(dados))
+        return modo
+
+    def test_vale_com_o_modo_da_abertura_e_so_com_ele(self):
+        modo = self.plantar(self.copia())
+        fixo = modos.valer(self.config, self.estado, 'app--x')
+        self.assertEqual((fixo['provedor'], fixo['dir'], fixo['perfil'], fixo['delegar']), ('claude', '/w', '', 'claude'))
+        registro = json.loads(modo.read_text())
+        for campos, trecho in ((dict(ativacao='1' * 32), 'ligado de novo'), (dict(ate=registro['ate'] + 1), 'ligado de novo'),
+                               (dict(versao=2), 'inválido'), (dict(raiz=str(self.tmp)), 'inválido')):
+            with self.subTest(campos):
+                self.plantar(dict(registro, **campos))
+                with self.assertRaisesRegex(ValueError, trecho):
+                    modos.valer(self.config, self.estado, 'app--x')
+        self.plantar(registro)
+        with self.assertRaisesRegex(ValueError, 'venceu'):
+            modos.valer(self.config, self.estado, 'app--x', agora=registro['ate'])
+        modo.unlink()
+        with self.assertRaisesRegex(ValueError, 'desligado'):
+            modos.valer(self.config, self.estado, 'app--x')
+
+    def test_nome_do_projeto_com_dois_hifens_e_sessao_direta(self):
+        for projeto, sessao in (('app--web', 'app--web--x--y'), ('app--web', 'app--web'), ('app', 'app--x--y')):
+            with self.subTest(sessao):
+                arquivo = self.plantar(self.copia(sessao), f'{projeto}.json')
+                self.assertEqual(modos.valer(self.config, self.estado, sessao)['sessao'], sessao)
+                arquivo.unlink()
+
+    def test_sem_copia_ou_sem_modo_nao_decide_nada(self):
+        self.assertEqual(modos.valer(self.config, self.estado, 'app--x'), {})
+        self.assertEqual(modos.valer(self.config, self.tmp / 'nada', 'app--x'), {})
+        (self.estado / 'revisoes/app--x.json').write_text('{"raiz": "/r"}')
+        self.assertEqual(modos.valer(self.config, self.estado, 'app--x'), {})
+
+    def test_copia_que_nao_serve(self):
+        self.copia()
+        for sessao in ('../x', '', 'app--x/..'):
+            with self.subTest(sessao), self.assertRaises(ValueError):
+                modos.congelado(self.estado, sessao)
+        for campos in (dict(delegar='agy'), dict(revisor='codex'), dict(conta_agy='c'), dict(perfil=1),
+                       dict(modelos_tarefa=modos.par_unico('agy'))):
+            with self.subTest(campos):
+                self.copia(**campos)
+                with self.assertRaisesRegex(ValueError, 'não serve'):
+                    modos.congelado(self.estado, 'app--x')
+
+    def test_ativos(self):
+        def saida():
+            r = subprocess.run([sys.executable, '-I', '-B', RAIZ / 'nucleo/modos.py', 'ativos', self.config],
+                               capture_output=True, text=True, check=True)
+            return r.stdout.splitlines()
+        self.assertEqual(saida(), [])
+        self.plantar(self.modo())
+        self.plantar(self.modo(desde=1, ate=2), 'vencido.json')
+        self.assertEqual(saida(), [str(self.projeto)])
+        self.plantar('{', 'ruim.json')
+        self.assertEqual(saida(), [str(self.projeto), '-'])
+        shutil.rmtree(self.config / 'modos')
+        (self.config / 'modos').symlink_to(self.tmp)
+        self.assertEqual(saida(), ['-'])
+
+
 class Ancestrais(unittest.TestCase):
     def test_reconhece_as_formas_de_cada_agente(self):
         versao = '/home/x/.local/share/claude/versions/2.1.358'

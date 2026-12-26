@@ -8,6 +8,9 @@ AUTORES = {"codex": {"gpt-6-luna": "medium", "gpt-6.1-sol": "high"},
            "claude": {"sonnet": "high", "opus": "high"},
            "agy": {"gemini-4-neon-high": "high", "gemini-4-hydrogen-high": "high"}}
 REVISORES = {"codex": ("gpt-6.1-sol", "high"), "claude": ("opus", "high")}
+# Autor e revisor do mesmo provedor, só com o modo de provedor único ativo.
+PARES = {"claude": ("sonnet", "opus"), "codex": ("gpt-6-luna", "gpt-6.1-sol"),
+         "agy": ("gemini-4-neon-high", "gemini-4-hydrogen-high")}
 
 
 def selecionar(autor, revisor, modelo="", esforco="", rev_modelo="", rev_esforco=""):
@@ -25,6 +28,13 @@ def selecionar(autor, revisor, modelo="", esforco="", rev_modelo="", rev_esforco
         raise ValueError("o piloto exige o revisor independente forte")
     return {"autor": {"provedor": autor, "modelo": modelo, "esforco": esperado},
             "revisor": {"provedor": revisor, "modelo": forte, "esforco": nivel}}
+
+
+def par_unico(provedor):
+    if provedor not in PARES:
+        raise ValueError("provedor sem par de modelos: " + str(provedor))
+    return {papel: {"provedor": provedor, "modelo": modelo, "esforco": AUTORES[provedor][modelo]}
+            for papel, modelo in zip(("autor", "revisor"), PARES[provedor])}
 
 
 def conferir(valor, autor, revisor):
@@ -46,6 +56,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1] == "conferir":
             resultado = conferir(json.load(sys.stdin), *sys.argv[2:])
+        elif sys.argv[1] == "unico":
+            resultado = par_unico(*sys.argv[2:])
         else:
             resultado = selecionar(*sys.argv[1:])
         print(json.dumps(resultado, ensure_ascii=False))

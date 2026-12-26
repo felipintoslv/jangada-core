@@ -30,6 +30,21 @@ class Modelos(unittest.TestCase):
             self.assertEqual(selecao["revisor"]["modelo"], forte)
             self.assertEqual(modelos.conferir(selecao, autor, revisor), selecao)
 
+    def test_par_do_mesmo_provedor_so_no_modo_unico(self):
+        for provedor, (autor, revisor) in {"claude": ("sonnet", "opus"), "codex": ("gpt-6-luna", "gpt-6.1-sol"),
+                                           "agy": ("gemini-4-neon-high", "gemini-4-hydrogen-high")}.items():
+            with self.subTest(provedor):
+                par = modelos.par_unico(provedor)
+                self.assertEqual([(p, par[p]["provedor"], par[p]["modelo"]) for p in par],
+                                 [("autor", provedor, autor), ("revisor", provedor, revisor)])
+                self.assertEqual(par["autor"]["esforco"], modelos.AUTORES[provedor][autor])
+                with self.assertRaises(ValueError):
+                    modelos.selecionar(provedor, provedor, autor, "", revisor)
+                with self.assertRaises(ValueError):
+                    modelos.conferir(par, provedor, provedor)
+        with self.assertRaises(ValueError):
+            modelos.par_unico("gemini")
+
     def test_antigos_sem_modelo_preservados(self):
         self.assertEqual(modelos.selecionar("codex", "codex"), {})
 

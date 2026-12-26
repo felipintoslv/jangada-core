@@ -4,6 +4,11 @@ O registro fica em CONFIG/modos/SLUG.json. Quem só precisa saber o modo usa
 "ler", que não altera nada. As recusas de "ligar" evitam o acionamento por
 engano ou por instrução a um agente; não contêm processo hostil com o usuário
 do dono, que pode gravar o arquivo direto.
+
+A sessão aberta com o modo leva em ESTADO/revisoes/SESSAO.json o campo
+modo_unico. "congelado" lê e confere essa cópia; "valer" decide se a sessão
+ainda pode seguir, comparando com o modo de agora. As duas só valem fora do
+isolamento: dentro dele, revisoes/ é uma pasta que o agente grava.
 """
 import argparse
 import errno
@@ -19,12 +24,19 @@ import termios
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+sys.path.append(os.path.join(os.path.dirname(sys.path[0]), 'delegacao'))
 
 from hook_agy import isolado, limpar  # noqa: E402
+from modelos import par_unico  # noqa: E402
+import pasta_sessao  # noqa: E402
 from politica import LIMITE, NOME, campos, decodificar, exigir, seguro, texto  # noqa: E402
 
 PROVEDORES = ('claude', 'codex', 'agy')
 CAMPOS = {'versao', 'raiz', 'provedor', 'desde', 'ate', 'ativacao'}
+CONGELADOS = {'provedor', 'ate', 'ativacao'}
+# Destinos de delegação que não saem do provedor, os mesmos de
+# jangada_delegacao_unica em bin/jangada-config.
+DELEGACOES = {'claude': ('claude', 'local'), 'codex': ('local',), 'agy': ('nativo', 'local')}
 HORA = 3600
 PRAZO_MAX = 7 * 24 * HORA
 TOLERANCIA = 60
@@ -117,6 +129,102 @@ def ler(config, slug, raiz, agora=None):
         os.close(cf)
     conferir(modo, raiz, agora)
     return modo if agora < modo['ate'] else {}
+
+
+# --- modo congelado na sessão -------------------------------------------------
+
+def ler_copia(estado, sessao):
+    """Cópia protegida da sessão, ou None quando ela não existe."""
+    exigir(pasta_sessao.nome_valido(sessao), 'nome de sessão inválido')
+    with pasta_sessao.base(estado, 'revisoes') as fd:
+        if fd is None:
+            return None
+        try:
+            bruto = pasta_sessao.ler(fd, sessao + '.json')
+        except FileNotFoundError:
+            return None
+    copia = decodificar(bruto.encode())
+    exigir(type(copia) is dict, 'o registro não é objeto JSON')
+    exigir(copia.get('sessao') in (None, '', sessao), 'o registro é de outra sessão')
+    return copia
+
+
+def congelado(estado, sessao):
+    """O que a cópia protegida fixou na sessão aberta com o modo, já conferido.
+
+    {} quando não há cópia ou ela não traz modo_unico. Levanta ValueError se a
+    cópia não se lê ou se o que ela traz não é coerente com o provedor do modo."""
+    try:
+        copia = ler_copia(estado, sessao)
+        if copia is None or 'modo_unico' not in copia:
+            return {}
+        modo = copia['modo_unico']
+        campos(modo, CONGELADOS, CONGELADOS)
+        provedor = modo['provedor']
+        exigir(isinstance(provedor, str) and provedor in PROVEDORES, 'modo_unico com provedor inválido')
+        exigir(type(modo['ate']) is int and modo['ate'] > 0, 'modo_unico com ate inválido')
+        exigir(isinstance(modo['ativacao'], str) and ATIVACAO.fullmatch(modo['ativacao']),
+               'modo_unico com ativacao inválida')
+        exigir(copia.get('sessao') == sessao, 'o registro não diz de que sessão é')
+        agente = copia.get('agente')
+        exigir(texto(agente) and not re.search(r'\s', agente) and os.path.basename(agente) == provedor,
+               'autor diferente do provedor do modo')
+        exigir(copia.get('revisor') == provedor, 'revisor diferente do provedor do modo')
+        exigir(copia.get('delegar') in DELEGACOES[provedor], 'delegação fora do provedor do modo')
+        exigir(copia.get('modelos_tarefa') == par_unico(provedor), 'modelos diferentes do par do modo')
+        textos = {chave: '' if copia.get(chave) is None else copia[chave]
+                  for chave in ('perfil', 'worktree', 'ramo', 'conta_agy')}
+        exigir(all(texto(v) for v in textos.values()), 'campo de texto inválido')
+        exigir(provedor == 'agy' or not textos['conta_agy'], 'conta do agy numa sessão de outro provedor')
+        raiz = copia.get('raiz')
+        exigir(texto(raiz) and os.path.isabs(raiz), 'raiz inválida')
+        exigir(not textos['worktree'] or os.path.isabs(textos['worktree']), 'worktree inválido')
+    except (OSError, ValueError, TypeError, RecursionError) as erro:
+        raise ValueError(f'a cópia protegida da sessão {limpar(str(sessao))} não serve: {erro}') from erro
+    return dict(modo, sessao=sessao, agente=agente, revisor=provedor, delegar=copia['delegar'],
+                modelos_tarefa=copia['modelos_tarefa'], raiz=raiz, dir=textos['worktree'] or raiz, **textos)
+
+
+def motivo_de_nao_valer(config, fixo, agora):
+    """Por que o modo congelado em fixo não é o de agora, ou '' se é."""
+    if agora >= fixo['ate']:
+        return f"o modo de provedor único dela venceu em {data(fixo['ate'])}"
+    # O nome do projeto é o da sessão ou um começo dele antes de "--".
+    partes, atual, erros = fixo['sessao'].split('--'), {}, []
+    for i in range(1, len(partes) + 1):
+        try:
+            modo = ler(config, '--'.join(partes[:i]), fixo['raiz'], agora)
+        except (OSError, ValueError, TypeError) as erro:
+            erros.append(str(erro))
+            continue
+        if modo and all(modo[chave] == fixo[chave] for chave in CONGELADOS):
+            return ''
+        atual = atual or modo
+    if atual:
+        return 'o modo de provedor único do projeto foi ligado de novo depois que ela abriu'
+    if erros:
+        return f'o modo de provedor único do projeto está inválido ({erros[0]})'
+    return 'o modo de provedor único do projeto foi desligado'
+
+
+def valer(config, estado, sessao, agora=None):
+    """Decide se a sessão aberta com o modo ainda pode reabrir ou ser entregue.
+
+    Devolve o mesmo que congelado; levanta ValueError quando o modo dela venceu,
+    foi desligado, está inválido ou foi ligado de novo."""
+    fixo = congelado(estado, sessao)
+    if not fixo:
+        return {}
+    motivo = motivo_de_nao_valer(config, fixo, time.time() if agora is None else agora)
+    if not motivo:
+        return fixo
+    fim = f'Para encerrar, rode jangada-agente-fim {sessao}'
+    if fixo['worktree']:
+        fim += (f": os commits ficam no ramo {fixo['ramo']} de {fixo['raiz']}. O que não está em commit em "
+                f"{fixo['worktree']} se perde, depois de o comando perguntar; copie antes o que quiser manter")
+    else:
+        fim += f": os arquivos de {fixo['raiz']} ficam como estão"
+    raise ValueError(f'a sessão {sessao} não reabre nem é entregue: {motivo}. O trabalho foi mantido. {fim}')
 
 
 # --- recusas de ligar --------------------------------------------------------
@@ -369,35 +477,45 @@ def desligar(config, slug, raiz):
     print(f'{slug} ({limpar(raiz)}) voltou a dois provedores{nota}')
 
 
-def listar(config):
-    linhas = []
+def registros(config, agora):
+    """(slug, modo, erro) de cada registro; modo None quando ele é inválido."""
     cf = abrir_config(config)
     df = None
     try:
         df = None if cf is None else abrir_modos(cf)
-        if df is not None:
-            seguro(cf, pasta=True)
-            seguro(df, pasta=True)
-            agora = time.time()
-            for nome in sorted(os.listdir(df)):
-                if nome.startswith('.') or not nome.endswith('.json'):
-                    continue
-                slug = nome.removesuffix('.json')
-                try:
-                    nome_do_arquivo(slug)
-                    modo = ler_arquivo(df, nome)
-                    conferir(modo, modo['raiz'] if type(modo) is dict and texto(modo.get('raiz')) else '/', agora)
-                except FileNotFoundError:
-                    continue
-                except (OSError, ValueError, TypeError) as erro:
-                    linhas.append((limpar(slug), '-', '-', f'inválido: {limpar(str(erro))}'))
-                    continue
-                situacao = 'ativo' if agora < modo['ate'] else 'vencido'
-                linhas.append((slug, modo['provedor'], data(modo['ate']), f"{situacao}  {limpar(modo['raiz'])}"))
+        if df is None:
+            return
+        seguro(cf, pasta=True)
+        seguro(df, pasta=True)
+        for nome in sorted(os.listdir(df)):
+            if nome.startswith('.') or not nome.endswith('.json'):
+                continue
+            slug = nome.removesuffix('.json')
+            try:
+                nome_do_arquivo(slug)
+                modo = ler_arquivo(df, nome)
+                conferir(modo, modo['raiz'] if type(modo) is dict and texto(modo.get('raiz')) else '/', agora)
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError, TypeError) as erro:
+                yield slug, None, erro
+                continue
+            yield slug, modo, None
     finally:
         for fd in (df, cf):
             if fd is not None:
                 os.close(fd)
+
+
+def listar(config):
+    linhas = []
+    agora = time.time()
+    for slug, modo, erro in registros(config, agora):
+        if modo is None:
+            linhas.append((limpar(slug), '-', '-', f'inválido: {limpar(str(erro))}'))
+            continue
+        situacao = 'ativo' if agora < modo['ate'] else 'vencido'
+        linhas.append((slug, modo['provedor'], data(modo['ate']), f"{situacao}  {limpar(modo['raiz'])}"))
     if not linhas:
         print('nenhum projeto com um provedor só')
         return
@@ -407,13 +525,31 @@ def listar(config):
         print('  '.join([linha[i].ljust(larguras[i]) for i in range(3)] + [linha[3]]))
 
 
+def ativos(config):
+    """Imprime a raiz de cada modo ativo, e "-" por registro ou pasta inválidos.
+
+    Não falha: a recusa do inválido é de "ler", feita só para o projeto dele."""
+    agora = time.time()
+    try:
+        for _, modo, _ in registros(config, agora):
+            if modo is None:
+                print('-')
+            elif agora < modo['ate']:
+                print(modo['raiz'])
+    except (OSError, ValueError):
+        print('-')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='comando', required=True)
-    for comando, extras in (('ler', ('slug', 'raiz')), ('ligar', ('slug', 'raiz', 'provedor', 'prazo')),
-                            ('desligar', ('slug', 'raiz')), ('lista', ())):
+    for comando, argumentos in (('ler', ('config', 'slug', 'raiz')),
+                                ('ligar', ('config', 'slug', 'raiz', 'provedor', 'prazo')),
+                                ('desligar', ('config', 'slug', 'raiz')), ('lista', ('config',)),
+                                ('ativos', ('config',)), ('congelado', ('estado', 'sessao')),
+                                ('valer', ('config', 'estado', 'sessao'))):
         p = sub.add_parser(comando)
-        for argumento in ('config',) + extras:
+        for argumento in argumentos:
             p.add_argument(argumento)
     args = parser.parse_args()
     try:
@@ -423,6 +559,12 @@ def main():
             ligar(args.config, args.slug, args.raiz, args.provedor, args.prazo)
         elif args.comando == 'desligar':
             desligar(args.config, args.slug, args.raiz)
+        elif args.comando == 'ativos':
+            ativos(args.config)
+        elif args.comando == 'congelado':
+            print(congelado(args.estado, args.sessao).get('provedor', ''))
+        elif args.comando == 'valer':
+            print(json.dumps(valer(args.config, args.estado, args.sessao), ensure_ascii=False))
         else:
             listar(args.config)
     except KeyboardInterrupt:
