@@ -822,6 +822,215 @@ conferir "backend: não chama o jangada-update" \
 rm -f "$tmp/bin/git"
 : >"$tmp/mortas"
 
+echo "== o encerramento só mexe no que é da própria sessão"
+# Casa, estado e projeto próprios. O comando roda de uma cópia do Core em que a
+# conferência do isolamento responde "fora", para o encerramento ir até o fim
+# também dentro do jangada-isolar, e o jangada-projeto só registra a chamada.
+so="$tmp/so"
+nucleo_so="$so/core"; est="$so/estado/jangada"; prot="$est/revisoes"
+iso="$so/iso"; alheio="$so/alheio"; wts_so="$so/casa/.local/share/jangada-worktrees/iso"
+mkdir -p "$nucleo_so" "$so/casa"
+cp -R bin nucleo orquestracao provedores "$nucleo_so/"
+sed -i '/^def isolado():$/a\    return False' "$nucleo_so/orquestracao/confianca.py"
+rm "$nucleo_so/bin/jangada-projeto"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\necho "$*" >>"$FALSO_DIR/projeto"\n' >"$nucleo_so/bin/jangada-projeto"
+chmod +x "$nucleo_so/bin/jangada-projeto"
+ambiente_so=(HOME="$so/casa" XDG_STATE_HOME="$so/estado" XDG_CONFIG_HOME="$so/casa/.config" JANGADA_CORE_PATH="$nucleo_so")
+
+montar() { # clone ou worktree: sessões iso--a e iso--b, com registro e cópia, vivas no tmux
+  local n
+  chmod -R u+rwx "$so" 2>/dev/null
+  rm -rf "$iso" "$alheio" "$wts_so" "$est"
+  mkdir -p "$est/agentes" "$prot"
+  for n in "$iso" "$alheio"; do
+    git init --quiet -b main "$n"
+    git -C "$n" commit --quiet --allow-empty -m inicio
+    git -C "$n" branch outra
+  done
+  ln -sfn "$iso" "$so/iso-alias"
+  for n in a b; do
+    if [[ "$1" == clone ]]; then
+      git -C "$iso" branch "agente/$n"
+      # shellcheck disable=SC2016
+      env "${ambiente_so[@]}" bash -c 'source "$1/bin/jangada-config"; jangada_clone_criar "${@:2}"' _ "$nucleo_so" \
+        "$iso" "$wts_so/$n" "agente/$n" "$(git -C "$iso" rev-parse main)" main "$(git -C "$iso" rev-parse main)"
+    else
+      git -C "$iso" worktree add --quiet -b "agente/$n" "$wts_so/$n" main
+    fi
+    git -C "$wts_so/$n" commit --quiet --allow-empty -m "entrega de $n"
+    registrar "iso--$n" "$(jq -n --arg r "$iso" --arg w "$wts_so/$n" --arg m "agente/$n" \
+      '{raiz: $r, worktree: $w, ramo: $m, base: "main", execucao: "exe-0123456789abcdef"}')"
+  done
+  # Sessão direto no repositório.
+  registrar iso "$(jq -n --arg r "$iso" '{raiz: $r, worktree: "", ramo: "", base: "", execucao: "exe-0123456789abcdef"}')"
+  printf 'iso--a\niso--b\niso\n' >"$tmp/sessoes"
+  : >"$tmp/mortas"; : >"$tmp/projeto"
+}
+registrar() { # SESSAO JSON: registro e cópia protegida iguais
+  jq --arg s "$1" '{sessao: $s} + .' <<<"$2" | tee "$prot/$1.json" >"$est/agentes/$1.json"
+}
+mudar() { # SESSAO FILTRO: altera só o registro, como o agente faria
+  jq "$2" "$est/agentes/$1.json" >"$so/novo" && cat "$so/novo" >"$est/agentes/$1.json"
+}
+encerrar() { # SESSAO [opções]: com $propria=1, de dentro da própria sessão
+  local s="$1"; shift
+  timeout -k 1 10 env "${ambiente_so[@]}" JANGADA_SESSAO="${propria:+$s}" "$nucleo_so/bin/jangada-agente-fim" "$@" "$s" \
+    </dev/null >"$tmp/saida" 2>&1; rc=$?
+}
+# Tudo o que o encerramento pode mudar: estado, pastas das sessões, refs, tmux.
+retrato_so() {
+  find "$est" "$wts_so" "$so/fora" -printf '%p %y %i %s %T@ %l\n' | sort
+  git -C "$iso" for-each-ref
+  git -C "$iso" worktree list --porcelain
+  cat "$tmp/mortas" "$tmp/projeto"
+}
+intacto() { # DESCRIÇÃO SESSAO TRECHO: o encerramento recusa, explica e não muda nada
+  retrato_so >"$tmp/so-antes"
+  encerrar "$2"
+  conferir "$1: recusa ($rc)" bash -c '(($1 > 0 && $1 < 124))' _ "$rc"
+  conferir "$1: explica" grep -qF -- "$3" "$tmp/saida"
+  retrato_so >"$tmp/so-depois"
+  conferir "$1: nada muda, nem a sessão do tmux" cmp "$tmp/so-antes" "$tmp/so-depois"
+}
+encerrou() { # DESCRIÇÃO NOME: iso--NOME saiu, e a pasta e o ramo da outra ficaram
+  local outra=b; [[ "$2" != b ]] || outra=a
+  conferir "$1: encerra ($rc)" bash -c '[ "$1" = 0 ] && [ ! -e "$2" ] && [ ! -e "$3" ] && [ ! -e "$4" ]' _ \
+    "$rc" "$wts_so/$2" "$est/agentes/iso--$2.json" "$prot/iso--$2.json"
+  conferir "$1: o ramo fica na raiz, com a entrega" \
+    bash -c '[ "$(git -C "$1" log -1 --format=%s "agente/$2")" = "entrega de $2" ]' _ "$iso" "$2"
+  conferir "$1: a outra sessão fica inteira" \
+    bash -c '[ "$(git -C "$1" log -1 --format=%s "agente/$2")" = "entrega de $2" ] && [ -f "$3" ]' _ \
+    "$wts_so/$outra" "$outra" "$est/agentes/iso--$outra.json"
+}
+terminou() { # espera o processo separado escrever o fim no log
+  local i
+  for ((i = 0; i < 60; i++)); do
+    [[ -f "$est/agentes/fim-$1.log" ]] && grep -q '^sessão encerrada' "$est/agentes/fim-$1.log" && return 0
+    sleep 0.1
+  done
+  return 1
+}
+mkdir -p "$so/fora"; echo vitima >"$so/fora/vitima"
+
+for tipo in clone worktree; do
+  # O registro de a diz que a pasta e o ramo dela são os de b.
+  # shellcheck disable=SC2016
+  trocado='.worktree |= sub("/a$"; "/b") | .ramo = "agente/b"'
+  montar "$tipo"; mudar iso--a "$trocado"; rm "$prot/iso--a.json"
+  intacto "$tipo, a aponta para b, sem cópia" iso--a 'é da sessão iso--b, não de iso--a'
+  conferir "$tipo, a aponta para b: worktree e ramo de b intactos" \
+    bash -c '[ "$(git -C "$1" log -1 --format=%s agente/b)" = "entrega de b" ]' _ "$wts_so/b"
+  montar "$tipo"; mudar iso--a "$trocado"
+  intacto "$tipo, a aponta para b, com cópia" iso--a "o campo worktree ($wts_so/b) difere da cópia protegida $prot/iso--a.json"
+
+  while IFS='|' read -r c filtro; do
+    montar "$tipo"; mudar iso--a "$filtro"
+    intacto "$tipo, só $c diverge" iso--a "o campo $c ("
+  done <<FIM
+worktree|.worktree |= sub("/a$"; "/b")
+ramo|.ramo = "agente/b"
+raiz|.raiz = "$so/iso-alias"
+base|.base = "outra"
+base|del(.base)
+FIM
+  montar "$tipo"; mudar iso--a 'del(.worktree, .ramo, .base)'
+  intacto "$tipo, registro sem worktree, ramo e base" iso--a 'o campo worktree ('
+
+  # Encerramento normal e de sessão antiga, de fora e da própria sessão.
+  for propria in "" 1; do
+    modo="$tipo${propria:+, da própria sessão}"
+    montar "$tipo"; encerrar iso--a
+    [[ -z "$propria" ]] || conferir "$modo: o processo separado termina" terminou iso--a
+    encerrou "$modo" a
+    conferir "$modo: a execução é encerrada no projeto da cópia" \
+      grep -qxF -- "--projeto $iso sessao-encerrar iso--a" "$tmp/projeto"
+    montar "$tipo"; rm "$prot/iso--a.json"; encerrar iso--a
+    conferir "$modo, sem cópia: avisa" grep -q 'aviso: a sessão iso--a não tem cópia protegida' "$tmp/saida"
+    [[ -z "$propria" ]] || conferir "$modo, sem cópia: o processo separado termina" terminou iso--a
+    encerrou "$modo, sem cópia" a
+  done
+  propria=""
+done
+
+copia_como() { # TIPO: troca a cópia protegida de iso--a
+  rm -f "$prot/iso--a.json"
+  case "$1" in
+    ilegível) echo '{"sessao":' >"$prot/iso--a.json" ;;
+    lista) echo '[]' >"$prot/iso--a.json" ;;
+    link) cp "$est/agentes/iso--a.json" "$so/fora/copia.json"; ln -s "$so/fora/copia.json" "$prot/iso--a.json" ;;
+    'link quebrado') ln -s "$so/fora/nada" "$prot/iso--a.json" ;;
+    fifo) mkfifo "$prot/iso--a.json" ;;
+    pasta) mkdir "$prot/iso--a.json" ;;
+    'outra sessão') jq '.sessao = "iso--b"' "$est/agentes/iso--a.json" >"$prot/iso--a.json" ;;
+    'revisoes/ como link') cp "$est/agentes/iso--a.json" "$prot/"; mv "$prot" "$est/desviada"; ln -s desviada "$prot" ;;
+    'revisoes/ como link quebrado') rm -r "$prot"; ln -s nada "$prot" ;;
+  esac
+}
+for tipo in ilegível lista link 'link quebrado' fifo pasta 'outra sessão' 'revisoes/ como link' 'revisoes/ como link quebrado'; do
+  montar clone; copia_como "$tipo"
+  intacto "cópia: $tipo" iso--a 'cópia protegida recusada'
+done
+
+# Ausente, nulo e vazio são o mesmo valor.
+montar clone; mudar iso '.worktree = null | del(.ramo)'; encerrar iso
+conferir "campo nulo ou ausente vale como o vazio da cópia ($rc)" test "$rc" -eq 0
+
+# Sessão sem worktree: a raiz do registro não chega ao jangada-projeto sozinha.
+montar clone; mudar iso ".raiz = \"$alheio\""
+intacto "sem worktree, raiz de outro projeto" iso 'o campo raiz ('
+montar clone; mudar iso ".raiz = \"$alheio\""; rm "$prot/iso.json"; encerrar iso
+conferir "sem worktree e sem cópia: encerra com aviso ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ ! -e "$2" ] && grep -q "aviso: a sessão iso não tem cópia protegida" "$3"' _ "$rc" "$est/agentes/iso.json" "$tmp/saida"
+conferir "sem worktree e sem cópia: a raiz não vai ao jangada-projeto" test ! -s "$tmp/projeto"
+# A execução decide a escrita no cadastro do projeto e sai da cópia.
+montar clone; mudar iso '.execucao = "forjada"'; encerrar iso
+conferir "execução forjada no registro: vale a da cópia ($rc)" grep -qxF -- "--projeto $iso sessao-encerrar iso" "$tmp/projeto"
+montar clone; jq 'del(.execucao)' "$est/agentes/iso.json" >"$prot/iso.json"; encerrar iso
+conferir "execução só no registro: o jangada-projeto não é chamado ($rc)" bash -c '[ "$1" = 0 ] && [ ! -s "$2" ]' _ "$rc" "$tmp/projeto"
+
+# Registro ausente ou ilegível, com a cópia protegida presente.
+montar clone; rm "$est/agentes/iso--a.json"; encerrar iso--a
+conferir "registro ausente, sessão viva: encerra o tmux ($rc)" bash -c '[ "$1" = 0 ] && grep -qx "=iso--a" "$2"' _ "$rc" "$tmp/mortas"
+conferir "registro ausente: pasta e ramo ficam, sem chamar o jangada-projeto" \
+  bash -c '[ "$(git -C "$1" log -1 --format=%s agente/a)" = "entrega de a" ] && git -C "$2" show-ref -q --verify refs/heads/agente/a && [ ! -s "$3" ]' _ \
+  "$wts_so/a" "$iso" "$tmp/projeto"
+montar clone; echo '{"sessao":' >"$est/agentes/iso--a.json"
+intacto "registro ilegível" iso--a 'estado inválido'
+
+# Log do encerramento feito da própria sessão. O agente grava em agentes/.
+log="$est/agentes/fim-iso--a.log"
+propria=1
+for tipo in link 'link quebrado' fifo 'arquivo com outro nome'; do
+  montar clone
+  case "$tipo" in
+    link) ln -s "$so/fora/vitima" "$log" ;;
+    'link quebrado') ln -s "$so/fora/nada" "$log" ;;
+    fifo) mkfifo "$log" ;;
+    *) ln "$so/fora/vitima" "$log" ;;
+  esac
+  encerrar iso--a
+  conferir "log: $tipo: o processo separado termina ($rc)" terminou iso--a
+  conferir "log: $tipo: arquivo novo no lugar da entrada" \
+    bash -c '[ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %h "$1")" = 1 ]' _ "$log"
+  conferir "log: $tipo: nada escrito fora" \
+    bash -c '[ "$(cat "$1/vitima")" = vitima ] && [ ! -e "$1/nada" ]' _ "$so/fora"
+  encerrou "log: $tipo" a
+done
+montar clone; mkdir "$log"
+intacto "log: pasta" iso--a 'nada foi feito'
+# Com os registros em sessoes/SESSAO, agentes/ só guarda o log.
+for alvo in "$so/fora" "$so/fora/nada"; do
+  montar clone
+  mkdir -p "$est/sessoes/iso--a"; mv "$est/agentes/iso--a.json" "$est/sessoes/iso--a/"
+  rm -r "$est/agentes"; ln -s "$alvo" "$est/agentes"
+  intacto "log: agentes/ como link para ${alvo##*/}" iso--a 'nada foi feito'
+done
+sleep 1
+conferir "log: na recusa nenhum processo separado roda" test ! -s "$tmp/mortas"
+propria=""
+: >"$tmp/mortas"
+
 echo "== --limpar-concluidos"
 rm -f "$estado"/*.json
 agora="$(date -Iseconds)"
