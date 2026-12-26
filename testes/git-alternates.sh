@@ -477,6 +477,133 @@ for n in 6 7; do
   conferir "nível $n: a conferência acompanha o git" test "$?" = "$((rc == 124))" -a "$((rc == 124))" = "$((n == 6))"
 done
 
+echo "== onde a busca para de subir"
+# Um repositório dentro de outro cujo alternates é FIFO. O git para no primeiro
+# que usaria, e a conferência também. Cada linha traz o nosso código, o do git
+# (124 é travar no pai), a descrição e o comando, com o filho em $f e o .git dele
+# em $g. A pasta aberta é $f, ou a que o comando escreve em $caso/alvo.
+prende_pai() { # pasta do pai
+  repositorio "$1"; repositorio "$1/filho"; mkfifo "$1/.git/objects/info/alternates"
+}
+parada() { # nosso código, código do git, descrição, comando
+  local nosso="$1" dele="$2" d="$3" comando="$4" n=$((++lancados))
+  (
+    caso="$(mktemp -d "$tmp/parada.XXXXXX")"; prende_pai "$caso/pai"
+    export f="$caso/pai/filho" g="$caso/pai/filho/.git" p="$caso/pai" caso
+    echo "$f" >"$caso/alvo"
+    bash -c "$comando"
+    pasta="$(cat "$caso/alvo")"; amb=()
+    [[ ! -e "$caso/amb" ]] || amb=("$(cat "$caso/amb")")
+    env "${amb[@]}" timeout 8 bash -c 'source "$1/jangada-config"; jangada_alternates_regular "$2"' _ "$b" "$pasta" >"$caso/saida" 2>&1; rc=$?
+    env "${amb[@]}" timeout 2 git -C "$pasta" rev-parse HEAD >/dev/null 2>&1; rg=$?
+    chmod -R u+rwx "$caso"
+    if ((rc == nosso && rg == dele)); then echo "ok    $d ($rc, git $rg)"; else echo "FALHA $d ($rc, git $rg): $(head -c 200 "$caso/saida")"; fi
+  ) >"$tmp/resultado.$n" 2>&1 &
+}
+while IFS='|' read -r nosso dele d comando; do
+  parada "$nosso" "$dele" "$d" "$comando"
+  ((lancados % 12)) || wait
+done <<'CASOS'
+0|0|filho válido|:
+0|0|subpasta do filho válido|mkdir -p "$f/a/b"; echo "$f/a/b" >"$caso/alvo"
+0|0|dentro do .git do filho|echo "$g/refs" >"$caso/alvo"
+0|0|HEAD é um commit|git -C "$f" rev-parse HEAD >"$caso/h"; cp "$caso/h" "$g/HEAD"
+0|128|HEAD num ramo que não existe|echo "ref: refs/heads/nada" >"$g/HEAD"
+0|0|HEAD é link para refs/|rm "$g/HEAD"; ln -s refs/heads/main "$g/HEAD"
+0|0|.git arquivo|mv "$g" "$f/g"; echo "gitdir: g" >"$g"
+0|0|.git link para pasta|mv "$g" "$f/g"; ln -s g "$g"
+0|0|bare na própria pasta|mv "$g"/* "$f/"; rm -rf "$g"
+0|0|.git com HEAD ruim e bare válido|cp -R "$g/." "$f/"; echo ruim >"$g/HEAD"
+0|0|commondir|mkdir "$g/k"; mv "$g/refs" "$g/objects" "$g/config" "$g/k/"; echo k >"$g/commondir"
+0|0|worktree do filho|git -C "$f" worktree add -q "$p/arvore"; echo "$p/arvore" >"$caso/alvo"
+0|128|GIT_CEILING_DIRECTORIES no pai|rm -rf "$g"; echo "GIT_CEILING_DIRECTORIES=$p" >"$caso/amb"
+1|124|HEAD ruim|echo ruim >"$g/HEAD"
+1|124|HEAD vazio|: >"$g/HEAD"
+1|124|HEAD fora de refs/|echo "ref: heads/main" >"$g/HEAD"
+1|124|sem HEAD|rm "$g/HEAD"
+1|124|HEAD é link para outro HEAD válido|mv "$g/HEAD" "$g/H"; ln -s H "$g/HEAD"
+1|124|HEAD é link pendente|rm "$g/HEAD"; ln -s nada "$g/HEAD"
+1|124|HEAD é pasta|rm "$g/HEAD"; mkdir "$g/HEAD"
+1|124|sem refs|rm -rf "$g/refs"
+1|124|sem objects|rm -rf "$g/objects"
+1|124|objects sem acesso|chmod 600 "$g/objects"
+1|124|commondir para o nada|echo nada >"$g/commondir"
+1|124|.git vazio|rm -rf "$g"; mkdir "$g"
+1|124|.git link pendente|rm -rf "$g"; ln -s nada "$g"
+1|124|bare com HEAD ruim|mv "$g"/* "$f/"; rm -rf "$g"; echo ruim >"$f/HEAD"
+1|124|subpasta do pai|mkdir "$p/a"; echo "$p/a" >"$caso/alvo"
+1|124|GIT_CEILING_DIRECTORIES na própria pasta|echo ruim >"$g/HEAD"; echo "GIT_CEILING_DIRECTORIES=$f" >"$caso/amb"
+1|128|na dúvida: .git arquivo com destino inválido|rm -rf "$g"; echo "gitdir: nada" >"$g"
+1|128|na dúvida: .git arquivo com destino sem refs|mv "$g" "$f/g"; rm -rf "$f/g/refs"; echo "gitdir: g" >"$g"
+1|128|na dúvida: .git arquivo que não é do git|rm -rf "$g"; echo ruim >"$g"
+CASOS
+recolher
+# O git também não passa do ponto de montagem.
+if bwrap --bind / / --dev /dev --proc /proc true 2>/dev/null; then
+  prende_pai "$tmp/montado"; mkdir "$tmp/montado/disco"
+  # shellcheck disable=SC2016 # avaliado pelo bash de dentro do bwrap
+  bwrap --bind / / --dev /dev --proc /proc --tmpfs "$tmp/montado/disco" bash -c 'source "$1/jangada-config"
+    jangada_alternates_regular "$2" || exit 1
+    timeout 2 git -C "$2" rev-parse HEAD 2>/dev/null; [ $? = 128 ]' _ "$b" "$tmp/montado/disco" >"$tmp/saida" 2>&1; rc=$?
+  conferir "disco montado sob repositório com FIFO, sem repositório próprio ($rc)" test "$rc" = 0
+fi
+
+# Os comandos, com o filho válido e com o filho que o git pula.
+comando_no_filho() { # rótulo, pasta, comando, código, texto
+  local d="$1" pasta="$2" comando="$3" codigo="$4" texto="$5" s falso
+  falso="$(mktemp -d "$tmp/filho-XXXXXX")"; s="${falso##*/}"
+  case "$comando" in
+    isolar) lancar "$d: jangada-isolar" "$pasta" "$codigo" "$texto" "$b/jangada-isolar" --provedor nenhum -- true ;;
+    mostrar) lancar "$d: jangada-isolar --mostrar" "$pasta" "$codigo" "$texto" "$b/jangada-isolar" --mostrar --provedor nenhum -- true ;;
+    validar) lancar "$d: jangada-validar" / 1 "$texto" env JANGADA_CORE_PATH="$core" FALSO_DIR="$falso" "$core/bin/jangada-validar" --base main "$pasta" ;;
+    projeto) lancar "$d: jangada-agente --direto" / "$codigo" "$texto" env JANGADA_CORE_PATH="$core" FALSO_DIR="$falso" \
+      "$core/bin/jangada-agente" --agente claude --projeto "$pasta" --direto ;;
+    sessao) lancar "$d: jangada-agente em clone novo" / "$codigo" "$texto" env JANGADA_CORE_PATH="$core" FALSO_DIR="$falso" \
+      "$core/bin/jangada-agente" --agente claude --projeto "$pasta" --nome nova ;;
+    restaurar)
+      jq -n --arg s "$s" --arg r "$pasta" '{sessao: $s, raiz: $r, worktree: "", ramo: "", base: "", agente: "claude"}' >"$estado/revisoes/$s.json"
+      jq '. + {dir: .raiz, estado: "encerrado"}' "$estado/revisoes/$s.json" >"$estado/agentes/$s.json"
+      lancar "$d: jangada-agentes --restaurar" / "$codigo" "$texto" env JANGADA_CORE_PATH="$core" FALSO_DIR="$falso" "$core/bin/jangada-agentes" --restaurar "$s" ;;
+  esac
+}
+# O nome do repositório vira o da sessão: um filho por comando.
+isola=0; isolou=""
+if sem_autoridade && ((!real)); then isola=1; isolou=AUTORIZACAO_RECUSADA; fi
+for comando in isolar mostrar validar projeto sessao restaurar; do
+  # Sem bwrap e fora de uma sessão, o isolamento falha por outro motivo.
+  if [[ "$comando" =~ ^(isolar|mostrar)$ ]] && ((!real && !isola)); then continue; fi
+  pai="$casa/projetos/pai-$comando"; prende_pai "$pai"
+  mv "$pai/filho" "$pai/bom-$comando"; f="$pai/bom-$comando"
+  codigo=0; texto=""
+  case "$comando" in
+    isolar | mostrar) codigo="$isola"; texto="$isolou" ;;
+    validar) echo novo >"$f/novo.txt"; texto="revisando 1 arquivo(s)" ;;
+  esac
+  comando_no_filho "filho válido, FIFO no pai" "$f" "$comando" "$codigo" "$texto"
+done
+recolher
+for comando in isolar mostrar validar projeto restaurar; do
+  for defeito in "HEAD ruim" "sem refs" "sem objects" "subpasta do pai"; do
+    pai="$casa/projetos/pai-$comando-${defeito// /-}"; prende_pai "$pai"; f="$pai/filho"
+    case "$defeito" in
+      "HEAD ruim") echo ruim >"$f/.git/HEAD" ;;
+      "sem refs") rm -rf "$f/.git/refs" ;;
+      "sem objects") rm -rf "$f/.git/objects" ;;
+      *) mkdir "$pai/a"; f="$pai/a" ;;
+    esac
+    comando_no_filho "$defeito, FIFO no pai" "$f" "$comando" 1 "não é arquivo regular"
+  done
+  recolher
+done
+# As duas funções olham o mesmo repositório. Abaixo de um clone preso, o próprio
+# repositório da subpasta vale; o que o git pula leva de volta ao clone.
+clone_novo acima; cadeia 1 "$alt"; repositorio "$c/bom"; repositorio "$c/ruim"; echo ruim >"$c/ruim/.git/HEAD"
+for par in "bom 2 $c/bom" "ruim 1 $c"; do
+  read -r nome esperado raiz_dita <<<"$par"
+  bash -c 'source "$1/jangada-config"; jangada_alternates_regular "$2"; echo "$JANGADA_ALTERNATES_RAIZ"; jangada_pasta_conferir "$2"' _ "$b" "$c/$nome" >"$tmp/saida" 2>&1; rc=$?
+  conferir "repositório $nome dentro de clone preso ($rc)" test "$rc" = "$esperado" -a "$(head -n 1 "$tmp/saida")" = "$raiz_dita"
+done
+
 echo "== raiz que já empresta objetos"
 emprestada="$casa/projetos/emprestada"
 git clone -q --shared "$proj" "$emprestada"
