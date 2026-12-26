@@ -1127,18 +1127,24 @@ escolhe o remetente:
   `JANGADA_ATUACAO_ID` levam a uma atuação aberta, do mesmo provedor e do
   projeto da sessão. O ambiente com que o agente nasceu precisa concordar com
   o do comando.
-- **Coordenador de ambiente ilegível**, como o Codex: as variáveis do comando só
-  dizem que atuação ele alega. Quem confirma é a sessão de nome exato no
-  `tmux -L jangada`, em que o `jangada-coordenador` abre cada um: um painel
-  dela tem de estar entre os ancestrais do pedido, sem agente acima dele. Sem a
-  sessão, sem resposta do tmux em 3 s ou fora dela, recusa.
+- **Coordenador de ambiente ilegível:** um agente pode impedir a leitura do
+  próprio ambiente. Aí as variáveis do comando só dizem que atuação ele alega,
+  e quem confirma é o processo imediatamente acima do agente mais alto da
+  cadeia. O ambiente com que esse nasceu tem de se ler e trazer as duas
+  variáveis iguais às alegadas; senão, recusa. Processo abaixo do agente não
+  conta, porque é ele que o abre, nem outro mais acima.
+  - O `jangada-coordenador` passa as variáveis ao painel. Um `node codex.js`
+    que continue como pai do binário nativo as declara.
+  - O `codex.js` 0.179.0 troca o próprio processo pelo binário quando o Node
+    tem `process.execve`. Acima do Codex fica então o servidor tmux, que não
+    declara a atuação: com o ambiente ilegível, a resposta é recusada.
 - **Outro caso:** recusa, também para ler. Um Claude aberto à mão não responde.
 
 **Limite:** o coordenador roda com o usuário do dono. Um que solte um processo
-fora da própria cadeia e com o ambiente limpo passa por dono, e um que grave
-direto em `revisoes/` forja a linha. O `TMUX_TMPDIR` do comando escolhe o
-servidor tmux consultado: um programa que imite o tmux ali responde o que quiser. A apuração evita engano entre atuações;
-a fronteira de proteção é entre o autor isolado e o que está fora.
+fora da própria cadeia passa por dono, com o ambiente limpo, ou por outra
+atuação, com uma cadeia montada para isso. Um que grave direto em `revisoes/`
+forja a linha. A apuração evita engano entre atuações; a fronteira de proteção
+é entre o autor isolado e o que está fora.
 
 ### O estado da sessão
 
