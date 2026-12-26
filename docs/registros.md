@@ -193,6 +193,11 @@ monitoramento, incluindo reservas interativas, seguem o prazo anterior.
     `mesmo`), em toda linha da sessão de provedor único e quando a autoria
     não é confiável (autor vazio, ou revisão de
     fora do isolamento sem a cópia da sessão em `revisoes/`).
+  - `provedor_unico` (opcional): `true` em toda linha da sessão de
+    [provedor único](provedor-unico.md), qualquer que seja o resultado, pela
+    decisão que o `jangada-validar` tomou da cópia protegida. Ausente nas outras.
+    Separa essas rodadas das contas de revisão independente; na linha gravável
+    pelo agente, só fala por ela mesma.
   - `execucao`: o `.execucao` do `SESSAO.json`; `null` sem vínculo.
   - `arquivos`, `mais`, `menos`: tamanho do diff (arquivo novo conta as
     linhas inteiras).
@@ -342,7 +347,8 @@ O `jangada-isolar` a oculta, então o agente isolado não lê nem grava ali.
   `provedor`, `ativacao` e `ate`. O `--integrar` não a aceita. O
   `jangada-agentes` a mostra à parte ([avisos](provedor-unico.md#avisos)).
 - O `jangada-validar --metricas` lê os dois `validar.jsonl` e diz quantas
-  aprovações vieram de fora.
+  aprovações vieram de fora. As rodadas com `provedor_unico` têm linha própria
+  por revisor.
 - O painel marca a origem `revisoes` e forma entregas próprias
   (`ROTULO#fora-N`), sem somá-las às taxas das rodadas da sessão.
 - Sessão aberta antes de 28/09/2026 não tem a cópia `SESSAO.json`; o

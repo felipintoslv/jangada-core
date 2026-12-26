@@ -271,6 +271,7 @@ if ((metricas)); then
   jq -Rrn --arg revisoes "$revisoes_dir/validar.jsonl" '
     def media: map(numbers) | if length > 0 then (add / length * 10 | round / 10) else "-" end;
     def pct(n; t): if t > 0 then "\(n * 100 / t | round)%" else "-" end;
+    def unica: .provedor_unico == true or .resultado == "aprovado_provedor_unico";
     [inputs as $l | $l | fromjson? | objects | .fora = (input_filename == $revisoes)
      | .projeto |= (strings // "?") | .revisor |= (strings // "?")]
     | group_by(.projeto)[] | . as $p
@@ -283,11 +284,11 @@ if ((metricas)); then
       + (if any($p[]; .fora) then "; \([$ap[] | select(.fora)] | length) aprovada(s) fora do isolamento" else "" end)
       + ([$p[] | select(.resultado == "aprovado_provedor_unico")] | length
          | if . > 0 then "; \(.) aprovada(s) só pelo próprio provedor, sem revisão independente" else "" end),
-      ($p | map(select(.etapa == "revisor")) | group_by(.revisor)[]
+      ($p | map(select(.etapa == "revisor")) | group_by([.revisor, unica])[]
        | "  \(.[0].revisor): \(length) revisão(ões), \(pct([.[] | select(.resultado == "aprovado")] | length; length)) aprovadas, "
          + "\(map(.segundos) | media) s em média, \(map(select(.resultado == "revisar") | .itens) | media) apontamento(s) por REVISAR"
-         + ([.[] | select(.resultado == "aprovado_provedor_unico")] | length
-            | if . > 0 then ", \(.) só do próprio provedor" else "" end))
+         + (if .[0] | unica then "; só do próprio provedor, sem revisão independente: "
+              + "\([.[] | select(.resultado == "aprovado_provedor_unico")] | length) aprovada(s) por ele" else "" end))
   ' "${fontes[@]}"
   exit 0
 fi
@@ -342,7 +343,7 @@ PY
     --argjson mais "${mais:-0}" --argjson menos "${menos:-0}" --argjson itens "${itens:-0}" \
     --argjson segundos "$SECONDS" --arg subagentes "$resumo" --arg subagentes_erro "$resumo_erro" \
     --argjson auto "$(( ${auto_revisao:-0} || !${autoria_confiavel:-0} ))" --arg execucao "${execucao:-}" \
-    --arg resposta "$resposta_json" --arg tokens "$tokens_json" \
+    --arg resposta "$resposta_json" --arg tokens "$tokens_json" --arg unico "$unico" \
     '{data: $data, projeto: $projeto, rotulo: $rotulo, rodada: $rodada, resultado: $resultado,
       etapa: $etapa, revisor: $revisor, modelo: $modelo, autor: $autor, independente: ($auto == 0),
       execucao: (if $execucao == "" then null else $execucao end),
@@ -351,7 +352,8 @@ PY
      + (if $subagentes_erro != "" then {subagentes_erro: $subagentes_erro} else {} end)
      + (if $resposta != "" then {resposta: (($resposta | fromjson) | {corrigidos, rejeitados, sem_classificar}),
         responde_a: (($resposta | fromjson).responde_a // null)} else {} end)
-     + (if $tokens != "" then ($tokens | fromjson) else {} end)' \
+     + (if $tokens != "" then ($tokens | fromjson) else {} end)
+     + (if $unico != "" then {provedor_unico: true} else {} end)' \
     2>/dev/null)" || return 0
   if command -v flock >/dev/null 2>&1; then
     (

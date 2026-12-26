@@ -29,7 +29,8 @@
       "subagentes.papeis",
       "subagentes.recusas",
       "subagentes.retorno_tokens",
-      "subagentes_erro"
+      "subagentes_erro",
+      "provedor_unico"
     ],
     "campos": {
       "data": {"tipo": ["data"], "obrigatorio": true},
@@ -42,6 +43,7 @@
       "modelo": {"tipo": ["texto"], "obrigatorio": true},
       "autor": {"tipo": ["texto"], "obrigatorio": true},
       "independente": {"tipo": ["booleano"], "obrigatorio": true},
+      "provedor_unico": {"tipo": ["booleano"], "obrigatorio": false},
       "execucao": {"tipo": ["texto", "nulo"], "obrigatorio": true},
       "arquivos": {"tipo": ["inteiro"], "obrigatorio": true},
       "mais": {"tipo": ["inteiro"], "obrigatorio": true},
