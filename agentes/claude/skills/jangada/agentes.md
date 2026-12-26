@@ -93,9 +93,10 @@ Após integração aceita, limpe imediatamente toda tarefa concluída do projeto
 inclusive herdada de outro coordenador. Antes de `jangada-agente-fim SESSAO`:
 
 1. Confira a raiz na cópia protegida `revisoes/SESSAO.json` e o vínculo da
-   pasta: no clone, `git -C PASTA config --get jangada.raiz`; numa sessão
-   antiga, o diretório Git comum e `git worktree list`. Nome parecido ou
-   campo `coordenador` declarado não comprova vínculo real com o projeto.
+   pasta: no clone, o `worktree` dessa cópia, nunca o `jangada.raiz` do
+   config, que fica na pasta do agente; numa sessão antiga, o diretório Git
+   comum e `git worktree list`. Nome parecido ou campo `coordenador`
+   declarado não comprova vínculo real com o projeto.
 2. Confira o parecer independente exigido para a cabeça final, a integração
    aceita na base atual e a árvore limpa, incluindo arquivos novos.
 3. Encerre com `jangada-agente-fim SESSAO`, que preserva evidências em
