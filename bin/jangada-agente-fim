@@ -384,8 +384,9 @@ conferir_entrega_unica() {
       else .codigo == 0 and .prazo_vencido == false and (.sem_suite | type == "boolean")
         and (.pulados | type == "array") and (.pulados_omitidos | type == "number")
         and (.pulados_cortados | type == "number") end))' <<<"$texto" >/dev/null 2>&1; then
-    # JSON mantém controles e troca de direção escapados também nos motivos.
-    jq -ac '.recusados' <<<"$texto" >&2 2>/dev/null || true
+    jq -r '.recusados[]? | objects | select(.motivo | type == "string")
+      | if (.caminho | type) == "string" then .caminho + ": " + .motivo else .motivo end' \
+      <<<"$texto" >&2 2>/dev/null || true
     echo "conferência de $etapa recusada, ausente ou malformada" >&2
     return 1
   fi

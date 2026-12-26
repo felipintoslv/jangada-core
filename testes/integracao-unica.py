@@ -159,6 +159,9 @@ else:
             if caso == 'codigo': r['codigo'] = 3
             if caso == 'prazo': r['prazo_vencido'] = True
             if caso == 'recusa': r.update(recusado=True, recusados=[dict(motivo='suíte recusada')])
+            if caso == 'motivos':
+                r.update(recusado=True, codigo=9, recusados=[
+                    dict(motivo='suíte ou isolamento terminou com código 9'), dict(motivo='execução recusada')])
             if caso == 'sem-suite': r['sem_suite'] = True
             if caso == 'avisos':
                 r.update(pulados=['pulado: aviso\\x1b[31m\\u202e'], pulados_omitidos=2, pulados_cortados=1)
@@ -171,7 +174,7 @@ else:
             if caso == 'avisos': r.update(arquivos=[dict(destino='nome\\x1b[31m\\u202e')], destaques=['executável novo'])
             if (pasta / 'recusar-arquivos').exists():
                 r.update(recusado=True, recusados=[dict(motivo='arquivos recusados sob a trava')])
-        print(json.dumps(r))
+        print(json.dumps(sanitizar(r), ensure_ascii=True))
     falso()
 ''')
 
@@ -302,6 +305,28 @@ else:
         antes = self.retrato()
         self.rodar()
         self.recusa(antes, 'arquivos recusados')
+
+    def test_nome_recusado_com_acento_quebra_e_direcao(self):
+        (self.core / 'nucleo/entrega_unica.py').write_text(self.real_entrega)
+        self.gravar(self.clone, 'ação\n\u202e\\u000a.txt', 'conteúdo\n')
+        self.cabeca = self.commit(self.clone)
+        self.configurar()
+        antes = self.retrato()
+        self.rodar()
+        self.recusa(antes, 'arquivos recusados')
+        linhas = (self.saida.stdout + self.saida.stderr).decode().splitlines()
+        motivo = r'ação\u000a\u202e\\u000a.txt: nome com quebra de linha'
+        self.assertIn(motivo, linhas)
+        self.assertEqual({l for l in linhas if 'nome com quebra de linha' in l}, {motivo})
+        self.assertNotIn('\u202e', ''.join(linhas))
+
+    def test_motivos_da_suite_em_texto_com_acentos(self):
+        self.executor('motivos')
+        antes = self.retrato()
+        self.rodar()
+        self.recusa(antes, 'a suíte isolada não saiu com 0 dentro do prazo')
+        linhas = (self.saida.stdout + self.saida.stderr).decode().splitlines()
+        self.assertEqual(linhas[:2], ['suíte ou isolamento terminou com código 9', 'execução recusada'])
 
     def test_filtro_do_clone_recusado_antes_de_executar(self):
         self.gravar(self.clone, '.gitattributes', 'normal.txt filter=ensaio\n')

@@ -429,10 +429,10 @@ def confirmar_integracao(config, estado, sessao, candidato, base_sha, ramo_base)
 
 
 def saida_integracao():
-    """Preserva linhas e escapa dados externos que chegariam ao terminal."""
+    """Preserva os escapes do executor e filtra os demais caracteres externos."""
     from entrega_unica import limpo
     for linha in sys.stdin:
-        print(limpo(linha.rstrip('\n')), flush=True)
+        print('\\'.join(limpo(trecho) for trecho in linha.rstrip('\n').split('\\')), flush=True)
 
 
 # --- comandos ----------------------------------------------------------------

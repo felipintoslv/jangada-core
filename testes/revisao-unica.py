@@ -806,12 +806,14 @@ class ComModo(Teste):
     def test_integrar_recusa_e_o_painel_nao_mostra_como_independente(self):
         m = self.unico()
         self.assertEqual(m.rodar(), 6, m.erros)
-        antes = git('-C', m.raiz, 'rev-parse', 'main', env=m.env)
-        self.assertNotEqual(m.rodar('--integrar', 'app--t', comando='jangada-agente-fim', pasta=m.raiz,
-                                    JANGADA_SESSAO=None), 0)
-        self.assertIn('falta parecer APROVADO', m.saida + m.erros)
-        self.assertEqual(git('-C', m.raiz, 'rev-parse', 'main', env=m.env), antes)
-        self.assertTrue(m.unica.exists())
+        antes = (git('-C', m.raiz, 'rev-parse', 'main', env=m.env), m.unica.read_bytes())
+        r = subprocess.run([str(m.nucleo / 'bin/jangada-agente-fim'), '--integrar', 'app--t'],
+                           cwd=m.raiz, env={k: v for k, v in m.env.items() if k != 'JANGADA_SESSAO'},
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           start_new_session=True, timeout=180)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('sem confirmação do dono', r.stdout + r.stderr)
+        self.assertEqual((git('-C', m.raiz, 'rev-parse', 'main', env=m.env), m.unica.read_bytes()), antes)
         m.rodar('--previa', 'app--t', comando='jangada-agentes', JANGADA_SESSAO=None)
         self.assertIn(UNICO, m.saida)
         self.assertNotIn('aprovação vale', m.saida)
