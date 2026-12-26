@@ -442,6 +442,37 @@ else:
                 self.terminal(mudar=mudar)
                 self.recusa(esperado[0], 'nada foi integrado')
 
+    def test_base_andou_antes_do_comando(self):
+        self.gravar(self.raiz, 'outro.txt', 'avanço da base\n')
+        self.commit(self.raiz)
+        antes = self.retrato()
+        self.rodar()
+        self.recusa(antes, 'a base main andou; faça o rebase na sessão e peça nova revisão')
+        self.assertNotIn(b'--forcar', self.saida.stdout + self.saida.stderr)
+        self.assertFalse((self.home / 'chamadas').exists())
+
+    def test_cabeca_movida_antes_do_comando(self):
+        self.gravar(self.clone, 'posterior.txt', 'commit posterior ao parecer\n')
+        self.commit(self.clone)
+        antes = self.retrato()
+        self.rodar()
+        self.recusa(antes, 'falta marca .unico válida')
+        self.assertFalse((self.home / 'chamadas').exists())
+
+    def test_repetir_integracao_nao_exige_marca(self):
+        self.conferir_integracao_simulada('agy')
+        for sem_marca in (False, True):
+            with self.subTest(sem_marca=sem_marca):
+                if sem_marca:
+                    self.arq_marca.unlink()
+                antes = self.retrato()
+                chamadas = (self.home / 'chamadas').read_bytes()
+                self.rodar()
+                self.assertEqual(self.saida.returncode, 0, self.saida)
+                self.assertIn(b'nada a integrar', self.saida.stdout + self.saida.stderr)
+                self.assertEqual(self.retrato(), antes)
+                self.assertEqual((self.home / 'chamadas').read_bytes(), chamadas)
+
     def test_filtro_adicionado_durante_confirmacao(self):
         antes = self.retrato()
         self.terminal(mudar=lambda: self.git(self.clone, 'config', 'filter.ensaio.clean', 'false'))

@@ -710,10 +710,6 @@ if ((integrar)); then
   fi
   levar_ao_espelho \
     || negar "os objetos de $ramo ou de $base não conferem com o espelho (objeto adulterado, repositório corrompido ou raiz rasa)"
-  if ((unico)); then
-    aprovada || negar "$motivo_marca; rode fora do isolamento: JANGADA_SESSAO=$s jangada-validar --base $base $worktree"
-    conferir_entrega_unica arquivos || negar "arquivos recusados no modo de provedor único"
-  fi
   if [[ "$cabeca" == "$ponta_base" ]] || espelho_git merge-base --is-ancestor "$cabeca" "$ponta_base"; then
     echo "o ramo $ramo não tem commits além de $base; nada a integrar"
     exit 0
@@ -736,6 +732,8 @@ if ((integrar)); then
     negar "o rebase mudou $ramo de ${cabeca:0:12} para ${nova:0:12}, e o parecer tem de ser do commit novo; rode fora do isolamento: JANGADA_SESSAO=$s jangada-validar --base $base $worktree"
   fi
   if ((unico)); then
+    aprovada || negar "$motivo_marca; rode fora do isolamento: JANGADA_SESSAO=$s jangada-validar --base $base $worktree"
+    conferir_entrega_unica arquivos || negar "arquivos recusados no modo de provedor único"
     conferir_entrega_unica suite || negar "a suíte isolada não saiu com 0 dentro do prazo"
     [[ -z "$gui_base" ]] || negar "--confirmacao não vale no modo de provedor único; rode num terminal comum: jangada-agente-fim --integrar $s"
     (umask 077; printf 'provedor único\n%s\n' "$suite_unica" >"$JANGADA_ESTADO/revisoes/verificar-$s.log") \
