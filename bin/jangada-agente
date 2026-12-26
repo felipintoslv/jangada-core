@@ -461,7 +461,7 @@ listar_projetos() {
 
 if [[ -z "$projeto" ]]; then
   projeto="$(listar_projetos | fzf --prompt 'projeto > ' --height 60% --reverse \
-    --preview 'git -C {} log --oneline -8 2>/dev/null; echo; ls {}' )" || true
+    --preview 'timeout 5 git -C {} log --oneline -8 2>/dev/null; echo; ls {}' )" || true
   [[ -n "$projeto" ]] || exit 0
 fi
 projeto="$(realpath "$projeto")"
@@ -471,6 +471,9 @@ eh_git=0
 raiz="$projeto"
 # Antes de clonar, criar ramo ou abrir direto: um .git forjado levaria a sessão
 # para outro repositório.
+clone_rc=0
+jangada_pasta_conferir "$projeto" || clone_rc=$?
+((clone_rc == 0 || clone_rc == 2)) || { echo "jangada-agente: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
 jangada_git_da_pasta "$projeto" || { echo "jangada-agente: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
 if [[ -n "$JANGADA_GIT_DIR" ]] && jangada_git_seguro -C "$projeto" rev-parse --show-toplevel >/dev/null 2>&1; then
   eh_git=1
@@ -800,13 +803,13 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
   if ((anexar)); then
     :
   elif [[ -d "$worktree" && ( -e "$worktree/.git" || -L "$worktree/.git" ) ]]; then
+    clone_rc=0
+    jangada_pasta_conferir "$worktree" "" "$raiz" || clone_rc=$?
+    ((clone_rc == 0 || clone_rc == 2)) || { echo "jangada-agente: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
     jangada_git_da_pasta "$worktree" || { echo "jangada-agente: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
     echo "reaproveitando worktree existente: $worktree"
     # Worktree de antes de 30/10/2026: divide objetos e refs com a raiz e
     # segue assim até ser encerrado; não é convertido por baixo da sessão.
-    clone_rc=0
-    jangada_clone_conferir "$(realpath -e -- "$worktree")" "" "$raiz" || clone_rc=$?
-    ((clone_rc == 0 || clone_rc == 2)) || { echo "jangada-agente: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
     [[ ! -f "$worktree/.git" ]] \
       || echo "aviso: $worktree é worktree antigo, que divide os objetos e as refs com $raiz; encerre-o com jangada-agente-fim para a próxima sessão vir em clone próprio" >&2
   elif git -C "$raiz" show-ref --verify --quiet "refs/heads/$ramo"; then

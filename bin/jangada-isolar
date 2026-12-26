@@ -258,17 +258,17 @@ pasta="$(pwd -P)"
 # No clone de sessão, a pasta de objetos a montar é calculada pela raiz da cópia
 # protegida, e o alternates só é comparado com ela. Antes de a cópia existir, o
 # jangada-agente diz a raiz em JANGADA_ISOLAR_RAIZ, só na consulta do catálogo.
+# Essa conferência não roda git na pasta e vem antes do primeiro.
 clone_sessao=0
 if ((!p3)) && [[ "$perfil" != implementacao ]]; then
+  clone_rc=0
+  jangada_pasta_conferir "$pasta" "${JANGADA_SESSAO:-}" "${JANGADA_ISOLAR_RAIZ:-}" || clone_rc=$?
+  ((clone_rc == 0 || clone_rc == 2)) || { echo "jangada-isolar: $JANGADA_GIT_MOTIVO. Nada foi aberto." >&2; exit 1; }
   jangada_git_da_pasta "$pasta" || { echo "jangada-isolar: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
-  if [[ -n "$JANGADA_GIT_DIR" && "$JANGADA_GIT_DIR" == "$JANGADA_GIT_COMUM" ]]; then
-    clone_rc=0
-    jangada_clone_conferir "$JANGADA_GIT_RAIZ" "${JANGADA_SESSAO:-}" "${JANGADA_ISOLAR_RAIZ:-}" || clone_rc=$?
-    case "$clone_rc" in
-      0) clone_sessao=1 ;;
-      2) ;;
-      *) echo "jangada-isolar: $JANGADA_GIT_MOTIVO. Nada foi aberto." >&2; exit 1 ;;
-    esac
+  # Abaixo do clone pode haver outro .git, que é do agente e não vale como clone.
+  if ((!clone_rc)) && [[ -n "$JANGADA_GIT_DIR" && "$JANGADA_GIT_DIR" == "$JANGADA_GIT_COMUM" \
+        && "$JANGADA_GIT_RAIZ" == "$JANGADA_CLONE_PASTA" ]]; then
+    clone_sessao=1
   fi
 fi
 unset JANGADA_ISOLAR_RAIZ

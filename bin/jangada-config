@@ -543,19 +543,87 @@ jangada_git_seguro() {
   git "${args[@]}" "$@"
 }
 
-# Falha se o alternates do repositório de PASTA existe e não é arquivo regular.
-# Todo comando do git o abre, até o rev-parse, e um FIFO ali o prende para
-# sempre: a conferência vem antes do primeiro git. Um .git que é arquivo fica de
-# fora, porque só o git diz para onde ele leva.
+# Segue, sem git, a cadeia de alternates que o git abriria em PASTA e falha, com
+# JANGADA_ALTERNATES_MOTIVO, se algum elo existe e não é arquivo regular. Todo
+# comando do git abre a cadeia inteira, até o rev-parse, e um FIFO nela o prende
+# para sempre: a conferência vem antes do primeiro git. Os pontos de partida são
+# os que o git aceitaria de PASTA para cima: .git pasta, .git arquivo, commondir
+# e repositório bare na própria pasta. O git 2.98 abre os arquivos dos níveis 0
+# a 6 e ignora o que passa disso; pasta citada que não existe ele também ignora.
+# Vale para o momento da leitura.
+# shellcheck disable=SC2034 # JANGADA_ALTERNATES_MOTIVO é lida por quem carrega este arquivo
 jangada_alternates_regular() {
-  local d arquivo
-  d="$(realpath -e -- "$1" 2>/dev/null)" || return 0
-  while [[ ! -e "${d%/}/.git" && ! -L "${d%/}/.git" ]]; do
-    [[ "$d" != / ]] || return 0
-    d="${d%/*}"; d="${d:-/}"
-  done
-  arquivo="${d%/}/.git/objects/info/alternates"
-  [[ ! -e "$arquivo" || -f "$arquivo" ]]
+  JANGADA_ALTERNATES_MOTIVO="$(python3 -I -c 'import os, re, stat, sys
+NIVEIS, PASTAS, TAMANHO = 7, 1000, 65536
+ASPAS = re.compile(rb"\"((?:[^\"\\]|\\(?:[abfnrtv\"\\]|[0-3][0-7]{2}))*)\"", re.S)
+ESCAPES = dict(zip(b"abfnrtv\"\\", b"\a\b\f\n\r\t\v\"\\"))
+
+def recusar(arquivo, porque):
+    texto = os.fsdecode(arquivo) + " " + porque
+    print("".join(c if c.isprintable() else "?" for c in texto))
+    sys.exit(1)
+
+def ler(arquivo):
+    try:
+        if not stat.S_ISREG(os.stat(arquivo).st_mode):
+            recusar(arquivo, "não é arquivo regular")
+        fd = os.open(arquivo, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return b""
+    with open(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            recusar(arquivo, "não é arquivo regular")
+        dados = f.read(TAMANHO + 1)
+    if len(dados) > TAMANHO:
+        recusar(arquivo, "passa de 64 KiB")
+    return dados.split(b"\0")[0]
+
+def objetos(gitdir):
+    comum = ler(gitdir + b"/commondir").rstrip(b"\r\n")
+    return os.path.join(gitdir, comum, b"objects")
+
+def alvos(dados, base):
+    while dados:
+        citado = ASPAS.match(dados)
+        if citado:
+            alvo = re.sub(rb"\\([0-3][0-7]{2}|.)", lambda m: bytes([int(m[1], 8) if len(m[1]) == 3 else ESCAPES[m[1][0]]]), citado[1])
+            dados = dados[citado.end() + 1:]
+        else:
+            alvo, _, dados = dados.partition(b"\n")
+            if alvo.startswith(b"#"):
+                continue
+        if alvo and b"\0" not in alvo:
+            alvo = os.path.join(os.path.realpath(base), alvo)
+            yield from {alvo, os.path.normpath(alvo)}
+
+nivel, d = [], os.fsencode(os.path.realpath(sys.argv[1]))
+while True:
+    ponto = os.path.join(d, b".git")
+    if os.path.isdir(ponto):
+        nivel.append(objetos(ponto))
+    elif os.path.isfile(ponto):
+        dito = ler(ponto).rstrip(b"\r\n")
+        if dito.startswith(b"gitdir: "):
+            nivel.append(objetos(os.path.join(d, dito[8:])))
+    if os.path.lexists(os.path.join(d, b"HEAD")):
+        nivel.append(objetos(d))
+    if d == os.path.dirname(d):
+        break
+    d = os.path.dirname(d)
+vistos = set(nivel)
+for _ in range(NIVEIS):
+    seguinte = []
+    for pasta in nivel:
+        arquivo = pasta + b"/info/alternates"
+        for alvo in alvos(ler(arquivo), pasta):
+            if alvo not in vistos:
+                vistos.add(alvo)
+                seguinte.append(alvo)
+        if len(vistos) > PASTAS:
+            recusar(arquivo, "leva a mais de %d pastas de objetos" % PASTAS)
+    nivel = seguinte' "$1" 2>/dev/null)" && return 0
+  JANGADA_ALTERNATES_MOTIVO="${JANGADA_ALTERNATES_MOTIVO:-a cadeia de alternates de $1 não pôde ser lida}"
+  return 1
 }
 
 # Diz se o git achado a partir de PASTA pertence a ela. O .git de uma pasta
@@ -587,7 +655,7 @@ jangada_git_da_pasta() {
     return 1
   fi
   if ! jangada_alternates_regular "$pasta"; then
-    _jangada_git_recusa "$pasta" "$ponto/objects/info/alternates não é arquivo regular"
+    _jangada_git_recusa "$pasta" "$JANGADA_ALTERNATES_MOTIVO"
     return 1
   fi
   saida="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
@@ -610,9 +678,9 @@ jangada_git_da_pasta() {
   elif [[ -f "$ponto" && "$gitdir" == "$comum" && "$gitdir" != "${raiz%/}"/* ]]; then
     # Submódulo: o core.worktree do destino é a raiz. O sparse-checkout liga
     # extensions.worktreeConfig e muda essa chave para o config.worktree.
-    alvo="$(git config --file "$comum/config" --get core.worktree 2>/dev/null)" \
-      || { [[ "$(git config --file "$comum/config" --type=bool --get extensions.worktreeConfig 2>/dev/null)" == true ]] \
-           && alvo="$(git config --file "$comum/config.worktree" --get core.worktree 2>/dev/null)"; } || alvo=""
+    alvo="$(git -C / config --file "$comum/config" --get core.worktree 2>/dev/null)" \
+      || { [[ "$(git -C / config --file "$comum/config" --type=bool --get extensions.worktreeConfig 2>/dev/null)" == true ]] \
+           && alvo="$(git -C / config --file "$comum/config.worktree" --get core.worktree 2>/dev/null)"; } || alvo=""
     if [[ -n "$alvo" ]]; then
       [[ "$alvo" == /* ]] || alvo="$comum/$alvo"
       [[ "$(realpath -e -- "$alvo" 2>/dev/null)" != "$raiz" ]] || dono=1
@@ -830,6 +898,9 @@ _jangada_agy_worktree_da_raiz() {
   local raiz="$1" worktree="$2" linha topo comum_r comum_w achou=0
   jangada_clone_da_raiz "$raiz" "$worktree" && return 0
   for linha in "$raiz" "$worktree"; do
+    jangada_alternates_regular "$linha" || return 1
+  done
+  for linha in "$raiz" "$worktree"; do
     topo="$(jangada_git_seguro -C "$linha" rev-parse --show-toplevel 2>/dev/null)" || return 1
     [[ "$(realpath -e -- "$topo" 2>/dev/null)" == "$linha" ]] || return 1
   done
@@ -849,17 +920,21 @@ _jangada_agy_worktree_da_raiz() {
 # alternates; um agente não move ramo nem grava objeto de outra sessão ou da
 # base. O alternates entra somente leitura no isolamento, mas as pastas acima
 # dele são graváveis, e o agente as troca: quem lê objetos do clone fora do
-# isolamento passa antes por jangada_clone_conferir ou jangada_clone_alternates.
+# isolamento passa antes por jangada_pasta_conferir ou jangada_clone_alternates.
 #
 # Diz se WORKTREE (resolvido) é clone de sessão da raiz RAIZ (resolvida):
 # JANGADA_WORKTREES/REPO/NOME, .git como pasta e jangada.raiz igual a RAIZ. O
-# jangada.raiz só confirma a RAIZ de quem chama; nunca é a origem dela.
+# jangada.raiz só confirma a RAIZ de quem chama; nunca é a origem dela. O
+# alternates é conferido antes do único git que roda no clone: devolve 2, com
+# JANGADA_GIT_MOTIVO, se ele não passa, e 1 se WORKTREE não é clone de RAIZ.
 jangada_clone_da_raiz() {
   local raiz="$1" worktree="$2" dito
   _jangada_pasta_de_clone "$worktree" || return 1
   [[ -d "$worktree/.git" && ! -L "$worktree/.git" ]] || return 1
-  dito="$(git config --file "$worktree/.git/config" --get jangada.raiz 2>/dev/null)" || return 1
+  dito="$(git -C / config --file "$worktree/.git/config" --get jangada.raiz 2>/dev/null)" || return 1
   [[ "$(realpath -e -- "$dito" 2>/dev/null)" == "$raiz" ]] || return 1
+  jangada_clone_alternates "$worktree" "$raiz" || return 2
+  jangada_alternates_regular "$worktree" || { JANGADA_GIT_MOTIVO="$JANGADA_ALTERNATES_MOTIVO"; return 2; }
   [[ "$(realpath -e -- "$(jangada_git_seguro -C "$worktree" rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null)" == "$worktree" ]]
 }
 
@@ -973,6 +1048,33 @@ jangada_clone_conferir() {
   fi
   jangada_clone_alternates "$pasta" "$raiz" || return 1
   JANGADA_CLONE_RAIZ="$(realpath -e -- "$raiz")"
+}
+
+# Confere PASTA, ou uma subpasta de clone ou repositório, sem rodar git nela:
+# vem antes do primeiro git de quem abre, restaura ou revisa. Clone de sessão
+# passa por jangada_clone_conferir, com os mesmos argumentos e códigos, e fica em
+# JANGADA_CLONE_PASTA. No clone e em qualquer outra pasta, a cadeia de alternates
+# tem de ser só de arquivos regulares, ou a saída é 1.
+# shellcheck disable=SC2034 # JANGADA_CLONE_PASTA é lida por quem carrega este arquivo
+jangada_pasta_conferir() {
+  local pasta topo wts resto rc=0
+  JANGADA_CLONE_PASTA=""; JANGADA_CLONE_RAIZ=""; JANGADA_CLONE_OBJETOS=""; JANGADA_GIT_MOTIVO=""
+  pasta="$(realpath -e -- "$1" 2>/dev/null)" || return 2
+  topo="$pasta"
+  wts="$(realpath -m -- "$JANGADA_WORKTREES")"
+  resto="${pasta#"$wts"/}"
+  if [[ "$pasta" == "$wts"/*/* ]]; then
+    topo="$wts/${resto%%/*}"
+    resto="${resto#*/}"
+    topo+="/${resto%%/*}"
+  else
+    while [[ -n "$topo" && ! -e "$topo/.git" && ! -L "$topo/.git" ]]; do topo="${topo%/*}"; done
+  fi
+  jangada_clone_conferir "$topo" "${2:-}" "${3:-}" || rc=$?
+  ((rc == 0 || rc == 2)) || return "$rc"
+  jangada_alternates_regular "$pasta" || { JANGADA_GIT_MOTIVO="$JANGADA_ALTERNATES_MOTIVO, e o git ficaria preso nele"; return 1; }
+  ((rc)) || JANGADA_CLONE_PASTA="$topo"
+  return "$rc"
 }
 
 # Imprime a cópia protegida da sessão; 3 se ela não existe e 1 se é link, está

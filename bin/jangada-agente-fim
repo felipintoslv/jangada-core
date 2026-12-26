@@ -226,7 +226,8 @@ conferir_estado() {
       || recusar "base não é nome de ramo: $base"
   fi
 
-  local topo
+  local topo clone_rc=0
+  jangada_alternates_regular "$raiz" || recusar "$JANGADA_ALTERNATES_MOTIVO, e o git ficaria preso nele"
   topo="$(jangada_git_seguro -C "$raiz" rev-parse --show-toplevel 2>/dev/null)" \
     || recusar "raiz não é repositório git: $raiz"
   [[ "$(realpath -m -- "$topo")" == "$(realpath -m -- "$raiz")" ]] \
@@ -235,19 +236,19 @@ conferir_estado() {
   fonte="$raiz"
   if [[ -e "$worktree" || -L "$worktree" ]]; then
     [[ -d "$worktree" && ! -L "$worktree" ]] || recusar "worktree não é pasta: $worktree"
-    jangada_alternates_regular "$worktree" \
-      || recusar "$worktree/.git/objects/info/alternates não é arquivo regular, e o git ficaria preso nele"
-    if jangada_clone_da_raiz "$(realpath -e -- "$raiz")" "$real"; then
+    jangada_clone_da_raiz "$(realpath -e -- "$raiz")" "$real" || clone_rc=$?
+    if ((clone_rc == 2)); then
+      echo "clone recusado: $JANGADA_GIT_MOTIVO" >&2
+      echo "nada foi feito; o git de fora do isolamento leria essa pasta" >&2
+      exit 1
+    elif ((!clone_rc)); then
       modo_clone=1
       fonte="$worktree"
-      if ! alternates_da_raiz; then
-        echo "nada foi feito; o git de fora do isolamento leria essa pasta" >&2
-        exit 1
-      fi
       return 0
     fi
     [[ ! -d "$worktree/.git" ]] || recusar "$worktree não é clone de sessão de $raiz"
     local comum_wt comum_raiz linha registrado=0
+    jangada_alternates_regular "$worktree" || recusar "$JANGADA_ALTERNATES_MOTIVO, e o git ficaria preso nele"
     comum_wt="$(dir_comum "$worktree")" || recusar "worktree sem repositório git: $worktree"
     comum_raiz="$(dir_comum "$raiz")" || recusar "raiz sem repositório git: $raiz"
     [[ "$comum_wt" == "$comum_raiz" ]] \
@@ -306,7 +307,7 @@ avisar_copia_instalada() {
   fi
 
   local origem
-  origem="$(git config -f "$JANGADA_CORE_PATH/.git/config" --get remote.origin.url 2>/dev/null || true)"
+  origem="$(git -C / config -f "$JANGADA_CORE_PATH/.git/config" --get remote.origin.url 2>/dev/null || true)"
   if [[ "$origem" == /* && -d "$origem/.git" ]]; then
     local origem_real
     origem_real="$(realpath "$origem" 2>/dev/null || true)"
@@ -412,7 +413,7 @@ avanco_integro() {
         ;;
       120000)
         [[ -L "$raiz/$caminho" ]] || { rc=1; break; }
-        atual="$(readlink -n -- "$raiz/$caminho" | jangada_git_seguro hash-object --stdin)" || { rc=1; break; }
+        atual="$(readlink -n -- "$raiz/$caminho" | jangada_git_seguro -C / hash-object --stdin)" || { rc=1; break; }
         ;;
       *)
         [[ -f "$raiz/$caminho" && ! -L "$raiz/$caminho" ]] || { rc=1; break; }

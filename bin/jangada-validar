@@ -161,14 +161,16 @@ fi
 # continua possível (docs/isolamento.md, "Objetos emprestados").
 conferir_clone() {
   local rc=0
-  jangada_clone_conferir "$(realpath -e -- "$1")" "${JANGADA_SESSAO:-}" || rc=$?
+  jangada_pasta_conferir "$1" "${JANGADA_SESSAO:-}" || rc=$?
   ((rc == 0 || rc == 2)) || { echo "jangada-validar: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
 }
 
-for p in "$PWD" "${1:-$PWD}"; do
-  jangada_alternates_regular "$p" \
-    || { echo "jangada-validar: o objects/info/alternates do repositório de $p não é arquivo regular, e o git ficaria preso nele" >&2; exit 1; }
-done
+# Antes do primeiro git na entrega; de novo na raiz que o git disser. A do
+# atendente vem da cópia protegida, logo abaixo.
+((metricas)) || [[ -n "$atendido" ]] || conferir_clone "${1:-$PWD}"
+# O git sem -C abre o repositório da pasta atual, mesmo quando a entrega é outra.
+jangada_alternates_regular "$PWD" \
+  || { echo "jangada-validar: $JANGADA_ALTERNATES_MOTIVO, e o git ficaria preso nele" >&2; exit 1; }
 
 # --atendido SHA: o pedido que o atendente repassa. De dentro vêm só o sha,
 # conferido como a cabeça do ramo da sessão, e a resposta, que entra no
@@ -349,6 +351,7 @@ dir="$(realpath "${1:-$PWD}")"
 git -C "$dir" rev-parse --show-toplevel >/dev/null 2>&1 \
   || { echo "jangada-validar: $dir não é um repositório git" >&2; exit 1; }
 dir="$(git -C "$dir" rev-parse --show-toplevel)"
+conferir_clone "$dir"
 # $dir passa a ser a foto da entrega (congelar); a pasta do agente fica aqui.
 origem_dir="$dir"
 # No worktree de um agente, a pasta tem o nome da tarefa; o repositório vem
@@ -357,8 +360,8 @@ projeto="$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir)"
 projeto="$(basename "$(dirname "$projeto")")"
 # No clone de uma sessão, o repositório é a raiz da cópia protegida, e a base é
 # a da raiz: o ramo base do clone é do agente, que o move.
-conferir_clone "$dir"
-raiz_clone="$JANGADA_CLONE_RAIZ"
+raiz_clone=""
+[[ "$(realpath -e -- "$dir")" != "$JANGADA_CLONE_PASTA" ]] || raiz_clone="$JANGADA_CLONE_RAIZ"
 [[ -z "$raiz_clone" ]] || projeto="$(basename "$raiz_clone")"
 
 rodadas_max="${JANGADA_VALIDAR_RODADAS:-3}"

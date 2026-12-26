@@ -443,12 +443,20 @@ marcar() {
 # jangada ou para a configuração do usuário. Vale um worktree do jangada, uma
 # pasta dentro de JANGADA_PROJETOS ou a raiz de outro repositório git fora das
 # pastas de configuração e de estado. O git da pasta tem de ser dela. Imprime o
-# caminho resolvido ou, com saída 2, o motivo da recusa do git.
+# caminho resolvido ou, com saída 2, o motivo da recusa. O clone é conferido
+# antes do primeiro git. Se a cópia protegida falta ou não serve, nenhum git roda
+# nele, e quem recusa é o isolamento.
 pasta_restauravel() {
-  local d="$1" real raiz p
+  local d="$1" s="$2" real raiz p rc=0
   [[ -n "$d" && "$d" == /* && "$d" != *[[:cntrl:]]* ]] || return 1
   real="$(realpath -e -- "$d" 2>/dev/null)" || return 1
   [[ -d "$real" && "$real" != *[[:cntrl:]]* ]] || return 1
+  jangada_pasta_conferir "$real" "$s" || rc=$?
+  case "$rc" in
+    0 | 2) ;;
+    3) printf '%s\n' "$real"; return 0 ;;
+    *) printf '%s\n' "$JANGADA_GIT_MOTIVO"; return 2 ;;
+  esac
   jangada_git_da_pasta "$real" || { printf '%s\n' "$JANGADA_GIT_MOTIVO"; return 2; }
   for p in "$JANGADA_WORKTREES" "$JANGADA_PROJETOS"; do
     [[ -n "$p" ]] || continue
@@ -740,7 +748,7 @@ finally:
     return 1
   fi
   local pasta_rc=0
-  dir="$(pasta_restauravel "$dir")" || pasta_rc=$?
+  dir="$(pasta_restauravel "$dir" "$s")" || pasta_rc=$?
   if ((pasta_rc == 2)); then
     recusa "$dir"
     return 1
@@ -748,12 +756,6 @@ finally:
     recusa "pasta fora de JANGADA_WORKTREES e de JANGADA_PROJETOS, ou que não é repositório git"
     return 1
   fi
-  # O isolamento confere de novo; aqui a recusa aparece a quem restaura, e não
-  # só na janela de uma sessão que morreu ao abrir. Cópia que falta ou não serve
-  # fica com ele: até lá, nenhum git daqui lê objetos da pasta.
-  pasta_rc=0
-  jangada_clone_conferir "$dir" "$s" || pasta_rc=$?
-  ((pasta_rc != 1)) || { recusa "$JANGADA_GIT_MOTIVO"; return 1; }
   if [[ -n "$rev" && ! "$rev" =~ ^(claude|agy|codex)$ ]]; then
     recusa "revisor inválido no estado"
     return 1
@@ -1130,6 +1132,7 @@ previa() {
     base_s="$(jq -r '.base // "" | tostring' "$revisoes/$s.json" 2>/dev/null || true)"
     cabeca=""
     [[ "$ramo_s" =~ ^agente/[a-z0-9_][a-z0-9_-]*$ && "$raiz_s" == /* && -d "$raiz_s" ]] \
+      && jangada_alternates_regular "$raiz_s" \
       && cabeca="$(jangada_git_seguro -C "$raiz_s" rev-parse --verify --quiet "$ramo_s^{commit}" 2>/dev/null || true)"
     [[ -f "$revisoes/validacao-$s.aprovado" ]] \
       && IFS=$'\t' read -r c l i v t b < <(jq -r 'objects | [.candidate_sha, .limpo, .independent, .local_verified, .candidate_tree, .base_sha] | map(tostring) | @tsv' \
@@ -1173,7 +1176,8 @@ previa_integracao() {
   raiz="$(jq -er '.raiz' "$meta")" && ramo="$(jq -er '.ramo' "$meta")" \
     && base="$(jq -er '.base' "$meta")" || return 1
   [[ "$raiz" == /* && "$ramo" =~ ^agente/[a-z0-9_][a-z0-9_-]*$ ]] || return 1
-  jangada_git_seguro check-ref-format --branch "$base" >/dev/null || return 1
+  jangada_git_seguro -C / check-ref-format --branch "$base" >/dev/null || return 1
+  jangada_alternates_regular "$raiz" || { echo "$JANGADA_ALTERNATES_MOTIVO" >&2; return 1; }
   candidato="$(jangada_git_seguro -C "$raiz" rev-parse --verify "$ramo^{commit}")" \
     && base_sha="$(jangada_git_seguro -C "$raiz" rev-parse --verify "$base^{commit}")" || return 1
   resumo="$(jangada_git_seguro -c core.quotePath=false -C "$raiz" diff --no-renames --numstat "$base_sha" "$candidato" \
