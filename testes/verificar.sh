@@ -38,6 +38,7 @@ passo "modo de provedor único"
 python3 testes/modos.py || falha "testes/modos.py"
 python3 -B testes/modo-unico.py || falha "testes/modo-unico.py"
 python3 -B testes/revisao-unica.py || falha "testes/revisao-unica.py"
+python3 -B testes/entrega-unica.py || falha "testes/entrega-unica.py"
 
 passo "JSON"
 jq empty agentes/claude/hooks.json || falha "hooks.json"
