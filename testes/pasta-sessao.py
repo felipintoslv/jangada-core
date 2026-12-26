@@ -2,8 +2,9 @@
 """Leitores dos registros de sessão com e sem sessoes/, em pasta temporária.
 
 Compatibilidade usa só agentes/ e passa também no código anterior ao módulo
-nucleo/pasta_sessao.py. As demais classes montam sessoes/ à mão: nada no Core
-cria essa pasta ainda. A limpeza é testada em testes/retencao.py.
+nucleo/pasta_sessao.py. As demais classes montam sessoes/ à mão, menos a
+Mudancas, que testa quem cria, desfaz e encerra a pasta. A limpeza é testada
+em testes/retencao.py.
 """
 
 import ambiente
@@ -28,6 +29,7 @@ import confianca  # noqa: E402
 import consultas  # noqa: E402
 import contexto  # noqa: E402
 import observacao  # noqa: E402
+import pasta_sessao  # noqa: E402
 import projetos  # noqa: E402
 import rodadas  # noqa: E402
 import sessoes  # noqa: E402
@@ -611,6 +613,145 @@ class ListaDeSessoes(Base):
     def test_campo_fora_do_contrato_na_consulta_estrita(self):
         self.nova('x', mensagem=[1])
         self.assertRaises(ValueError, self.selecionar, True)
+
+
+
+class Mudancas(Base):
+    MORTO = ['false']
+
+    def setUp(self):
+        super().setUp()
+        remendo = patch.dict(os.environ)
+        remendo.start()
+        self.addCleanup(remendo.stop)
+        os.environ.pop('JANGADA_ISOLADO', None)
+        self.encerradas = self.estado / 'encerradas'
+        self.fora = self.tmp / 'fora'
+        self.fora.mkdir()
+        (self.fora / 'a').write_text('fora')
+
+    def encerrar(self, prazo=0, conferencia='', tmux=None):
+        return Path(pasta_sessao.encerrar(self.estado, 'x', prazo, conferencia, tmux or self.MORTO))
+
+    def intacta(self, erro, *args, **kw):
+        ino = os.lstat(self.sessoes / 'x').st_ino
+        with self.assertRaises(erro):
+            self.encerrar(*args, **kw)
+        self.assertEqual(os.lstat(self.sessoes / 'x').st_ino, ino)
+        self.assertEqual(list(self.encerradas.glob('*')), [])
+
+    def test_cria_exclusiva_e_so_para_o_dono(self):
+        self.assertRegex(pasta_sessao.criar(self.estado, 'x'), r'^[0-9]+:[0-9]+$')
+        for pasta in (self.sessoes, self.sessoes / 'x'):
+            self.assertEqual(pasta.stat().st_mode & 0o7777, 0o700)
+        for por in (lambda p: None, lambda p: (p.rmdir(), p.symlink_to(self.fora)),
+                    lambda p: (p.unlink(), p.write_text('')), lambda p: (p.unlink(), p.symlink_to('ausente'))):
+            por(self.sessoes / 'x')
+            self.assertRaises(OSError, pasta_sessao.criar, self.estado, 'x')
+        self.assertEqual(os.listdir(self.fora), ['a'])
+
+    def test_nao_cria_por_link_nem_no_isolamento(self):
+        self.sessoes.symlink_to(self.fora)
+        self.assertRaises(OSError, pasta_sessao.criar, self.estado, 'x')
+        self.sessoes.unlink()
+        for nome in ('', '.', '..', 'a/b', '../x'):
+            self.assertRaises(ValueError, pasta_sessao.criar, self.estado, nome)
+        os.environ['JANGADA_ISOLADO'] = '1'
+        self.assertRaises(ValueError, pasta_sessao.criar, self.estado, 'x')
+        self.assertEqual(os.listdir(self.fora), ['a'])
+        self.assertFalse(self.sessoes.exists())
+
+    def test_desfaz_so_a_que_criou(self):
+        criada = pasta_sessao.criar(self.estado, 'x')
+        fechada = self.sessoes / 'x/fechada'
+        fechada.mkdir()
+        (self.sessoes / 'x/link').symlink_to(self.fora)
+        (fechada / 'sai').symlink_to(self.fora / 'a')
+        fechada.chmod(0)
+        pasta_sessao.desfazer(self.estado, 'x', criada)
+        self.assertEqual(os.listdir(self.sessoes), [])
+        self.assertEqual((self.fora / 'a').read_text(), 'fora')
+        pasta_sessao.desfazer(self.estado, 'x', criada)
+        # Troca com as duas no disco: o inode não é reaproveitado.
+        criada = pasta_sessao.criar(self.estado, 'x')
+        (self.sessoes / 'x').rename(self.sessoes / 'y')
+        for por in (lambda p: p.mkdir(), lambda p: (p.rmdir(), p.symlink_to('y'))):
+            por(self.sessoes / 'x')
+            self.assertRaises(ValueError, pasta_sessao.desfazer, self.estado, 'x', criada)
+            self.assertTrue(os.path.lexists(self.sessoes / 'x'))
+        self.assertTrue((self.sessoes / 'y').is_dir())
+
+    def test_encerra_pelo_nome_sem_ler_o_conteudo(self):
+        self.nova('x')
+        pasta = self.sessoes / 'x'
+        (pasta / 'x.json').unlink()
+        os.mkfifo(pasta / 'x.json')
+        (pasta / 'link').symlink_to(self.fora)
+        (pasta / 'fechada').mkdir(mode=0)
+        ino = pasta.stat().st_ino
+        pasta.chmod(0o500)
+        destino = self.encerrar()
+        self.addCleanup((destino / 'fechada').chmod, 0o700)
+        self.assertEqual(destino.stat().st_ino, ino)
+        self.assertRegex(destino.name, r'^x\.[0-9]{8}-[0-9]{6}-[0-9]+$')
+        self.assertEqual(self.encerradas.stat().st_mode & 0o7777, 0o700)
+        self.assertTrue((destino / 'link').is_symlink())
+        self.assertEqual(os.listdir(self.sessoes), [])
+        pasta_sessao.criar(self.estado, 'x')
+
+    def test_nao_encerra_viva_em_uso_ou_isolada(self):
+        self.nova('x')
+        self.intacta(ValueError, tmux=['true'])
+        travas = self.estado / 'revisoes/.travas'
+        for alvo in (travas / 'x.lock', self.sessoes / 'x'):
+            fd = os.open(alvo, os.O_RDONLY)
+            pasta_sessao.fcntl.flock(fd, pasta_sessao.fcntl.LOCK_EX)
+            with patch.object(pasta_sessao.time, 'sleep', lambda _: None), \
+                    patch.object(pasta_sessao.time, 'monotonic', iter(range(0, 1000, 5)).__next__):
+                self.intacta(pasta_sessao.Ocupada)
+            os.close(fd)
+        (travas / 'x.lock.d').mkdir()
+        self.intacta(pasta_sessao.Ocupada)
+        (travas / 'x.lock.d').rmdir()
+        os.environ['JANGADA_ISOLADO'] = '1'
+        self.intacta(ValueError)
+        del os.environ['JANGADA_ISOLADO']
+        self.encerrar()
+
+    def test_nao_encerra_registro_que_mudou(self):
+        self.nova('x', desde='d1', estado='concluido')
+        self.intacta(pasta_sessao.Mudou, conferencia='{"desde": "d2"}')
+        self.intacta(pasta_sessao.Mudou, conferencia='{"desde": "d1", "estado": "trabalhando"}')
+        self.encerrar(conferencia='{"desde": "d1", "estado": "concluido"}')
+
+    def test_link_no_caminho_nao_e_seguido(self):
+        self.sessoes.mkdir()
+        (self.sessoes / 'x').symlink_to(self.fora)
+        self.intacta(OSError)
+        (self.sessoes / 'x').unlink()
+        self.nova('x')
+        self.encerradas.rmdir()
+        self.encerradas.symlink_to(self.fora)
+        self.assertRaises(OSError, self.encerrar)
+        self.assertTrue((self.sessoes / 'x').is_dir())
+        self.assertEqual(os.listdir(self.fora), ['a'])
+
+    def test_nao_encerra_nem_desfaz_pasta_montada(self):
+        if subprocess.run(['bwrap', '--dev-bind', '/', '/', 'true'], capture_output=True, check=False).returncode:
+            self.skipTest('bwrap não cria namespace aqui')
+        criada = pasta_sessao.criar(self.estado, 'x')
+        (self.sessoes / 'x/sub').mkdir()
+        for origem in ('x', 'x/sub'):
+            with subprocess.Popen(['bwrap', '--dev-bind', '/', '/', '--bind', str(self.sessoes / origem), str(self.fora),
+                                   'sh', '-c', 'echo pronto; read x'], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+                self.assertEqual(p.stdout.readline(), b'pronto\n')
+                self.intacta(ValueError)
+                with patch.object(pasta_sessao, 'montada', lambda alvo, _, real=pasta_sessao.montada: real(alvo, 0)):
+                    self.assertRaises(ValueError, pasta_sessao.desfazer, self.estado, 'x', criada)
+                self.assertTrue((self.sessoes / 'x/sub').is_dir())
+                p.stdin.close()
+        self.encerrar(prazo=3)
+        self.assertEqual(os.listdir(self.sessoes), [])
 
 
 if __name__ == '__main__':

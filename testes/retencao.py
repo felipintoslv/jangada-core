@@ -18,6 +18,7 @@ import os
 import pty
 import select
 import shutil
+import stat
 import signal
 import subprocess
 import sys
@@ -1853,6 +1854,98 @@ class IgualABase(Base):
     def test_limpar_orfaos_e_lista_iguais_a_base(self):
         self.fabricar()
         self.assertEqual(self.saida(), BASE.read_text())
+
+
+
+class Encerradas(Base):
+    """encerradas/SESSAO.DATA-HORA-PID, com o que o agente deixou dentro."""
+    PASTA = 'encerradas/antiga.20260101-100000-1'
+
+    def setUp(self):
+        super().setUp()
+        self.gravar(self.PASTA + '/antiga.json', '{}')
+        self.gravar(self.PASTA + '/implementacoes/x/a.txt')
+        self.addCleanup(self.liberar)
+
+    def liberar(self):
+        for raiz, pastas, _ in os.walk(self.estado):
+            for nome in pastas:
+                caminho = os.path.join(raiz, nome)
+                if not os.path.islink(caminho):
+                    os.chmod(caminho, 0o700)
+
+    def test_segue_as_provas_e_o_prazo(self):
+        self.envelhecer()
+        self.aplicar()
+        self.assertTrue(self.existe(self.PASTA), 'sem prova')
+        self.encerrada('antiga', dias=20)
+        self.envelhecer()
+        self.aplicar()
+        self.assertTrue(self.existe(self.PASTA), 'antes do prazo')
+        self.aplicar(dias=10)
+        self.assertFalse(self.existe(self.PASTA))
+        self.assertIn(self.PASTA, json.dumps(self.registros()))
+
+    def test_todas_as_do_mesmo_nome_e_nenhuma_de_outro(self):
+        self.gravar('encerradas/antiga.20260102-100000-2/antiga.json', '{}')
+        for nome in ('antiga-b.20260101-100000-1', 'antiga.x.20260101-100000-1', 'antiga', 'antiga.20260101-100000'):
+            self.gravar(f'encerradas/{nome}/x.json', '{}')
+        self.encerrada('antiga')
+        self.envelhecer()
+        self.aplicar()
+        self.assertEqual(sorted(os.listdir(self.estado / 'encerradas')),
+                         ['antiga', 'antiga-b.20260101-100000-1', 'antiga.20260101-100000', 'antiga.x.20260101-100000-1'])
+
+    def test_subpasta_fechada_link_e_fifo_nao_travam_nem_saem_do_escopo(self):
+        pasta = self.estado / self.PASTA
+        (pasta / 'link').symlink_to(self.fora / 'pasta')
+        (pasta / 'arquivo').symlink_to(self.fora / 'alvo.txt')
+        os.mkfifo(pasta / 'fifo')
+        modos = (0o000, 0o100, 0o300, 0o400, 0o500)
+        for i in range(len(modos)):
+            funda = pasta / f'fechada{i}/dentro'
+            funda.mkdir(parents=True)
+            (funda / 'a').write_text('x')
+            (funda / 'sai').symlink_to(self.fora / 'pasta')
+        self.encerrada('antiga')
+        self.envelhecer()
+        for i, modo in enumerate(modos):
+            os.chmod(pasta / f'fechada{i}/dentro', modo)
+            os.chmod(pasta / f'fechada{i}', modo)
+        fora = retrato(self.fora)
+        unidades = retencao.medir_todas(self.abrir())
+        self.assertEqual([u.get('motivo') for u in unidades if u['partes'] == ('encerradas',)], ['elegivel'])
+        self.assertEqual(stat.S_IMODE(os.lstat(pasta / 'fechada0').st_mode), 0, 'a listagem não muda permissão')
+        _, erro = self.aplicar()
+        self.assertEqual(erro, '')
+        self.assertFalse(self.existe(self.PASTA))
+        self.assertEqual(retrato(self.fora), fora)
+
+    def test_link_no_lugar_da_pasta_fica(self):
+        shutil.rmtree(self.estado / self.PASTA)
+        (self.estado / self.PASTA).symlink_to(self.fora / 'pasta')
+        self.encerrada('antiga')
+        self.envelhecer()
+        fora = retrato(self.fora)
+        self.aplicar()
+        self.assertTrue(self.existe(self.PASTA))
+        self.assertEqual(retrato(self.fora), fora)
+
+    def test_reaberta_com_o_mesmo_nome_mantem_a_anterior(self):
+        self.encerrada('antiga')
+        self.gravar('sessoes/antiga/antiga.json', '{"sessao": "antiga"}')
+        self.envelhecer()
+        self.aplicar()
+        self.assertTrue(self.existe(self.PASTA))
+        self.assertTrue(self.existe('sessoes/antiga/antiga.json'))
+
+    def test_pasta_encerrada_e_rastro_do_revisor(self):
+        """Sessão que se chama como a pasta do revisor de outra: o dono fica em dúvida."""
+        self.encerrada('antiga')
+        self.gravar('encerradas/revisao-codex-antiga.20260101-100000-1/a.json', '{}')
+        self.envelhecer()
+        self.aplicar()
+        self.assertTrue(self.existe('codex/revisao-codex-antiga'))
 
 
 if __name__ == '__main__':
