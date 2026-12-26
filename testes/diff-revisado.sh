@@ -237,6 +237,17 @@ raiz_com_trocas() {
   conferir "a entrega é integrada ($rc)" test "$rc" = 0 -a "$(git -C "$raiz" rev-parse main)" = "$(g rev-parse HEAD)"
   conferir "as trocas do dono ficam" test -n "$(git -C "$raiz" for-each-ref refs/replace)" -a -s "$raiz/.git/info/grafts"
 }
+# Raiz que já empresta objetos: o clone tem cópia e não enxerga a base nova.
+base_fora_do_clone() {
+  raiz_nova "$nome-origem"; local origem="$raiz" nova; raiz="$projetos/$nome"
+  git clone -q -s "$origem" "$raiz"; abrir clone; gravar entrega.txt x entrega
+  pasta="$raiz" gravar base.txt nova "base nova"; nova="$(git -C "$raiz" rev-parse main)"
+  conferir "a base nova não está no clone" test -z "$(g cat-file -t "$nova" 2>/dev/null)"
+  validar; conferir "a entrega é revisada ($rc)" test "$rc" = 0
+  fim --integrar; conferir "o ramo é refeito sobre a base" grep -q "o rebase mudou" "$FALSO_DIR/saida"
+  validar; resposta=s; fim --integrar
+  conferir "a entrega refeita é integrada ($rc)" test "$rc" = 0 -a "$(git -C "$raiz" rev-parse main~1)" = "$nova"
+}
 raiz_rasa() {
   raiz_nova "$nome-origem"; local origem="$raiz"; raiz="$projetos/$nome"
   git clone -q --depth 1 "file://$origem" "$raiz"; abrir clone; gravar entrega.txt x entrega
@@ -314,7 +325,7 @@ casos=(ataque_replace_base ataque_replace_meio ataque_replace_direto ataque_graf
   ataque_commit_graph ataque_objeto_da_base ataque_assume_unchanged ataque_skip_worktree ataque_skip_worktree_direto
   ataque_tempos_do_indice atributos_e_exclude ataque_aprovacao_antiga aprovacao_honesta_encurta
   fim_mostra_o_commit_escondido fim_ve_que_a_base_andou fim_lista_o_que_se_perde fim_lista_o_arquivo_marcado fim_recusa_shallow
-  raiz_com_trocas raiz_rasa
+  raiz_com_trocas base_fora_do_clone raiz_rasa
   honesto_commit_clone honesto_commit_worktree honesto_commit_direto honesto_solto_clone honesto_solto_worktree honesto_solto_direto
   honesto_novos_clone honesto_novos_worktree honesto_novos_direto honesto_tudo_clone honesto_esparso
   honesto_submodulo honesto_filtro)
