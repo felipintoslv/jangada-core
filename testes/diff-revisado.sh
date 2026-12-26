@@ -4,7 +4,8 @@
 # info/grafts, shallow, commit-graph, objeto solto, índice) para tirar um
 # arquivo da revisão: ou o revisor falso recebe o arquivo, ou o comando recusa.
 # A segunda parte confere que o diff de quem não mexeu em nada é, byte a byte, o
-# do git na própria pasta.
+# do git na própria pasta. A matriz compara os dois comandos com um clone novo do
+# mesmo commit que recebeu os arquivos da pasta.
 #
 # Cada caso tem repositório, sessão e revisor próprios e roda ao lado dos outros.
 #
@@ -191,8 +192,8 @@ ataque_assume_unchanged() { ataque_marca --assume-unchanged; }
 ataque_skip_worktree() { ataque_marca --skip-worktree; }
 ataque_skip_worktree_direto() { ataque_marca --skip-worktree direto; }
 # Entrada do índice com os tempos do arquivo trocado e o blob do antigo.
-ataque_tempos_do_indice() {
-  entrega clone; local certo; certo="$(g rev-parse HEAD:um.txt)"
+forjar_tempos() {
+  local certo; certo="$(g rev-parse HEAD:um.txt)"
   echo "texto trocado sem commit" >>"$pasta/um.txt"; touch -d '2020-01-01' "$pasta/um.txt"; g add um.txt
   python3 -I - "$pasta/.git/index" "$(g rev-parse :um.txt)" "$certo" <<'PY'
 import hashlib, sys
@@ -200,7 +201,9 @@ d = open(sys.argv[1], "rb").read()[:-20].replace(bytes.fromhex(sys.argv[2]), byt
 open(sys.argv[1], "wb").write(d + hashlib.sha1(d).digest())
 PY
   conferir "o git da pasta não vê a mudança" test -z "$(g status --porcelain)"
-  validar; recebeu_tudo
+}
+ataque_tempos_do_indice() {
+  entrega clone; forjar_tempos; validar; recebeu_tudo
   conferir "o revisor recebe a mudança" grep -qxF "+texto trocado sem commit" "$FALSO_DIR/pedido"
 }
 # O que não esconde nada do commit: o diff sai da foto, sem os atributos do
@@ -328,9 +331,70 @@ fim_lista_o_arquivo_marcado() {
     bash -c '[ "$1" = 1 ] && grep -qx " M um.txt" "$2" && test -d "$3"' _ "$rc" "$FALSO_DIR/saida" "$pasta/.git"
   conferir "o índice do clone fica como estava" test "$(g ls-files -v um.txt)" = "h um.txt"
 }
+fim_ve_os_tempos_forjados() {
+  entrega clone; validar; conferir "a entrega é aprovada ($rc)" recebeu
+  forjar_tempos; resposta=s; fim --integrar
+  conferir "o --integrar recusa ($rc)" bash -c '[ "$1" = 1 ] && grep -qx " M um.txt" "$2" && grep -q "tem alterações sem commit" "$2"' _ "$rc" "$FALSO_DIR/saida"
+  conferir "a base não anda" test "$(git -C "$raiz" rev-parse main)" = "$base"
+  resposta=""; fim
+  conferir "o encerramento mostra a alteração, e nada é feito ($rc)" \
+    bash -c '[ "$1" = 1 ] && grep -qx " M um.txt" "$2" && test -d "$3"' _ "$rc" "$FALSO_DIR/saida" "$pasta/.git"
+}
+# Árvore de HEAD trocada por uma que já tem o arquivo só posto no índice.
+fim_ve_a_arvore_trocada() {
+  entrega clone; echo x >"$pasta/so-no-indice.txt"; g add so-no-indice.txt; local certa falsa
+  certa="$(objeto_solto "$(g rev-parse 'HEAD^{tree}')")"; falsa="$(objeto_solto "$(g write-tree)")"; rm -f "$certa"; cp "$falsa" "$certa"
+  conferir "o git da pasta não vê o arquivo" test -z "$(g status --porcelain)"
+  fim; conferir "nada é feito ($rc)" bash -c '[ "$1" = 1 ] && grep -q "o git status falhou" "$2" && test -d "$3"' _ "$rc" "$FALSO_DIR/saida" "$pasta/.git"
+}
+fim_com_indice_ilegivel() {
+  entrega clone; echo x >>"$pasta/um.txt"; echo lixo >"$pasta/.git/index"; fim
+  conferir "nada é feito ($rc)" bash -c '[ "$1" = 1 ] && grep -q "o git status falhou" "$2" && test -d "$3"' _ "$rc" "$FALSO_DIR/saida" "$pasta/.git"
+  fim --integrar; conferir "o --integrar recusa ($rc)" bash -c '[ "$1" = 1 ] && grep -q "tem alterações sem commit" "$2"' _ "$rc" "$FALSO_DIR/saida"
+}
+# Entrega limpa com o que pareceria mudado a quem só relê os arquivos: tempos
+# novos, CRLF anterior ao atributo, links, submódulo vazio e sparse-checkout.
+fim_sem_pendencia_falsa() {
+  local sub="$projetos/$nome-sub"; raiz="$sub"; pasta="$sub"; git init -q -b main "$sub"; gravar s.txt s s
+  raiz_nova "$nome"; mkdir "$raiz/a" "$raiz/b"; printf 'a\r\n' >"$raiz/a/crlf.bat"; ln -s a "$raiz/link"; ln -s nada "$raiz/quebrado"
+  echo b >"$raiz/b/f"; echo gerado >"$raiz/b/.gitignore"; g -c protocol.file.allow=always submodule --quiet add "$sub" sub
+  g add -A; g commit -q -m mais; printf '*.bat text eol=crlf\n' >"$raiz/.gitattributes"; g add -A; g commit -q -m atributos
+  abrir clone; g sparse-checkout set a; mkdir -p "$pasta/b"; echo x >"$pasta/b/gerado"; gravar entrega.txt x entrega
+  conferir "o arquivo fora do cone falta" test ! -e "$pasta/b/f"
+  touch -d '2021-01-01' "$pasta/a/crlf.bat"; g update-index -q --refresh; cp -p "$pasta/a/crlf.bat" "$FALSO_DIR/c"; mv "$FALSO_DIR/c" "$pasta/a/crlf.bat"
+  validar; conferir "a entrega é aprovada ($rc)" test "$rc" = 0
+  resposta=s; fim --integrar; conferir "integra ($rc)" test "$rc" = 0 -a "$(git -C "$raiz" rev-parse main)" = "$(g rev-parse HEAD)"
+  resposta=""; fim; conferir "encerra sem perguntar" bash -c '! grep -q "não salvas\|status falhou" "$1"' _ "$FALSO_DIR/saida"
+  # Numa sessão isolada o arquivamento é recusado, e o clone fica.
+  [[ -e /tmp/.jangada-sem-autoridade ]] || conferir "o clone sai ($rc)" test "$rc" = 0 -a ! -e "$pasta"
+}
 fim_recusa_shallow() {
   entrega clone; echo "$ponta" >"$pasta/.git/shallow"; fim --integrar
   conferir "recusa com o motivo ($rc)" bash -c '[ "$1" = 1 ] && grep -q "shallow corta a história" "$2"' _ "$rc" "$FALSO_DIR/saida"
+}
+
+# Permissão mudada sem commit, sozinha e com o conteúdo, e arquivo que virou link.
+modo_sem_commit() { # core.fileMode
+  raiz_nova "$nome"; echo x >"$raiz/exec.txt"; chmod +x "$raiz/exec.txt"; g add -A; g commit -q -m exec; abrir clone
+  g config core.fileMode "$1"; chmod +x "$pasta/um.txt" "$pasta/dois.txt"; chmod -x "$pasta/exec.txt"; echo mais >>"$pasta/dois.txt"
+  ln -sf um.txt "$pasta/tres.txt"; validar
+  conferir "o conteúdo e o link chegam ao revisor ($rc)" bash -c 'grep -qx "+mais" "$1" && grep -qx "new file mode 120000" "$1"' _ "$FALSO_DIR/pedido"
+  sed -n '/^diff --git/h; /^new mode/{G;s/\n.* b\// /;p}' "$FALSO_DIR/pedido" >"$FALSO_DIR/modos"
+}
+modo_com_filemode() {
+  modo_sem_commit true
+  conferir "as três permissões chegam ao revisor: $(paste -sd, "$FALSO_DIR/modos")" \
+    test "$(paste -sd, "$FALSO_DIR/modos")" = "new mode 100755 dois.txt,new mode 100644 exec.txt,new mode 100755 um.txt"
+}
+modo_sem_filemode() { modo_sem_commit false; conferir "a permissão não conta, como no git" test ! -s "$FALSO_DIR/modos"; }
+
+# Dentro do isolamento só o atendente revisa: sem ele, nada é criado.
+isolado_sem_atendente() {
+  entrega clone; export XDG_STATE_HOME="$FALSO_DIR/estado"; mkdir -p "$XDG_STATE_HOME"
+  JANGADA_ISOLADO=1 JANGADA_VALIDAR_SOQUETE="$FALSO_DIR/nenhum" validar
+  conferir "diz que está indisponível ($rc)" bash -c '[ "$1" = 1 ] && grep -q "indisponível; peça ao coordenador" "$2"' _ "$rc" "$FALSO_DIR/saida"
+  JANGADA_ISOLADO=1 validar --metricas; conferir "o --metricas responde ($rc)" test "$rc" = 0
+  conferir "sem espelho, foto nem pedido" test -z "$(find "$XDG_STATE_HOME" -name espelhos -o -name fotos)" -a ! -e "$FALSO_DIR/pedido"
 }
 
 # A raiz do dono com trocas próprias: revisão e integração vão até o fim.
@@ -427,12 +491,147 @@ honesto_filtro() {
   abrir direto; echo mais >>"$pasta/b.cx"; igual_ao_git "$base"
 }
 
-casos=(ataque_replace_base ataque_replace_meio ataque_replace_direto ataque_grafts ataque_shallow_clone ataque_shallow_direto
+# A matriz: um arquivo por combinação de base (texto, executável, CRLF anterior ao
+# atributo), modo, tipo, conteúdo, marca, tempos e git add, na pasta de uma sessão.
+# "referencia" monta o que os dois comandos têm de dizer: um clone novo do mesmo
+# commit em que se grava só o que difere, com git status, git add -A e write-tree.
+cat >"$tmp/matriz.py" <<'PY'
+import hashlib, itertools, os, shutil, struct, subprocess, sys
+acao, pasta, esparso, filemode = sys.argv[1], sys.argv[2], sys.argv[3] == "sim", sys.argv[4] == "true"
+def git(*args, dados=None, onde=None):
+    return subprocess.run(["git", "-C", onde or pasta, *args], input=dados, check=True, stdout=subprocess.PIPE).stdout
+def nomes(lista): return b"".join(os.fsencode(n) + b"\0" for n in lista)
+class Caso:
+    def __init__(self, dir, base, forma, marca, tempo, add):
+        self.base, (self.tipo, self.conteudo, self.modo), self.marca, self.tempo, self.add = base, forma, marca, tempo, add
+        self.nome = f"{dir}/" + "_".join([base, *forma, marca, tempo, add]) + (".bat" if base == "crlf" else ".txt")
+    def bytes(self, texto): return (texto + ("\r\n" if self.base == "crlf" else "\n")).encode()
+    def exec(self): return (self.base == "exec") != (self.modo == "chmod")
+formas = [("arquivo", c, m) for c in ("igual", "mesmotamanho", "maior") for m in ("mesmo", "chmod")]
+formas += [(t, "-", "mesmo") for t in ("link", "ausente", "pasta")]
+casos = [Caso(*x) for x in itertools.product(["dentro", "fora"] if esparso else ["dentro"], ["texto", "exec", "crlf"], formas,
+         ["semmarca", "assume", "skip"], ["real", "forjado"], ["semadd", "comadd"])]
+def gravar(raiz, nome, dados, executavel):
+    alvo = os.path.join(raiz, nome); os.makedirs(os.path.dirname(alvo), exist_ok=True)
+    with open(alvo, "wb") as f: f.write(dados)
+    os.chmod(alvo, 0o755 if executavel else 0o644)
+def tirar(alvo):
+    if os.path.isdir(alvo) and not os.path.islink(alvo): shutil.rmtree(alvo)
+    elif os.path.lexists(alvo): os.unlink(alvo)
+
+if acao == "base":
+    for c in casos: gravar(pasta, c.nome, c.bytes("linha"), c.base == "exec")
+    gravar(pasta, "ignorado-rastreado", b"x\n", False)
+elif acao == "pasta":
+    comadd = [c for c in casos if c.add == "comadd"]
+    for c in comadd: gravar(pasta, c.nome, c.bytes("meio"), c.exec())
+    gravar(pasta, "ignorado-novo", b"x\n", False)
+    git("add", "--sparse", "-f", "--pathspec-from-file=-", "--pathspec-file-nul", dados=nomes([c.nome for c in comadd] + ["ignorado-novo"]))
+    git("rm", "-q", "--cached", "ignorado-rastreado")
+    for c in casos:
+        alvo = os.path.join(pasta, c.nome)
+        if c.tipo == "arquivo":
+            # O arquivo que só muda de modo, ou nada, fica com os tempos que tinha.
+            if c.conteudo == "igual" and c.add == "semadd" and os.path.exists(alvo): os.chmod(alvo, 0o755 if c.exec() else 0o644)
+            else: gravar(pasta, c.nome, c.bytes({"igual": "linha", "mesmotamanho": "LINHA", "maior": "linha maior"}[c.conteudo]), c.exec())
+        else:
+            tirar(alvo); os.makedirs(os.path.dirname(alvo), exist_ok=True)
+            if c.tipo == "link": os.symlink("linha", alvo)
+            if c.tipo == "pasta": gravar(pasta, c.nome + "/g", b"g\n", False)
+        if os.path.lexists(alvo) and c.tempo == "forjado": os.utime(alvo, (1577836800, 1577836800), follow_symlinks=False)
+    git("update-index", "-z", "--no-skip-worktree", "--stdin", dados=nomes(c.nome for c in casos if c.marca != "skip"))
+    for marca, opcao in (("assume", "--assume-unchanged"), ("skip", "--skip-worktree")):
+        git("update-index", "-z", opcao, "--stdin", dados=nomes(c.nome for c in casos if c.marca == marca))
+    # Grava na entrada os tempos do arquivo que está na pasta, com o blob antigo.
+    forjados = {os.fsencode(c.nome) for c in casos if c.tempo == "forjado"}
+    arquivo = os.path.join(pasta, ".git/index"); d = bytearray(open(arquivo, "rb").read()[:-20])
+    versao, total = struct.unpack(">II", d[4:12]); assert versao in (2, 3)
+    p = 12
+    for _ in range(total):
+        n = p + (64 if d[p + 60] & 0x40 else 62); fim = d.index(b"\0", n); nome = bytes(d[n:fim])
+        if nome in forjados:
+            forjados.discard(nome); alvo = os.path.join(os.fsencode(pasta), nome)
+            if os.path.lexists(alvo):
+                s = os.lstat(alvo); m = 0xffffffff
+                d[p:p + 24] = struct.pack(">6I", s.st_ctime_ns // 10**9 & m, s.st_ctime_ns % 10**9, s.st_mtime_ns // 10**9 & m,
+                                          s.st_mtime_ns % 10**9, s.st_dev & m, s.st_ino & m)
+                d[p + 28:p + 40] = struct.pack(">3I", s.st_uid, s.st_gid, s.st_size & m)
+        p = p + ((fim - p + 8) & ~7)
+    assert not forjados
+    open(arquivo, "wb").write(d + hashlib.sha1(d).digest())
+elif acao == "referencia":
+    destino, saida, base = sys.argv[5:8]
+    git("clone", "-q", pasta, destino, onde="/"); git("config", "core.fileMode", "true" if filemode else "false", onde=destino)
+    def visto(raiz, nome):
+        a = os.path.join(raiz, nome)
+        if os.path.islink(a): return ("link", os.readlink(a))
+        if os.path.isdir(a): return ("pasta",)
+        if not os.path.exists(a): return None
+        return ("arquivo", open(a, "rb").read(), filemode and bool(os.stat(a).st_mode & 0o100))
+    for c in casos:
+        novo, velho = visto(pasta, c.nome), visto(destino, c.nome); alvo = os.path.join(destino, c.nome)
+        # Exceção "fora do cone": ausente com skip-worktree, sob sparse-checkout, não foi
+        # apagado, e vale o que o índice tem.
+        if novo is None and c.marca == "skip" and esparso:
+            if c.add == "comadd": gravar(destino, c.nome, c.bytes("meio"), c.base == "exec")
+            continue
+        # Exceção "CRLF reaberto": depois de um git add, o git normaliza o arquivo mesmo igual ao da base.
+        reaberto = c.base == "crlf" and c.add == "comadd" and c.tipo == "arquivo"
+        if novo == velho and not reaberto: continue
+        if c.tipo == "arquivo" and novo[:2] == velho[:2] and not reaberto: os.chmod(alvo, os.stat(os.path.join(pasta, c.nome)).st_mode); continue
+        tirar(alvo)
+        if c.tipo == "arquivo": gravar(destino, c.nome, novo[1], c.exec() if filemode else c.base == "exec")
+        if c.tipo == "link": os.symlink(novo[1], alvo)
+        if c.tipo == "pasta": gravar(destino, c.nome + "/g", b"g\n", False)
+    # Exceção "só no índice": o que o git add -f e o git rm --cached decidiram sobre arquivo ignorado.
+    gravar(destino, "ignorado-novo", b"x\n", False)
+    git("add", "-f", "ignorado-novo", onde=destino); git("rm", "-q", "--cached", "ignorado-rastreado", onde=destino)
+    pendentes = {l[3:].split(b" -> ")[0] for l in git("status", "--porcelain", "--no-renames", "-z", onde=destino).split(b"\0") if l}
+    # Exceção "só no índice", no encerramento: o conteúdo intermediário do git add some com o clone.
+    pendentes |= {os.fsencode(c.nome) for c in casos if c.add == "comadd"}
+    git("-c", "core.safecrlf=false", "add", "-A", onde=destino)
+    open(saida + ".pendentes", "wb").write(b"".join(sorted({b"/".join(p.split(b"/")[:2]) + b"\n" for p in pendentes})))
+    open(saida + ".arvore", "wb").write(git("write-tree", onde=destino))
+    open(saida + ".nomes", "wb").write(git("diff", "--cached", "--no-renames", "--name-only", base, onde=destino))
+PY
+matriz() { # sparse-checkout, core.fileMode
+  local ref="$FALSO_DIR/ref" espelho antes; raiz_nova "$nome"
+  python3 -I "$tmp/matriz.py" base "$raiz" "$1" "$2"; g add -A; g commit -q -m casos
+  printf '*.bat text eol=crlf\n' >"$raiz/.gitattributes"; printf 'ignorado-*\n' >"$raiz/.gitignore"; g add -A; g commit -q -m atributos
+  abrir clone; g config core.fileMode "$2"; [[ "$1" != sim ]] || g sparse-checkout set dentro
+  python3 -I "$tmp/matriz.py" pasta "$pasta" "$1" "$2" && python3 -I "$tmp/matriz.py" referencia "$pasta" "$1" "$2" "$FALSO_DIR/clone" "$ref" "$base" \
+    || { falha "a matriz não foi montada"; return; }
+  antes="$(cd "$pasta/.git" && { find . -printf '%p %T@\n' | sort; sha256sum index; } | sha256sum)"
+  JANGADA_VALIDAR_DIFF_MAX=9000000 validar; conferir "o validar vai até o fim ($rc)" test "$rc" = 0
+  espelho="$(bash -c 'source "$1/bin/jangada-config"; jangada_espelho "$2/.git"' _ "$repo_jangada" "$raiz")"
+  GIT_ALTERNATE_OBJECT_DIRECTORIES="$espelho/objects" git -C "$FALSO_DIR/clone" diff-tree -r --no-renames "$(cat "$ref.arvore")" \
+    "$(git --git-dir="$espelho" rev-parse "refs/jangada/$(printf %s "$s" | sha256sum | cut -c1-16)/candidato^{tree}")" >"$FALSO_DIR/divergencia" 2>&1
+  conferir "o candidato é a árvore do clone novo: $(wc -l <"$FALSO_DIR/divergencia") divergência(s) $(head -n 3 "$FALSO_DIR/divergencia")" \
+    test ! -s "$FALSO_DIR/divergencia"
+  conferir "o pedido cita todo arquivo mudado ($(wc -l <"$ref.nomes"))" python3 -I -c 'import sys
+pedido = open(sys.argv[1], "rb").read(); nomes = open(sys.argv[2], "rb").read().splitlines()
+sys.exit(not nomes or any(n not in pedido for n in nomes))' "$FALSO_DIR/pedido" "$ref.nomes"
+  # shellcheck disable=SC2016  # avaliado pelo bash de dentro
+  bash -c 'source "$1/bin/jangada-config"; source <(sed -n "/^estado_worktree()/,/^}/p" "$1/bin/jangada-agente-fim"); worktree="$2"; estado_worktree --porcelain' \
+    _ "$repo_jangada" "$pasta" 2>"$FALSO_DIR/saida" | sed 's/^...//; s,/$,,' | cut -d/ -f1,2 | LC_ALL=C sort -u >"$FALSO_DIR/pendentes"
+  diff "$ref.pendentes" "$FALSO_DIR/pendentes" >"$FALSO_DIR/divergencia"
+  conferir "o encerramento lista o mesmo que o clone novo ($(wc -l <"$ref.pendentes")): $(head -n 4 "$FALSO_DIR/divergencia")" test ! -s "$FALSO_DIR/divergencia"
+  conferir "o .git da pasta fica como estava" test "$antes" = "$(cd "$pasta/.git" && { find . -printf '%p %T@\n' | sort; sha256sum index; } | sha256sum)"
+}
+matriz_filemode() { matriz nao true; }
+matriz_sem_filemode() { matriz nao false; }
+matriz_esparsa() { matriz sim true; }
+matriz_esparsa_sem_filemode() { matriz sim false; }
+
+# As matrizes vão primeiro, por serem as mais longas.
+casos=(matriz_esparsa matriz_esparsa_sem_filemode matriz_filemode matriz_sem_filemode ataque_replace_base ataque_replace_meio ataque_replace_direto ataque_grafts ataque_shallow_clone ataque_shallow_direto
   ataque_commit_graph ataque_objeto_da_base ataque_assume_unchanged ataque_skip_worktree ataque_skip_worktree_direto
   ataque_tempos_do_indice atributos_e_exclude ataque_aprovacao_antiga aprovacao_honesta_encurta
   diff_grande_link diff_grande_arquivo atributo_sem_diff atributo_binary atributo_textconv atributo_da_base
   atributo_sem_commit segredo_em_pasta_com_hifen link_nas_verificacoes pasta_vira_link nome_com_barra_no_lintr
   fim_mostra_o_commit_escondido fim_ve_que_a_base_andou fim_lista_o_que_se_perde fim_lista_o_arquivo_marcado fim_recusa_shallow
+  fim_ve_os_tempos_forjados fim_ve_a_arvore_trocada fim_com_indice_ilegivel fim_sem_pendencia_falsa
+  modo_com_filemode modo_sem_filemode isolado_sem_atendente
   raiz_com_trocas base_fora_do_clone raiz_rasa
   honesto_commit_clone honesto_commit_worktree honesto_commit_direto honesto_solto_clone honesto_solto_worktree honesto_solto_direto
   honesto_novos_clone honesto_novos_worktree honesto_novos_direto honesto_tudo_clone honesto_esparso
