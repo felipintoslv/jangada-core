@@ -733,10 +733,33 @@ registrar_consumo_tarefa() {
   jangada_anexar_linha "$arquivo" "$linha" || true
 }
 
+# Roda COMANDO num processo separado, que não cai com a sessão do tmux, com a
+# saída em agentes/NOME. O agente grava em agentes/: a entrada que estiver ali
+# sai, o arquivo é criado de novo com O_EXCL e o processo recebe o descritor já
+# aberto. Falha sem iniciar o processo. Uso: em_separado NOME COMANDO...
+em_separado() {
+  python3 -I -B -c 'import os, subprocess, sys
+pasta = os.path.join(sys.argv[1], "agentes")
+nome = sys.argv[2]
+try:
+    try:
+        os.mkdir(pasta)
+    except FileExistsError:
+        pass
+    pasta_fd = os.open(pasta, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.unlink(nome, dir_fd=pasta_fd)
+    except FileNotFoundError:
+        pass
+    fd = os.open(nome, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=pasta_fd)
+    subprocess.Popen(sys.argv[3:], stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, start_new_session=True)
+except OSError as erro:
+    sys.exit(f"registro do encerramento não criado: {erro}")
+' "$JANGADA_ESTADO" "$@"
+}
+
 if [[ "${JANGADA_SESSAO:-}" == "$s" ]]; then
-  mkdir -p "$JANGADA_ESTADO/agentes"
   registro="$JANGADA_ESTADO/agentes/fim-$s.log"
-  echo "encerrando a partir da própria sessão; registro em $registro"
   # A limpeza em processo separado não tem terminal para a confirmação.
   if ((assinar)); then
     echo "!! a integração ficou sem assinatura; rode jangada-assinar num terminal comum antes do push" >&2
@@ -744,13 +767,12 @@ if [[ "${JANGADA_SESSAO:-}" == "$s" ]]; then
   fi
   export s worktree ramo raiz arq pasta_registros identidade forcar apagar_ramo integrado assinar modo_clone fonte
   export -f limpar registrar_consumo_tarefa apagar_registros identidade_registro
-  if command -v setsid >/dev/null 2>&1; then
-    # shellcheck disable=SC1090,SC2016
-    setsid -f bash -c 'sleep 0.5; source "$1"; limpar' _ "$JANGADA_CORE_PATH/bin/jangada-config" >"$registro" 2>&1
-  else
-    # shellcheck disable=SC1090,SC2016
-    nohup bash -c 'sleep 0.5; source "$1"; limpar' _ "$JANGADA_CORE_PATH/bin/jangada-config" >"$registro" 2>&1 &
+  # shellcheck disable=SC2016
+  if ! em_separado "fim-$s.log" bash -c 'sleep 0.5; source "$1"; limpar' _ "$JANGADA_CORE_PATH/bin/jangada-config"; then
+    echo "nada foi feito; confira $registro e a pasta agentes/, ou encerre de fora da sessão" >&2
+    exit 1
   fi
+  echo "encerrando a partir da própria sessão; registro em $registro"
   exit 0
 fi
 
