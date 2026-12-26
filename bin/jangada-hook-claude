@@ -106,8 +106,10 @@
     if [[ "$pasta" == "$JANGADA_ESTADO/agentes" ]]; then
       mkdir -p "$pasta"
     fi
+    # Devolve 4 quando a sessão tem pergunta aberta ao coordenador: o estado e a
+    # mensagem são os dela, que só o Core muda, de fora.
     atualizar() {
-      local registro anterior projeto
+      local registro anterior projeto mantido=0 feito
       # Conferido de novo sob a trava: outro processo pode ter publicado o
       # registro, ou o encerramento pode tê-lo apagado.
       if ! jangada_registro_existe "$pasta" "$sessao"; then
@@ -127,21 +129,29 @@
       jangada_regravar_registro "$pasta" "$sessao" \
         --arg e "$estado" --arg m "$mensagem" --arg a "$agora" --arg c "$conversa" '
         (if $c != "" then .conversa = $c else . end)
-        | (if $e != "" then .estado = $e | .atualizado = $a else . end)
-        | (if $e != "" and $m != "" then .mensagem = $m else . end)
+        | if .motivo_espera == "pergunta_coordenador" then . else
+            (if $e != "" then .estado = $e | .atualizado = $a else . end)
+            | (if $e != "" and $m != "" then .mensagem = $m else . end)
+          end
       ' || return 1
+      ! jq -e '.motivo_espera == "pergunta_coordenador"' <<<"$registro" >/dev/null 2>&1 || mantido=4
       # Histórico para o painel: só a mudança de estado, porque o PostToolUse
       # repete "trabalhando" a cada ferramenta. Início e fim contam sempre.
       case "$evento" in
         inicio) jangada_registrar_evento "$sessao" "${projeto:-$(basename "${cwd:-$PWD}")}" claude inicio ;;
         fim) [[ -n "$estado" ]] && jangada_registrar_evento "$sessao" "${projeto:-$(basename "${cwd:-$PWD}")}" claude fim ;;
-        *) [[ -n "$estado" && "$estado" != "$anterior" ]] \
+        *) [[ -n "$estado" && "$estado" != "$anterior" ]] && ((!mantido)) \
              && jangada_registrar_evento "$sessao" "${projeto:-$(basename "${cwd:-$PWD}")}" claude "$estado" ;;
       esac
+      feito=$?
+      ((!mantido)) || return 4
+      return "$feito"
     }
-    if jangada_com_trava_dir "$pasta" atualizar; then
-      jangada_avisar_interface estado-sessao
-    fi
+    rc=0
+    jangada_com_trava_dir "$pasta" atualizar || rc=$?
+    ((rc != 0 && rc != 4)) || jangada_avisar_interface estado-sessao
+    # O pedido na janela ainda precisa do aviso; o fim do turno, não.
+    [[ "$rc" != 4 || "$estado" == aguardando ]] || avisar=0
   elif [[ -n "${JANGADA_COORDENADOR:-}" && -z "${JANGADA_ISOLADO:-}" ]]; then
     # Coordenador aberto pelo jangada-coordenador: estado e última linha no
     # registro dele. O /clear e o /compact não mudam o estado, e o lembrete

@@ -222,6 +222,12 @@ def na_lista_p1(comando):
                    for p in partes[2:])
 
 
+def com_pergunta_ao_coordenador(dados):
+    """Quem abre e fecha essa espera é o Core, fora do isolamento: os eventos do
+    agente não mudam o estado enquanto ela dura."""
+    return dados.get('motivo_espera') == 'pergunta_coordenador'
+
+
 def verdadeiro(valor):
     if isinstance(valor, str):
         return valor.lower() not in ('', 'false', '0', 'no', 'nao', 'não')
@@ -312,6 +318,8 @@ def transicao(dados, evento, novo, mensagem='', motivo=''):
     if not conversa_valida(dados.get('conversa')) and conversa_valida(evento.get('conversationId')):
         dados['conversa'] = evento['conversationId']
     dados.pop('ferramenta_pendente', None)
+    if com_pergunta_ao_coordenador(dados):
+        return
     dados.pop('motivo_espera', None)
     dados.update(estado=novo, atualizado=agora())
     if motivo:
@@ -334,7 +342,9 @@ def publicar(sessao, anterior, dados, mensagem=''):
 
 def mudar_estado(estado, sessao, evento, novo, mensagem='', motivo=''):
     feito = alterar(estado, sessao, lambda d: transicao(d, evento, novo, mensagem, motivo))
-    if feito:
+    if feito and com_pergunta_ao_coordenador(feito[1]) and novo != 'aguardando':
+        acao('interface')
+    elif feito:
         publicar(sessao, *feito, mensagem)
 
 

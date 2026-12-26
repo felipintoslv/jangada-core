@@ -66,23 +66,30 @@ exec 3>&1
     concluido) mensagem="${mensagem:-turno concluído}" ;;
     fim) estado=concluido; mensagem="Codex encerrado" ;;
   esac
+  # Devolve 4 quando a sessão tem pergunta aberta ao coordenador: o estado e a
+  # mensagem são os dela, que só o Core muda, de fora.
   atualizar() {
-    local registro anterior projeto
+    local registro anterior projeto mantido=0
     registro="$(jangada_ler_da_sessao "$pasta" "$JANGADA_SESSAO" "$JANGADA_SESSAO.json")" || return 1
     anterior="$(jq -r '.estado // ""' <<<"$registro")"
     projeto="$(jq -r '(.raiz // .dir // "") | split("/") | last // ""' <<<"$registro")"
     jangada_regravar_registro "$pasta" "$JANGADA_SESSAO" --arg e "$estado" --arg m "$mensagem" --arg a "$(jangada_data_iso)" --arg c "$conversa" '
-      .estado = $e | .atualizado = $a | .mensagem = $m
+      if .motivo_espera == "pergunta_coordenador" then . else .estado = $e | .atualizado = $a | .mensagem = $m end
       | if $c != "" then .conversa = $c else . end
     ' || return 1
-    if [[ "$evento" == inicio || "$evento" == fim || "$estado" != "$anterior" ]]; then
+    ! jq -e '.motivo_espera == "pergunta_coordenador"' <<<"$registro" >/dev/null || mantido=4
+    if [[ "$evento" == inicio || "$evento" == fim ]] || { ((!mantido)) && [[ "$estado" != "$anterior" ]]; }; then
       jangada_registrar_evento "$JANGADA_SESSAO" "$projeto" codex "$evento"
     fi
+    return "$mantido"
   }
-  if jangada_com_trava_dir "$pasta" atualizar; then
+  rc=0
+  jangada_com_trava_dir "$pasta" atualizar || rc=$?
+  if ((rc == 0 || rc == 4)); then
     jangada_avisar_interface estado-sessao
   fi
-  if [[ "$estado" == aguardando || "$evento" == concluido ]]; then
+  # O pedido na janela ainda precisa do aviso; o fim do turno, não.
+  if [[ "$estado" == aguardando || ( "$evento" == concluido && "$rc" != 4 ) ]]; then
     jangada_notificar "Codex $estado: $JANGADA_SESSAO" "$mensagem"
   fi
 } >/dev/null 2>&1
