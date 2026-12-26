@@ -608,28 +608,21 @@ class Perguntas:
     def __init__(self, estado, sessao, provedor, registro):
         self.estado, self.sessao, self.provedor, self.registro = estado, sessao, provedor, registro
         self.esperas = threading.BoundedSemaphore(ESPERAS)
-        self.mudanca = threading.Lock()
 
-    def marcar(self, situacao, numero='', texto=''):
-        """Leva a situação da pergunta ao registro da sessão. Falha só perde o aviso."""
+    def marcar(self, pedida='', texto=''):
+        """O registro da sessão passa a dizer se há pergunta aberta. Falha só perde o aviso."""
         try:
-            p = filhos.abrir(mensagens.comando_de_estado(self.estado, self.sessao, situacao, numero, texto), cwd='/')
+            p = filhos.abrir(mensagens.comando_de_estado(self.estado, self.sessao, pedida, texto), cwd='/')
             return acompanhar(p, Trecho(4096), Trecho(4096), None, mensagens.PRAZO_ESTADO)[0] == 0
         except OSError:
             return False
 
     def retomar(self):
-        """Na abertura, o registro da sessão volta a dizer se há pergunta aberta.
-
-        A restauração e a queda do atendente o deixam com o que havia antes."""
+        """A restauração e a queda do atendente deixam o registro da sessão com o
+        que havia antes."""
         try:
-            with self.mudanca:
-                aberta = self.registro.pendente()
-                if aberta is None:
-                    self.marcar('nenhuma')
-                else:
-                    self.marcar('retomada', aberta['id'], aberta['texto'])
-        except (Encerrando, OSError, ValueError):
+            self.marcar()
+        except Encerrando:
             pass
 
     def conferir(self, linha):
@@ -650,9 +643,8 @@ class Perguntas:
         while True:
             _, resposta = self.registro.par(numero)
             if resposta is not None:
-                # Quem respondeu já mudou o estado, salvo se falhou ou chegou
-                # antes de a pergunta o marcar.
-                self.marcar('respondida', numero)
+                # Quem respondeu já acertou o estado, salvo se falhou.
+                self.marcar()
                 return {'ok': True, 'id': numero, 'resposta': mensagens.mostrar_resposta(resposta)}
             falta = limite - time.monotonic()
             if falta <= 0:
@@ -663,9 +655,12 @@ class Perguntas:
     def atender(self, con):
         pedido, marcada = self.conferir(ler_linha(con, LIMITE_PERGUNTA)), True
         if pedido['acao'] == 'perguntar':
-            with self.mudanca:
+            try:
                 numero = self.registro.perguntar(self.provedor, pedido['tipo'], pedido['texto'])
-                marcada = self.marcar('aberta', numero, pedido['texto'])
+            except OSError:
+                self.marcar()
+                raise
+            marcada = self.marcar(numero, pedido['texto'])
         else:
             numero = pedido['id']
         # Sem vaga de espera, a resposta é a situação de agora.

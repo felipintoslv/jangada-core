@@ -1140,6 +1140,14 @@ direto em `revisoes/` forja a linha. O `TMUX_TMPDIR` do comando escolhe o
 servidor tmux consultado: um programa que imite o tmux ali responde o que quiser. A apuração evita engano entre atuações;
 a fronteira de proteção é entre o autor isolado e o que está fora.
 
+### O estado da sessão
+
+O `aguardando` da pergunta é publicado a partir do registro de mensagens, lido
+com a pasta da sessão já travada. Quem grava pergunta ou resposta publica em
+seguida, e a abertura também: a ordem em que chegam não importa, porque o
+último lê o que vale. Essa leitura não toma a trava do registro de mensagens,
+que o encerramento segura enquanto pede a da pasta.
+
 ### O texto é dado
 
 Cada saída cerca o texto com marcas de 16 dígitos sorteados na hora e põe `| `

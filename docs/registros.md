@@ -655,7 +655,8 @@ as regras dele (seção 14); com política que não confere, a sessão não abre
     `pergunta_coordenador`, com `pergunta_aberta` igual ao id da pergunta do
     `jangada-perguntar` (seção 15) e o resumo dela em `mensagem`. Enquanto
     este vale, os hooks dos três agentes não mudam `estado`, `mensagem` nem
-    `atualizado`. Sai com a resposta, que devolve `estado` a `trabalhando`.
+    `atualizado`. Sai com a resposta, que devolve `estado` a `trabalhando`;
+    em sessão `interrompido`, o estado fica.
   - `ferramenta_pendente`: o `run_command` que o agy vai rodar. Objeto com
     `nome`, `resumo` (até 100 caracteres do comando), `desde` (data) e
     `fora_da_lista` (booleano: o comando não está entre os liberados sem

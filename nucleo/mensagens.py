@@ -164,14 +164,16 @@ class Registro:
     def aberta(self):
         return next((p for p, r in self.ler().values() if r is None), None)
 
-    def pendente(self):
-        with self.fila:
-            return self.aberta()
-
     def par(self, numero):
         """(pergunta, resposta ou None)."""
         with self.fila:
             exigir(numero in self.ler(), f'a sessão não tem a pergunta {limpar(numero)}')
+            if self.perguntas[numero][1] is not None:
+                # Lida sem a Trava, a resposta pode ser de uma gravação que
+                # ainda vai falhar e ser desfeita.
+                with Trava(self):
+                    self.lido = None
+                    self.ler()
             return self.perguntas[numero]
 
     def perguntar(self, provedor, tipo, texto):
@@ -186,9 +188,12 @@ class Registro:
             self.gravar(DO_AUTOR, numero, 'autor', provedor, None, tipo, texto)
         return numero
 
-    def responder(self, numero, quem, texto):
+    def responder(self, numero, quem, texto, conferir=lambda: None):
+        """CONFERIR roda com a Trava tomada: a espera por ela dá tempo de o que
+        se apurou antes deixar de valer."""
         conferir_texto(texto)
         with self.fila, Trava(self):
+            conferir()
             exigir(numero in self.ler(), f'a sessão não tem a pergunta {limpar(numero)}')
             exigir(self.perguntas[numero][1] is None, f'a pergunta {numero} já foi respondida')
             self.gravar(AO_AUTOR, numero, quem['papel'], quem.get('provedor'), quem.get('atuacao_id'), 'resposta', texto)
@@ -278,10 +283,33 @@ def mostrar_pergunta(m):
 
 # --- estado da sessão ---------------------------------------------------------
 
-def comando_de_estado(estado, sessao, situacao, numero, texto=''):
-    """Comando que leva SITUACAO (aberta, retomada, respondida ou nenhuma) ao
-    registro da sessão."""
-    return ['bash', '-c', MUDAR_ESTADO, '_', CONFIG, estado, sessao, situacao, numero, limpar(texto)[:RESUMO_MAX]]
+def comando_de_estado(estado, sessao, pedida='', texto=''):
+    """Comando que põe no registro da sessão se há pergunta aberta.
+
+    Ele lê a situação por conta própria, dentro da trava da pasta da sessão: o
+    que se leu antes dela pode já não valer. PEDIDA e TEXTO são da pergunta que
+    acabou de ser feita, para o aviso na área de trabalho."""
+    return ['bash', '-c', MUDAR_ESTADO, '_', CONFIG, estado, sessao, pedida, limpar(texto)[:RESUMO_MAX]]
+
+
+def acertar_estado(estado, sessao):
+    try:
+        return subprocess.run(comando_de_estado(estado, sessao), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=PRAZO_ESTADO, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def situacao(estado, sessao):
+    """A pergunta aberta, para o jangada_estado_da_pergunta, que chama isto com a
+    pasta da sessão travada.
+
+    Não toma a Trava: o encerramento segura a Trava e depois pede a da pasta, e
+    a ordem inversa aqui prenderia os dois. Não faz falta: quem grava no
+    registro acerta o estado em seguida, e o último a acertar lê o que vale."""
+    _, registro = abrir_sessao(estado, sessao)
+    aberta = registro.aberta()
+    print(json.dumps(aberta and {'id': aberta['id'], 'resumo': limpar(aberta['texto'])[:RESUMO_MAX]}))
 
 
 # --- quem responde ------------------------------------------------------------
@@ -406,7 +434,9 @@ def apurar(estado):
 
 
 def conferir_projeto(quem, copia):
-    exigir(quem['papel'] == 'dono' or os.path.realpath(quem['projeto']) == os.path.realpath(copia['raiz']),
+    # Os dois caminhos foram resolvidos na abertura. Resolver de novo agora
+    # seguiria um link posto depois.
+    exigir(quem['papel'] == 'dono' or quem['projeto'] == copia['raiz'],
            'a sessão é de outro projeto, e o coordenador só trata das do dele')
 
 
@@ -490,16 +520,21 @@ def responder(estado, sessao, numero, mensagem, arquivo):
     quem = apurar(estado)
     copia, registro = abrir_sessao(estado, sessao)
     conferir_projeto(quem, copia)
-    registro.responder(numero, quem, mensagem if arquivo is None else ler_arquivo(arquivo))
+    texto = mensagem if arquivo is None else ler_arquivo(arquivo)
+
+    def ainda_vale():
+        if quem['papel'] != 'dono':
+            dados = atuacao_aberta(estado, quem['sessao'], quem['atuacao_id'])
+            exigir(dados['projeto'] == quem['projeto'], 'a atuação mudou de projeto; nada foi gravado')
+
+    try:
+        registro.responder(numero, quem, texto, ainda_vale)
+    except OSError:
+        acertar_estado(estado, sessao)
+        raise
     print(f'resposta a {numero} registrada na sessão {sessao}; remetente: '
           + ('dono' if quem['papel'] == 'dono' else f"coordenador ({quem['provedor']})"), flush=True)
-    try:
-        mudou = subprocess.run(comando_de_estado(estado, sessao, 'respondida', numero), stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=PRAZO_ESTADO,
-                               check=False).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        mudou = False
-    if not mudou:
+    if not acertar_estado(estado, sessao):
         print('jangada-agentes: o estado da sessão não pôde ser atualizado agora; muda quando o autor receber a resposta',
               file=sys.stderr)
 
@@ -510,6 +545,8 @@ def main(argumentos):
     acao = leitor.add_mutually_exclusive_group(required=True)
     acao.add_argument('--mensagens', metavar='SESSAO')
     acao.add_argument('--responder', metavar='SESSAO')
+    # Interno, do jangada_estado_da_pergunta; o jangada-agentes não o repassa.
+    acao.add_argument('--situacao', metavar='SESSAO')
     leitor.add_argument('--pendentes', action='store_true')
     leitor.add_argument('--json', action='store_true')
     leitor.add_argument('--pergunta', metavar='ID')
@@ -520,11 +557,16 @@ def main(argumentos):
     if a.mensagens is not None:
         if a.pergunta is not None or a.mensagem is not None or a.arquivo is not None:
             leitor.error('--mensagens só aceita --pendentes e --json')
+    elif a.situacao is not None:
+        if len(argumentos) != 3:
+            leitor.error('--situacao só aceita a sessão')
     elif a.pendentes or a.json or a.pergunta is None or (a.mensagem is None and a.arquivo is None):
         leitor.error('--responder pede --pergunta ID e --mensagem TEXTO ou --arquivo ARQUIVO')
     try:
         if a.mensagens is not None:
             listar(a.estado, a.mensagens, a.pendentes, a.json)
+        elif a.situacao is not None:
+            situacao(a.estado, a.situacao)
         else:
             responder(a.estado, a.responder, a.pergunta, a.mensagem, a.arquivo)
     except (OSError, ValueError, RecursionError) as erro:

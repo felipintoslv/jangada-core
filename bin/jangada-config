@@ -1745,46 +1745,55 @@ jangada_alterar_registro() {
   jangada_avisar_interface estado-sessao
 }
 
-# Leva ao registro da sessão a situação da pergunta ao coordenador. Quem chama
-# é o nucleo/mensagens.py e o nucleo/atendente.py, fora do isolamento. Enquanto
-# motivo_espera é pergunta_coordenador, os hooks dos agentes não mudam o estado.
-#   aberta      espera, com evento e notificação
-#   retomada    a mesma espera depois de reabrir a sessão, sem notificação
-#   respondida  volta a trabalhando, se a espera é a da pergunta NUMERO
-#   nenhuma     tira a espera que sobrou de qualquer pergunta
-# Uso: jangada_estado_da_pergunta SESSAO SITUACAO NUMERO RESUMO
+# Põe no registro da sessão se há pergunta aberta ao coordenador. Quem chama é o
+# nucleo/mensagens.py e o nucleo/atendente.py, fora do isolamento, depois de cada
+# gravação no registro de mensagens e na abertura. Enquanto motivo_espera é
+# pergunta_coordenador, os hooks dos agentes não mudam o estado.
+#
+# A situação é lida com a pasta já travada: quem grava uma pergunta ou resposta
+# passa por aqui em seguida, e o último a passar publica o que vale. A leitura
+# não toma a trava do registro de mensagens, que o jangada-agente-fim segura
+# enquanto pede a da pasta.
+# Uso: jangada_estado_da_pergunta SESSAO [PEDIDA RESUMO]   PEDIDA, recém-feita, notifica
 jangada_estado_da_pergunta() {
-  local sessao="$1" situacao="$2" numero="$3" resumo="$4" pasta rc=0
+  local sessao="$1" pedida="${2:-}" resumo="${3:-}" pasta rc=0
   pasta="$(jangada_pasta_sessao "$sessao")" && jangada_registro_existe "$pasta" "$sessao" || return 1
+  # Devolve 4 quando nada muda e 7 quando publica a PEDIDA.
   _jangada_mudar_pergunta() {
-    local registro anterior agente projeto novo=aguardando
+    local aberta id registro anterior agente projeto novo=trabalhando
+    aberta="$(python3 -I -B "$JANGADA_CORE_PY/nucleo/mensagens.py" "$JANGADA_ESTADO" --situacao "$sessao" 2>/dev/null)" \
+      && id="$(jq -r '.id // ""' <<<"$aberta" 2>/dev/null)" || return 1
     registro="$(jangada_ler_da_sessao "$pasta" "$sessao" "$sessao.json")" || return 1
     { read -r anterior; read -r agente; read -r projeto; } < <(jq -r '(.estado // ""),
       ((.agente // "") | split(" ")[0] | split("/") | last // ""),
       ((.raiz // .dir // "") | split("/") | last // "")' <<<"$registro" 2>/dev/null) || return 1
-    case "$situacao" in
-      aberta | retomada)
-        jangada_regravar_registro "$pasta" "$sessao" --arg n "$numero" --arg a "$(jangada_data_iso)" \
-          --arg m "pergunta ao coordenador ($numero): $resumo" \
-          '.estado = "aguardando" | .motivo_espera = "pergunta_coordenador" | .pergunta_aberta = $n
-            | .mensagem = $m | .atualizado = $a' || return 1 ;;
-      respondida | nenhuma)
-        jq -e --arg n "$numero" '.motivo_espera == "pergunta_coordenador" and ($n == "" or .pergunta_aberta == $n)' \
-          <<<"$registro" >/dev/null 2>&1 || return 4
-        novo=trabalhando
-        jangada_regravar_registro "$pasta" "$sessao" --arg n "$numero" --arg a "$(jangada_data_iso)" \
-          'del(.motivo_espera, .pergunta_aberta) | .estado = "trabalhando" | .atualizado = $a
-            | .mensagem = if $n == "" then "" else "resposta à pergunta \($n)" end' || return 1 ;;
-      *) return 1 ;;
-    esac
+    if [[ "$anterior" == interrompido ]]; then
+      # O tmux morreu, e só a restauração, que grava outro estado antes de
+      # abrir, a tira daqui.
+      [[ -z "$id" ]] && jq -e '.motivo_espera == "pergunta_coordenador"' <<<"$registro" >/dev/null 2>&1 || return 4
+      jangada_regravar_registro "$pasta" "$sessao" 'del(.motivo_espera, .pergunta_aberta)' || return 1
+      return 0
+    fi
+    if [[ -n "$id" ]]; then
+      novo=aguardando
+      jangada_regravar_registro "$pasta" "$sessao" --argjson p "$aberta" --arg a "$(jangada_data_iso)" \
+        '.estado = "aguardando" | .motivo_espera = "pergunta_coordenador" | .pergunta_aberta = $p.id
+          | .mensagem = "pergunta ao coordenador (\($p.id)): \($p.resumo)" | .atualizado = $a' || return 1
+    else
+      jq -e '.motivo_espera == "pergunta_coordenador"' <<<"$registro" >/dev/null 2>&1 || return 4
+      jangada_regravar_registro "$pasta" "$sessao" --arg a "$(jangada_data_iso)" \
+        '.estado = "trabalhando" | .mensagem = "sem pergunta aberta" | .atualizado = $a
+          | del(.motivo_espera, .pergunta_aberta)' || return 1
+    fi
     [[ "$anterior" == "$novo" ]] || jangada_registrar_evento "$sessao" "${projeto:-$sessao}" "$agente" "$novo"
+    [[ -z "$id" || "$id" != "$pedida" ]] || return 7
   }
   jangada_com_trava_dir "$pasta" _jangada_mudar_pergunta || rc=$?
   ((rc != 4)) || return 0
-  ((rc == 0)) || return 1
+  ((rc == 0 || rc == 7)) || return 1
   jangada_avisar_interface estado-sessao
-  [[ "$situacao" != aberta ]] \
-    || jangada_notificar -a jangada-agente -u critical "Agente aguardando: $sessao" "pergunta ao coordenador ($numero): $resumo"
+  ((rc != 7)) || jangada_notificar -a jangada-agente -u critical "Agente aguardando: $sessao" \
+    "pergunta ao coordenador ($pedida): $resumo"
 }
 
 # Avisa a interface de que o estado do Core mudou (contrato K3). O sinal 10

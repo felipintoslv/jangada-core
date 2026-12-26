@@ -13,7 +13,7 @@
 # para dar o mesmo resultado dentro de uma sessão de agente. O estado é todo
 # temporário, sem tmux de verdade e sem chamada a provedor.
 #
-# Uso: testes/perguntar.sh [GRUPO...]   uso, protocolo, sessao, responder, fim
+# Uso: testes/perguntar.sh [GRUPO...]   uso, protocolo, sessao, responder, reabertura, fim
 set -uo pipefail
 # shellcheck source=testes/ambiente.sh
 source "$(dirname "$0")/ambiente.sh"
@@ -84,9 +84,9 @@ preparar() {
 # Quem chama de um terminal comum: uma cadeia de processos que acaba no bwrap.
 de_fora() { (cd "$t" && env "${ambiente[@]}" "${extra[@]}" bwrap --dev-bind / / --unshare-pid --proc /proc -- "$@"); }
 # Abre o atendente da sessão t em $t/s; põe o PID em pid, a primeira linha dele
-# em s e o descritor em fd. O pai que ele vigia é o subshell.
+# em s e o descritor em fd. O argumento troca a árvore do Core. O pai que ele vigia é o subshell.
 abrir_atendente() {
-  exec {fd}< <(pai="$BASHPID"; env "${ambiente[@]}" python3 -I -B "$tmp/core/nucleo/atendente.py" "$t/s" t /bin/false "$pai" "$estado" 2>/dev/null &
+  exec {fd}< <(pai="$BASHPID"; env "${ambiente[@]}" python3 -I -B "${1:-$tmp/core}/nucleo/atendente.py" "$t/s" t /bin/false "$pai" "$estado" 2>/dev/null &
     echo "$!"; wait)
   read -r pid <&"$fd"; read -r s <&"$fd"
 }
@@ -269,6 +269,64 @@ SH
   no_tmux cx--coordenador cx--coordenador "${r[@]}"; rc=$?
   conferir "codex: o coordenador certo responde da própria sessão ($rc)" bash -c '[ "$1" = 0 ] && grep -q "coordenador (codex)" "$2"' _ "$rc" "$t/cx.out"
   ((rc == 0)) || { sed 's/^/      /' "$t/cx.out" "$t/cx.err"; }
+}
+
+# Resposta que chega enquanto a reabertura publica o estado. O atendente fica
+# parado logo depois de ler a pergunta aberta, com a pasta travada.
+grupo_reabertura() {
+  preparar reabertura
+  local pid s fd rc
+  cp -a "$tmp/core" "$t/core"
+  python3 - "$t/core/nucleo/mensagens.py" "$t/parar" <<'PY'
+import sys
+t = open(sys.argv[1]).read()
+trecho = "    aberta = registro.aberta()\n    print("
+assert t.count(trecho) == 1
+open(sys.argv[1], 'w').write(t.replace(trecho, f"""    aberta = registro.aberta()
+    if os.path.exists({sys.argv[2]!r}):
+        os.rename({sys.argv[2]!r}, {sys.argv[2] + '.lido'!r})
+        time.sleep(2)
+    print("""))
+PY
+  ambiente+=(JANGADA_CORE_PATH="$t/core")
+  mkdir "$t/s"
+  local raiz_core="$t/core"
+  abrir_atendente "$raiz_core"
+  env "${ambiente[@]}" JANGADA_ISOLADO=1 JANGADA_PERGUNTAR_SOQUETE="$t/s/perguntar.sock" "$repo_jangada/bin/jangada-perguntar" --esperar 0 --mensagem a >/dev/null 2>&1
+  conferir "reabertura: pergunta aberta antes da queda" no_estado '.estado == "aguardando"'
+  kill "$pid"; exec {fd}<&-; ate test ! -e "$t/s"; mkdir "$t/s"; : >"$t/parar"
+  abrir_atendente "$raiz_core"
+  conferir "reabertura: o atendente leu a pergunta ainda aberta" ate test -e "$t/parar.lido"
+  de_fora "$t/core/bin/jangada-agentes" --responder t --pergunta msg-0001 --mensagem sim >"$t/r.out" 2>&1; rc=$?
+  conferir "reabertura: a resposta entra no meio da publicação ($rc)" bash -c '[ "$1" = 0 ] && ! grep -q "não pôde" "$2"' _ "$rc" "$t/r.out"
+  conferir "reabertura: no fim, trabalhando e sem resto da espera" no_estado '.estado == "trabalhando" and (has("motivo_espera") or has("pergunta_aberta") | not)'
+
+  # A outra ordem: a resposta já gravada quando a reabertura consegue a pasta.
+  env "${ambiente[@]}" JANGADA_ISOLADO=1 JANGADA_PERGUNTAR_SOQUETE="$t/s/perguntar.sock" "$repo_jangada/bin/jangada-perguntar" --esperar 0 --mensagem b >/dev/null 2>&1
+  kill "$pid"; exec {fd}<&-; ate test ! -e "$t/s"; mkdir "$t/s"
+  flock "$estado/agentes" sleep 2 & local preso=$!
+  sleep 0.3
+  abrir_atendente "$raiz_core"
+  de_fora "$t/core/bin/jangada-agentes" --responder t --pergunta msg-0002 --mensagem sim >"$t/r.out" 2>&1
+  wait "$preso"; sleep 1
+  conferir "reabertura: com as duas publicações na fila da pasta, também" no_estado '.estado == "trabalhando" and (has("motivo_espera") | not)'
+
+  # Pasta e registro de mensagens presos em ordens opostas não se esperam.
+  env "${ambiente[@]}" JANGADA_ISOLADO=1 JANGADA_PERGUNTAR_SOQUETE="$t/s/perguntar.sock" "$repo_jangada/bin/jangada-perguntar" --esperar 0 --mensagem c >/dev/null 2>&1
+  SECONDS=0
+  flock "$revisoes/mensagens/t.jsonl" flock -w 5 "$estado/agentes" true &
+  preso=$!
+  env "${ambiente[@]}" flock "$revisoes/mensagens/t.jsonl" bash -c 'source "$1/bin/jangada-config"; jangada_estado_da_pergunta t' _ "$t/core" >/dev/null 2>&1; rc=$?
+  wait "$preso"
+  conferir "reabertura: publica com o registro de mensagens preso, como no encerramento ($rc, $SECONDS s)" bash -c '[ "$1" = 0 ] && (($2 < 5))' _ "$rc" "$SECONDS"
+  conferir "reabertura: e publica o que vale" no_estado '.estado == "aguardando" and .pergunta_aberta == "msg-0003"'
+  kill "$pid"; exec {fd}<&-; ate test ! -e "$t/s"
+
+  # Tmux morto com a pergunta aberta: a resposta entra, e a sessão não revive.
+  jq '.estado = "interrompido" | .mensagem = "tmux encerrado"' "$estado/agentes/t.json" >"$t/x" && cp "$t/x" "$estado/agentes/t.json"
+  de_fora "$t/core/bin/jangada-agentes" --responder t --pergunta msg-0003 --mensagem sim >"$t/r.out" 2>&1; rc=$?
+  conferir "reabertura: responder à sessão interrompida não a mostra trabalhando ($rc)" no_estado "$rc"' == 0 and .estado == "interrompido"
+    and .mensagem == "tmux encerrado" and (has("motivo_espera") or has("pergunta_aberta") | not)'
 }
 
 grupo_responder() {
@@ -723,6 +781,18 @@ def caso_arquivo():
     yield 'arquivo: FIFO é recusado sem travar', 'não é regular' in recusado(msg.ler_arquivo, str(base / 'cano'))
 
 
+def caso_reconferencia():
+    # A atuação encerra enquanto a resposta espera a Trava.
+    c = Caso('reconfere')
+    c.perguntar('a')
+
+    def encerrou():
+        raise msg.Recusada('encerrou')
+    r = recusado(c.registro().responder, 'msg-0001', DONO, 'sim', encerrou)
+    yield 'o que deixou de valer na espera pela trava não grava', r == 'encerrou' and len(c.linhas()) == 1
+    c.fim()
+
+
 falhas, trava = [], threading.Lock()
 
 
@@ -748,7 +818,7 @@ PY
 
 grupos=(uso protocolo)
 if bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --unshare-pid --unshare-net true 2>/dev/null; then
-  grupos+=(responder fim)
+  grupos+=(responder reabertura fim)
   # Com o repositório em /tmp, o jangada-perguntar some lá dentro.
   if [[ "$repo_jangada/" == /tmp/* ]]; then
     pular "sessão: ida e volta com o bwrap real (repositório em /tmp)" | tee "$tmp/saida.bwrap"
@@ -756,7 +826,7 @@ if bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --unshare-pid --unsh
     grupos+=(sessao)
   fi
 else
-  pular "sessão, responder e fim: bwrap não cria namespace aqui" | tee "$tmp/saida.bwrap"
+  pular "sessão, responder, reabertura e fim: bwrap não cria namespace aqui" | tee "$tmp/saida.bwrap"
 fi
 if (($#)); then grupos=("$@"); fi
 for g in "${grupos[@]}"; do ( "grupo_$g" >"$tmp/saida.$g" 2>"$tmp/erro.$g"; echo $? >"$tmp/codigo.$g" ) & done
