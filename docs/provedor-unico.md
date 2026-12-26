@@ -107,6 +107,59 @@ a substituir.
 | modo vencido, desligado, religado ou inválido, ou cópia malformada | nada roda e o parecer guardado não é mostrado: código 1 e o motivo |
 | modo que deixa de valer durante a revisão | o parecer fica guardado como REVISAR, sem marca: código 1 |
 
+## Conferência dos arquivos e suíte isolada
+
+As conferências da entrega ficam em `nucleo/entrega_unica.py`. Elas recebem
+o espelho protegido e os SHA completos da base e da cabeça. Não consultam
+o ramo nem a árvore de trabalho da sessão. Ainda não são chamadas pelo
+`--integrar`, que continua recusando a aprovação do próprio provedor.
+
+```sh
+python3 -I -B nucleo/entrega_unica.py arquivos ESPELHO BASE CABECA
+python3 -I -B nucleo/entrega_unica.py suite ESPELHO BASE CABECA --estado ESTADO --prazo 300
+```
+
+`arquivos` devolve JSON com `projeto`, `arquivos`, `recusados` e `destaques`.
+A lista inteira inclui origem, destino, situação e os dois modos, inclusive
+nas renomeações. A lista do diff é comparada com as duas árvores completas.
+Erro de leitura é recusa. Texto de controle ou que troca a direção aparece
+escapado. O código é 0 quando aceita tudo e 1 quando há recusa.
+
+O projeto é reconhecido somente pela base, mesmo que a cabeça apague o sinal:
+
+| Projeto | Sinal na base | Arquivos aceitos com um provedor |
+|---|---|---|
+| Core | `bin/jangada-isolar` | somente `README.md` e `docs/**/*.md`; sem link, submódulo ou executável |
+| Shell | `menus/tarefas/`, `jangada-shell.sh` ou `bin/jangada-shell-config` | regra comum, excluindo também `menus/tarefas/`, `waybar/`, `bin/`, `testes/`, `install/`, `migrations/`, `install.sh`, `jangada.sh` e `jangada-shell.sh` |
+| comum | nenhum desses sinais | tudo, exceto `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/`, `.codex/`, `.gemini/`, `.agents/` e `.jangada/`, em qualquer pasta e sem distinguir maiúsculas |
+
+Nome com quebra de linha é recusado em todos. Os nomes de origem e destino
+passam pela regra. Fora do Core, links e submódulos com nome ou destino
+proibido, ou destino fora do repositório, são recusados. Links encadeados
+também são conferidos. O destino de submódulo vem do `.gitmodules` da mesma
+árvore; destino ausente, ambíguo, absoluto ou remoto é recusado. Os demais
+links e submódulos, e executáveis novos, aparecem em `destaques`.
+
+`suite` roda o `testes/verificar.sh` da cabeça pelo perfil `verificacao`,
+sem rede, login ou entrada padrão. Usa ambiente criado do zero, PATH fixo
+e configuração e estado temporários. Os arquivos necessários do isolador
+do Core em execução são copiados para essa área, sem remontar a sessão.
+Não chama `verificar_fora` nem roda código do projeto fora do isolamento.
+
+A cópia vem dos blobs do espelho, sem filtros nem `export-ignore`.
+Uma pasta privada por execução fica em `ESTADO/integracoes`, obtida por
+`confianca.py pasta-entrega`. A pasta contém `copia`, `estado` e `config`;
+é apagada ao terminar, receber sinal ou vencer o prazo. Escritas da suíte
+não voltam ao projeto. O prazo inclui a montagem e a execução; o padrão
+é 300 segundos, com máximo de 3600.
+
+O JSON devolve `codigo`, `prazo_vencido`, `pulados`, `sem_suite`, `recusado`,
+`saida` e `saida_cortada`. Só os primeiros 64 KiB da saída são lidos e
+devolvidos. Se houver corte, o texto avisa que a lista de pulados pode
+estar incompleta. Projeto sem o arquivo na cabeça é aceito com `sem_suite`;
+arquivo que não é regular, falha ao abrir isolamento, prazo vencido ou
+suíte com código diferente de 0 são recusados.
+
 ## Avisos
 
 O que as consultas do `jangada-agentes` mostram sai da cópia protegida e do
