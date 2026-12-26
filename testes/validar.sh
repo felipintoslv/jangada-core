@@ -610,7 +610,7 @@ git -C "$tmp/projeto" add grande.txt
 validar 'STATUS: APROVADO'; rc=$?
 conferir "caso 5: aprovado mesmo com diff grande" [ "$rc" = 0 ]
 conferir "caso 5: pedido cabe no argumento" [ "$(LC_ALL=C wc -c <"$tmp/falso/agy.pedido")" -lt 131072 ]
-conferir "caso 5: pedido aponta o arquivo do diff" grep -q "leia o arquivo .*/\.jangada-revisao\.diff" "$tmp/falso/agy.pedido"
+conferir "caso 5: pedido aponta o arquivo do diff" grep -q "leia o arquivo .*/\.jangada-revisao-[A-Za-z0-9]*\.diff" "$tmp/falso/agy.pedido"
 git -C "$tmp/projeto" rm -qf grande.txt
 
 # Caso 6: auto-revisão do agy (revisor agy gravado no estado).

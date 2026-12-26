@@ -658,6 +658,8 @@ achar_iguais() {
     linha="${linha%%$'\t'*}"
     [[ "$linha" == *" 0" ]] || continue
     linha="${linha% 0}"
+    # Pasta trocada por link: o arquivo do outro lado não é o da entrega.
+    [[ "$(realpath -m -- "$origem_dir/$arq")" == "$(realpath -- "$origem_dir")/$arq" ]] || continue
     if pasta_git cat-file --filters --path="$arq" "${linha#* }" >"$indice/blob" 2>/dev/null \
        && cmp -s "$indice/blob" "$origem_dir/$arq"; then
       printf '%s 0\t%s\0' "$linha" "$arq" >>"$indice/iguais"
@@ -779,25 +781,35 @@ if [[ -n "$atendido" ]]; then
   fi
 fi
 
+# Todo diff da entrega usa os atributos do ponto de partida: com -diff ou diff=
+# no próprio .gitattributes, a entrega tiraria o texto do pedido e as linhas
+# novas das verificações. Se ela muda atributos, o diff sai do índice da foto:
+# os arquivos no disco foram gravados com os dela, e o git acusaria troca de fim
+# de linha que não houve.
+atributos_mudaram="$(espelho_git diff-tree -r -z --no-renames --name-only "$ponto" "$candidato" \
+  | tr '\n\0' ' \n' | grep -aE '(^|/)\.gitattributes$' || true)"
+diff_da_entrega() {
+  git -C "$dir" --literal-pathspecs --attr-source="$ponto" diff ${atributos_mudaram:+--cached} "$@"
+}
 diff_arquivo="$foto/.git/entrega.diff"
-git -C "$dir" diff "$ponto" >"$diff_arquivo" || exit 1
-arquivos="$(git -C "$dir" diff --name-status "$ponto" 2>/dev/null || true)"
+diff_da_entrega "$ponto" >"$diff_arquivo" || exit 1
+arquivos="$(diff_da_entrega --name-status "$ponto" 2>/dev/null || true)"
 # Com -z os nomes chegam crus; sem ele, aspas, barra invertida e tab vêm
 # escapados e o arquivo escaparia das verificações. Nome com quebra de linha
 # não cabe nas listas de uma linha por arquivo e reprova na verificação local.
 nomes_z() { awk -v RS='\0' '!/\n/'; }
 nome_quebrado() { awk -v RS='\0' '/\n/ { print; exit }'; }
 novos="$(git -C "$dir" ls-files -z --others --exclude-standard 2>/dev/null | nomes_z || true)"
-quebrado="$({ git -C "$dir" diff -z --name-only --diff-filter=d "$ponto"
+quebrado="$({ diff_da_entrega -z --name-only --diff-filter=d "$ponto"
               git -C "$dir" ls-files -z --others --exclude-standard; } 2>/dev/null | nome_quebrado || true)"
 # Arquivo renomeado: o diff de um só caminho não vê a origem e daria o
 # arquivo inteiro como novo.
 declare -A origem=()
 while IFS= read -r -d '' st && IFS= read -r -d '' a; do
   if [[ "$st" == R* ]]; then IFS= read -r -d '' b; origem[$b]="$a"; fi
-done < <(git -C "$dir" diff -M --name-status -z "$ponto" 2>/dev/null || true)
+done < <(diff_da_entrega -M --name-status -z "$ponto" 2>/dev/null || true)
 # Tamanho da entrega para as métricas; arquivo novo conta as linhas inteiras.
-read -r mais menos < <(git -C "$dir" diff --numstat "$ponto" 2>/dev/null \
+read -r mais menos < <(diff_da_entrega --numstat "$ponto" 2>/dev/null \
   | awk '$1 != "-" { m += $1; n += $2 } END { print m + 0, n + 0 }')
 while IFS= read -r n; do
   [[ -n "$n" && -f "$dir/$n" && ! -L "$dir/$n" ]] && grep -Iq '^' "$dir/$n" 2>/dev/null \
@@ -866,7 +878,7 @@ diff_conteudo="$(head -c "$diff_max" "$diff_arquivo")"
 if ((diff_tamanho > diff_max)); then
   echo "jangada-validar: diff de $diff_tamanho bytes; vão os primeiros $diff_max" >&2
   # O inventário completo evita inferir nomes a partir de cabeçalhos partidos.
-  fora_do_pedido="$(git -C "$dir" diff --name-only -z "$ponto" | nomes_z)"$'\n'"$novos"
+  fora_do_pedido="$(diff_da_entrega --name-only -z "$ponto" | nomes_z)"$'\n'"$novos"
   diff_conteudo+=$'\n[... diff cortado pelo jangada-validar. Confira na foto os arquivos do inventário completo abaixo.]'
 fi
 if [[ -n "$fora_do_pedido" ]]; then
@@ -895,9 +907,12 @@ done
 # O .jangada/validar.sh roda como a entrega o deixou, porque pode depender do
 # resto dela; quem confere se a mudança afrouxa a validação é o revisor.
 validar_mudou=0
-if ! git -C "$dir" diff --quiet "$ponto" -- .jangada/validar.sh 2>/dev/null \
+if ! diff_da_entrega --quiet "$ponto" -- .jangada/validar.sh 2>/dev/null \
    || grep -qxF .jangada/validar.sh <<<"$novos"; then
   validar_mudou=1
+fi
+if [[ -n "$atributos_mudaram" ]]; then
+  printf 'jangada-validar: aviso: a entrega muda atributos do git; o diff da revisão usa os da base:\n%s\n' "$atributos_mudaram" >&2
 fi
 
 # O pedido depende do revisor (leitura, revisão pelo mesmo modelo), e o
@@ -922,6 +937,9 @@ EOF
   fi
   if ((validar_mudou)); then
     printf '\nA entrega altera o .jangada/validar.sh, que o portão local rodou na versão\ndela. Confira se a mudança afrouxa a validação do projeto; se afrouxar sem\nmotivo na tarefa, reprove.\n'
+  fi
+  if [[ -n "$atributos_mudaram" ]]; then
+    printf '\nA entrega altera atributos do git, nos arquivos abaixo. O diff deste pedido usa\nos da base; os novos valem depois de integrados. Confira se escondem texto de\ndiffs futuros (-diff, binary, diff=); se esconderem sem motivo, reprove.\n%s\n' "$atributos_mudaram"
   fi
   if ((auto_revisao)); then
     printf '\nEsta é uma revisão pelo mesmo modelo. Seja criterioso na conferência do código.\n'
@@ -1026,7 +1044,8 @@ for (arq in args[-1]) {
 linhas_novas() {
   local caminhos=("$1")
   [[ -n "${origem[$1]:-}" ]] && caminhos+=("${origem[$1]}")
-  git -C "$dir" --literal-pathspecs diff -U0 -M "$ponto" -- "${caminhos[@]}" | awk '
+  # Os números são os do arquivo: textconv e diff externo dariam outros.
+  diff_da_entrega --no-textconv --no-ext-diff -U0 -M "$ponto" -- "${caminhos[@]}" | awk '
     /^@@/ { split($3, a, ","); ini = substr(a[1], 2); n = (2 in a) ? a[2] : 1
             for (i = ini; i < ini + n; i++) print i }'
 }
@@ -1053,9 +1072,11 @@ verificar_local() {
   local erros=""
   : >"$arq_verificacoes"
   local arq alterados antes="" sintaxe_aplicavel=0
-  # Rastreados e novos, sem os apagados.
-  alterados="$(git -C "$dir" diff -z --name-only --diff-filter=d "$ponto" 2>/dev/null | nomes_z || true
-               printf '%s\n' "$novos")"
+  # Rastreados e novos, sem os apagados. Link simbólico fica de fora: as
+  # ferramentas rodam aqui fora do isolamento, e o parecer levaria ao agente
+  # trechos do arquivo para onde ele aponta. O destino já vai no diff.
+  alterados="$({ diff_da_entrega -z --name-only --diff-filter=d "$ponto" 2>/dev/null | nomes_z || true
+                 printf '%s\n' "$novos"; } | while IFS= read -r arq; do [[ -L "$dir/$arq" ]] || printf '%s\n' "$arq"; done)"
   [[ -n "$quebrado" ]] && erros+="nome de arquivo com quebra de linha, que a verificação não confere: ${quebrado@Q}"$'\n'
 
   # As regras do portão vêm da base, para a entrega não afrouxar o critério que
@@ -1176,7 +1197,8 @@ verificar_local() {
       if grep -qxF -- "$arq" <<<"$novos"; then
         linhas+="$arq"$'\t*\n'
       else
-        linhas+="$(linhas_novas "$arq" | awk -v f="$arq" '{ print f "\t" $0 }')"$'\n'
+        # Pelo ambiente: o -v do awk interpretaria barra invertida no nome.
+        linhas+="$(linhas_novas "$arq" | arq="$arq" awk '{ print ENVIRON["arq"] "\t" $0 }')"$'\n'
       fi
     done
     r_err="$(mktemp)"
@@ -1243,27 +1265,29 @@ verificar_local() {
   # na linha e o .gitleaks.toml e o .gitleaksignore da base. Sem o gitleaks, ou
   # com ele falhando, reprova, salvo com JANGADA_VALIDAR_SEM_GITLEAKS=1.
   if command -v gitleaks >/dev/null 2>&1; then
-    local espelho gl_args gl_saida gl_rc
-    espelho="$(mktemp -d)"
+    local copia_gl gl_args gl_saida gl_rc=0
+    copia_gl="$(mktemp -d)"
     while IFS= read -r arq; do
       [[ -n "$arq" && -f "$dir/$arq" ]] || continue
       grep -Iq '' "$dir/$arq" 2>/dev/null || continue
       # O gitleaks lê sozinho as regras que achar na pasta examinada; as da
-      # entrega não entram no espelho.
+      # entrega não entram na cópia.
       [[ "$arq" == .gitleaks.toml || "$arq" == .gitleaksignore ]] && continue
-      mkdir -p "$espelho/$(dirname "$arq")"
-      if grep -qxF -- "$arq" <<<"$novos"; then
-        cp "$dir/$arq" "$espelho/$arq"
+      if ! mkdir -p -- "$copia_gl/$(dirname -- "$arq")"; then
+        gl_rc=1
+      elif grep -qxF -- "$arq" <<<"$novos"; then
+        cp -- "$dir/$arq" "$copia_gl/$arq" || gl_rc=1
       else
         awk 'NR == FNR { ok[$1] = 1; next } { print ((FNR in ok) ? $0 : "") }' \
-          <(linhas_novas "$arq") "$dir/$arq" >"$espelho/$arq"
+          <(linhas_novas "$arq") "$dir/$arq" >"$copia_gl/$arq" || gl_rc=1
       fi
+      ((!gl_rc)) || { erros+="$arq não foi copiado para a conferência de segredos"$'\n'; gl_rc=0; }
     done <<<"$alterados"
-    if [[ -n "$(find "$espelho" -type f -print -quit)" ]]; then
+    if [[ -n "$(find "$copia_gl" -type f -print -quit)" ]]; then
       gl_args=(dir . --no-banner --redact --report-format json --report-path - --exit-code 0 --log-level error)
       [[ -n "${regras[.gitleaks.toml]:-}" ]] && gl_args+=(--config "${regras[.gitleaks.toml]}")
       [[ -n "${regras[.gitleaksignore]:-}" ]] && gl_args+=(--gitleaks-ignore-path "${regras[.gitleaksignore]}")
-      gl_saida="$(cd "$espelho" && gitleaks "${gl_args[@]}" 2>"$espelho.err")" && gl_rc=0 || gl_rc=$?
+      gl_saida="$(cd "$copia_gl" && gitleaks "${gl_args[@]}" 2>"$copia_gl.err")" && gl_rc=0 || gl_rc=$?
       # Relatório que não é uma lista JSON (outra versão do gitleaks) conta
       # como falha, para não aprovar em silêncio.
       ((gl_rc == 0)) && ! jq -e 'type == "array"' <<<"$gl_saida" >/dev/null 2>&1 && gl_rc=1
@@ -1271,7 +1295,7 @@ verificar_local() {
         gl_saida="$(jq -r '.[] | "\(.File):\(.StartLine): [\(.RuleID)] \(.Description)"' <<<"$gl_saida")"
         [[ -n "$gl_saida" ]] && erros+="possível segredo nas linhas acrescentadas (gitleaks; se for falso positivo, ponha gitleaks:allow num comentário da linha):"$'\n'"$gl_saida"$'\n'
       else
-        gl_saida="gitleaks falhou, segredos não conferidos:"$'\n'"$(tail -n 5 "$espelho.err")"
+        gl_saida="gitleaks falhou, segredos não conferidos:"$'\n'"$(tail -n 5 "$copia_gl.err")"
         if [[ "${JANGADA_VALIDAR_SEM_GITLEAKS:-0}" == 1 ]]; then
           registrar_verificacao gitleaks SKIPPED
           erros+="SKIPPED: $gl_saida"$'\n'
@@ -1280,7 +1304,7 @@ verificar_local() {
         fi
       fi
     fi
-    rm -rf "$espelho" "$espelho.err"
+    rm -rf "$copia_gl" "$copia_gl.err"
   elif [[ "${JANGADA_VALIDAR_SEM_GITLEAKS:-0}" == 1 ]]; then
     registrar_verificacao gitleaks SKIPPED
     erros+="SKIPPED: gitleaks não instalado, segredos não conferidos"$'\n'
@@ -1512,13 +1536,16 @@ revisar_codex() {
 # 131.072 bytes (MAX_ARG_STRLEN). Acima do teto, o diff sai do pedido e vai
 # para um arquivo que o agy lê.
 revisar_agy() {
-  local LC_ALL=C args saida_agy status_agy tentativa rc log="$saida.log" log_temporario
+  local LC_ALL=C args saida_agy status_agy tentativa rc diff_a_ler log="$saida.log" log_temporario
   local -a ambiente=(env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 JANGADA_ISOLAR_FOTO="$foto")
   log_temporario="$(mktemp)" || return 1
   if (( ${#pedido} > 126000 )); then
-    printf '%s\n' "$diff_conteudo" >"$dir/.jangada-revisao.diff"
-    pedido="${pedido/"$diff_conteudo"/"[diff grande demais para o pedido; leia o arquivo $dir/.jangada-revisao.diff]"}"
-    echo "jangada-validar: pedido acima do limite de argumento; o diff vai em $dir/.jangada-revisao.diff" >&2
+    # O mktemp cria o arquivo e falha se o nome existe: a entrega não adivinha o
+    # nome, e um link versionado não leva a gravação para fora da foto.
+    diff_a_ler="$(mktemp "$dir/.jangada-revisao-XXXXXXXXXXXX.diff")" && printf '%s\n' "$diff_conteudo" >"$diff_a_ler" \
+      || { rm -f "$log_temporario"; return 1; }
+    pedido="${pedido/"$diff_conteudo"/"[diff grande demais para o pedido; leia o arquivo $diff_a_ler]"}"
+    echo "jangada-validar: pedido acima do limite de argumento; o diff vai em $diff_a_ler" >&2
   fi
   # O revisor lê o conteúdo menos confiável da entrega: roda com o agente
   # revisor (agentes/agy/agents/revisor), só com ferramentas de leitura, e em
