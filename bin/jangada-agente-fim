@@ -738,6 +738,14 @@ limpar() {
       && flock -w 15 "$trava_rodar" \
       || { echo "encerramento bloqueado: o atendente da sessão ainda segura o registro de execuções; evidências originais mantidas" >&2; return 1; }
   fi
+  # O mesmo com as perguntas ao coordenador: segura aqui, ninguém grava pergunta
+  # nem resposta entre a cópia e a remoção. O arquivo só existe com o canal ligado.
+  local trava_mensagens="" arq_mensagens="$JANGADA_ESTADO/revisoes/mensagens/$s.jsonl"
+  if [[ -e "$arq_mensagens" || -L "$arq_mensagens" ]]; then
+    [[ -f "$arq_mensagens" && ! -L "$arq_mensagens" && ! -L "${arq_mensagens%/*}" ]] && exec {trava_mensagens}<"$arq_mensagens" \
+      && flock -w 15 "$trava_mensagens" \
+      || { echo "encerramento bloqueado: o registro de mensagens da sessão está preso ou não é arquivo regular; evidências originais mantidas" >&2; return 1; }
+  fi
   # O histórico protegido é publicado e conferido antes de qualquer remoção.
   # Falha de leitura, integridade, espaço ou publicação mantém os originais.
   local arquivo_historico
@@ -812,9 +820,10 @@ limpar() {
   done
   rm -f "$JANGADA_ESTADO/revisoes/validacao-$s.aprovado" "$JANGADA_ESTADO/revisoes/validacao-$s.unico" \
     "$JANGADA_ESTADO/revisoes/validacao-$s.erros" \
-    "$JANGADA_ESTADO/revisoes/execucoes-$s.jsonl" "$JANGADA_ESTADO/revisoes/$s.json"
+    "$JANGADA_ESTADO/revisoes/execucoes-$s.jsonl" "$arq_mensagens" "$JANGADA_ESTADO/revisoes/$s.json"
   # Um gancho pode deixar processo vivo, que herdaria as travas.
   [[ -z "$trava_rodar" ]] || exec {trava_rodar}<&-
+  [[ -z "$trava_mensagens" ]] || exec {trava_mensagens}<&-
   soltar_abertura
   exec {trava_revisoes}<&-
   echo "sessão encerrada: $s"
@@ -883,7 +892,7 @@ sem_documentos() {
   _jangada_pasta_propria "$pasta_registros" "$s" && [[ -r "$pasta_registros" && -x "$pasta_registros" ]] || return 1
   local p nome
   for p in "$pasta_registros" "$JANGADA_ESTADO/revisoes"; do
-    for nome in "$s.json" "prompt-$s.md" "protocolo-$s.md" "execucoes-$s.jsonl"; do
+    for nome in "$s.json" "prompt-$s.md" "protocolo-$s.md" "execucoes-$s.jsonl" "mensagens/$s.jsonl"; do
       [[ ! -e "$p/$nome" && ! -L "$p/$nome" ]] || return 1
     done
     ! compgen -G "$p/validacao-${s}[-.]*" >/dev/null || return 1

@@ -501,7 +501,7 @@ class Estado:
     def rastro(self, sessao):
         """Qualquer evidência do nome no estado, só para decidir o dono da pasta do
         revisor: arquivo com ou sem pendência, linha do consumo, cópia de estado,
-        tmux, rodada, registro do fim, início, dado de provedor ou o nome em qualquer
+        tmux, rodada, registro do fim, início, mensagens, dado de provedor ou o nome em qualquer
         linha de registro .jsonl. Na dúvida, há rastro."""
         if self.conhecida(sessao):
             return True
@@ -513,7 +513,8 @@ class Estado:
             nomes = self.nomes(partes)
             if nomes is None or any(rodada.fullmatch(n) for n in nomes):
                 return True
-        if self.existe(('agentes',), f'fim-{sessao}.log') or self.existe(('revisoes', 'inicios'), sessao):
+        if (self.existe(('agentes',), f'fim-{sessao}.log') or self.existe(('revisoes', 'inicios'), sessao)
+                or self.existe(('revisoes', 'mensagens'), f'{sessao}.jsonl')):
             return True
         encerradas = self.nomes(('encerradas',))
         if encerradas is None or any(self.dono_encerrada(n) == [(sessao, None)] for n in encerradas):
@@ -571,6 +572,7 @@ class Estado:
                 + [(('revisoes', 'inicios'), 'inicios', True, proprio, True),
                    (('agentes',), 'rodadas em agentes', False, self.dono_rodada, True),
                    (('revisoes',), 'rodadas em revisoes', False, self.dono_rodada, True),
+                   (('revisoes', 'mensagens'), 'mensagens', False, self.dono_mensagens, True),
                    (('agentes',), 'registro do fim', False, self.dono_fim, True),
                    (('encerradas',), 'registros da sessão', True, self.dono_encerrada, True)])
 
@@ -610,6 +612,11 @@ class Estado:
     def dono_fim(nome):
         achado = FIM_LOG.fullmatch(nome)
         return [(achado[1], None)] if achado and nome_valido(achado[1]) else []
+
+    @staticmethod
+    def dono_mensagens(nome):
+        sessao = nome.removesuffix('.jsonl')
+        return [(sessao, None)] if sessao != nome and nome_valido(sessao) else []
 
     @staticmethod
     def dono_encerrada(nome):

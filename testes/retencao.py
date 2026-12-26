@@ -230,6 +230,16 @@ class Listagem(Base):
             self.assertEqual(' '.join(linha[-2:]), retencao.tamanho(blocos(self.estado / linha[-3])))
         self.assertNotIn('antiga', mantidos)
 
+    def test_mensagens_que_o_encerramento_deixou(self):
+        self.encerrada('antiga')
+        pasta = self.estado / 'revisoes/mensagens'
+        pasta.mkdir(mode=0o700)
+        for nome in ('antiga.jsonl', 'antiga-2.jsonl', 'sem-prova.jsonl', 'antiga.txt'):
+            (pasta / nome).write_text('{}\n')
+        self.envelhecer()
+        achadas = {u['nome']: u['motivo'] for u in self.abrir().unidades() if u['partes'] == ('revisoes', 'mensagens')}
+        self.assertEqual(achadas, {'antiga.jsonl': 'elegivel', 'antiga-2.jsonl': 'sem_prova', 'sem-prova.jsonl': 'sem_prova'})
+
     def test_dias_muda_o_prazo(self):
         self.encerrada('recente', dias=10)
         self.envelhecer()

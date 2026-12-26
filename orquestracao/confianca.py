@@ -282,7 +282,8 @@ def arquivar(estado, sessao):
                    os.listdir(pasta.fd), lambda nome: ler_da_pasta(estado, pasta.fd, nome))
     revisoes = estado / 'revisoes'
     # O execucoes- só vale em revisoes/: um homônimo na pasta da sessão seria do executor.
-    juntar('revisoes', ('execucoes-' + sessao + '.jsonl',),
+    # O mensagens/ também, e só de lá: a resposta do coordenador não vem do executor.
+    juntar('revisoes', ('execucoes-' + sessao + '.jsonl', 'mensagens/' + sessao + '.jsonl'),
            [p.name for p in revisoes.glob('validacao-' + sessao + '-r*')],
            lambda nome: ler_do_caminho(revisoes / nome))
     if not documentos:
