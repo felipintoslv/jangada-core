@@ -582,6 +582,19 @@ O que cada comando lê, e de onde:
 | `rebase` | clone ou worktree | reescreve o ramo da sessão; o resultado exige revisão nova |
 | refs e commits que o encerramento descartaria, alterações sem commit | clone ou worktree | só existem ali; a resposta só decide se há pergunta ao usuário |
 
+A entrega também versiona arquivos que mudariam o pedido ou as gravações do
+`jangada-validar`, que rodam fora do isolamento:
+
+| Arquivo da entrega | O que mudava | Tratamento |
+|---|---|---|
+| `.gitattributes` com `-diff`, `binary` ou `diff=` | o texto saía do pedido e as linhas novas, das verificações | todo diff usa os atributos do ponto de partida (`--attr-source`); se a entrega muda algum, há aviso no terminal e no pedido, e o diff sai do índice da foto |
+| `.jangada-revisao.diff` como link ou arquivo | o diff grande para o agy sobrescrevia o destino do link ou o arquivo | nome sorteado pelo `mktemp` dentro da foto, que falha se já existe |
+| link simbólico | shellcheck e outras verificações liam o destino e o citavam no parecer | fora das verificações locais; o destino do link vai no diff |
+| pasta com nome iniciado por `-` | o arquivo não era copiado para o gitleaks e passava | `--` antes do caminho; cópia que falha reprova |
+
+Atributo que já está na base continua valendo: arquivo com `-diff` nela vai ao
+revisor como "Binary files differ", e as linhas novas dele não são conferidas.
+
 O manual do git documenta `GIT_NO_REPLACE_OBJECTS` e `core.commitGraph`. Para os
 `grafts` não há opção: vale `GIT_GRAFT_FILE`, que o git 2.98 aceita sem
 documentar, num caminho que não pode existir. O `testes/diff-revisado.sh` falha se
