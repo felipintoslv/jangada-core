@@ -114,6 +114,66 @@ isolar_recusa() { # descrição, texto
     bash -c '[ "$1$2" = 11 ] && grep -qF "$3" "$4"' _ "$rc" "$rm" "$texto" "$tmp/recusa"
 }
 
+echo "== todo git com -C"
+# O git sem -C abre o repositório da pasta atual, até no init e no config --file,
+# e um FIFO na cadeia dela o prende. Lê os arquivos dados e mostra cada palavra
+# git, ou jangada_git_seguro, que não vem seguida de -C, fora de comentário. Vale
+# para continuação de linha, $(...) e lista de Python; opções -c podem vir antes.
+git_sem_c() {
+  python3 -I - "$@" <<'PY'
+import re, sys
+EXCECOES = (
+    'jangada_git_seguro() {',                 # a definição
+    'git "${args[@]}" "$@"',                  # o corpo dela: o -C vem de quem chama
+    'for c in "git status" "git diff" "git log" "git show" "git add" "git commit" ls cat jangada-rodar; do',  # permissões do agy
+)
+# Na prosa das mensagens, a palavra vem depois de uma destas.
+PROSA = re.compile(r"\b(o|do|repositório) $")
+GIT = re.compile(r"(?<![\w.-])(?<!\.config/)(jangada_git_seguro|git)(?![\w/-])")
+COM_C = re.compile(r"""(\s+-c\s+(\S*"[^"]*"\S*|\S+))*\s+-C\s+\S""")
+achou = 0
+for nome in sys.argv[1:]:
+    texto = open(nome, encoding="utf-8").read()
+    for m in GIT.finditer(texto):
+        inicio = texto.rfind("\n", 0, m.start()) + 1
+        linha = texto[inicio:].split("\n", 1)[0].strip()
+        if linha.startswith("#") or linha in EXCECOES or PROSA.search(texto[inicio:m.start()]):
+            continue
+        resto = texto[m.end():m.end() + 400].replace("\\\n", " ")
+        if m.start() and texto[m.start() - 1] in "\"'" and resto[:1] == texto[m.start() - 1]:
+            resto = " " + re.sub(r"[\"',]+", " ", resto)
+        if not COM_C.match(resto):
+            achou = 1
+            print("%s:%d: %s" % (nome, texto.count("\n", 0, m.start()) + 1, linha))
+sys.exit(achou)
+PY
+}
+for f in config agente agente-fim agentes isolar validar; do
+  git_sem_c "bin/jangada-$f" >"$tmp/saida" 2>&1
+  conferir "jangada-$f: nenhum git sem -C ($(grep -c . "$tmp/saida"))" test ! -s "$tmp/saida"
+done
+# A busca acha cada forma, e não acusa as que valem.
+while IFS='|' read -r esperado linha; do
+  printf '%b\n' "$linha" >"$tmp/linha"
+  git_sem_c "$tmp/linha" >"$tmp/saida" 2>&1; rc=$?
+  conferir "busca de git sem -C, $esperado: $linha" test "$rc" = "$esperado"
+done <<'CASOS'
+1|git init -q "$x"
+1|x="$(git config --file "$y" --get a.b)"
+1|cd "$x" && git status
+1|a \\\n  && jangada_git_seguro --git-dir="$x" fetch
+1|git -c a.b=c rev-parse HEAD
+1|timeout 5 git log -1
+1|/usr/bin/git status
+1|subprocess.run(["git", "status"])
+0|git -C / init -q "$x"
+0|git -c a.b=c \\\n  -C "$x" status
+0|jangada_git_seguro -c "a.b=c d" -C "$x" status
+0|subprocess.run(["git", "-C", pasta, "status"])
+0|  # o comentário cita git status
+0|erro "o git recusou"; ls "$x/.git"
+CASOS
+
 echo "== criação"
 conferir "o clone recebe a pasta de objetos da raiz" test "$(cat "$alt")" = "$objetos"
 
@@ -299,16 +359,52 @@ comandos_do_clone "clone, FIFO no nível 1" n1 nivel_1 "não tem o conteúdo que
 recolher
 comandos_do_clone "clone, FIFO no nível 2" n2 nivel_2 "não tem o conteúdo que a criação do clone gravou"
 recolher
-# O jangada-config carregado e o encerramento de outra sessão não dependem da
-# pasta em que o usuário está.
+# Nenhum comando depende da pasta em que o usuário está: com ela presa, a sessão
+# honesta em outro caminho abre, volta, é revisada e encerra. O Core daqui é de
+# teste, para a abertura ir até o tmux também numa sessão isolada: o cadastro e
+# a preservação respondem sim, e o isolamento, que é do revisor, falha logo.
+core="$tmp/core"; mkdir -p "$core/bin" "$core/orquestracao"
+for f in "$repo_jangada"/* "$b"/* "$repo_jangada"/orquestracao/*; do
+  f="${f#"$repo_jangada"/}"
+  case "$f" in bin | orquestracao | bin/jangada-projeto | bin/jangada-isolar | orquestracao/confianca.py) ;; *) ln -s "$repo_jangada/$f" "$core/$f" ;; esac
+done
+printf '#!/bin/sh\necho "{\\"execucao\\":\\"exe-0123456789abcdef\\"}"\n' >"$core/bin/jangada-projeto"
+printf '#!/bin/sh\nexit 1\n' >"$core/bin/jangada-isolar"
+chmod +x "$core/bin/jangada-projeto" "$core/bin/jangada-isolar"
+cat >"$core/orquestracao/confianca.py" <<PY
+import os, sys
+if sys.argv[1] == "pasta-entrega":
+    os.execvp("python3", ["python3", "$repo_jangada/orquestracao/confianca.py", *sys.argv[1:]])
+PY
 clone_novo preso; preso="$c"; cadeia 1 "$alt"
-lancar "pasta atual presa: jangada-config carrega" "$preso" 0 "" bash -c 'source "$1/jangada-config"' _ "$b"
-clone_novo solto
-# Numa sessão isolada o Core não arquiva: o encerramento chega até ele e para.
-encerra=0; encerrou="clone removido: $c"; direto_encerrou=""
+preso_direto="$casa/projetos/preso-direto"; repositorio "$preso_direto"; cadeia 2 "$preso_direto/.git/objects/info/alternates"
+# Numa sessão isolada o Core de verdade não arquiva: o encerramento chega até
+# ele e para.
+encerra=0; encerrou="clone removido: "; direto_encerrou=""
 if sem_autoridade; then encerra=1; encerrou=AUTORIZACAO_RECUSADA; direto_encerrou=AUTORIZACAO_RECUSADA; fi
-lancar "pasta atual presa: outra sessão encerra" "$preso" "$encerra" "$encerrou" "$b/jangada-agente-fim" "$s"
+for onde in clone direto; do
+  d="pasta atual presa ($onde)"; aqui="$preso"; [[ "$onde" == clone ]] || aqui="$preso_direto"
+  mkdir "$tmp/abrir-$onde" "$tmp/voltar-$onde" "$tmp/revisar-$onde"
+  lancar "$d: jangada-config carrega" "$aqui" 0 "" bash -c 'source "$1/jangada-config"' _ "$b"
+  lancar "$d: jangada-agente abre sessão nova" "$aqui" 0 "" env JANGADA_CORE_PATH="$core" FALSO_DIR="$tmp/abrir-$onde" \
+    "$core/bin/jangada-agente" --agente claude --projeto "$proj" --nome "aberta-$onde"
+  clone_novo "voltar-$onde"
+  lancar "$d: jangada-agentes --restaurar" "$aqui" 0 "" env JANGADA_CORE_PATH="$core" FALSO_DIR="$tmp/voltar-$onde" \
+    "$core/bin/jangada-agentes" --restaurar "$s"
+  clone_novo "revisar-$onde"; echo novo >"$c/novo.txt"; git -C "$c" add novo.txt; git -C "$c" commit -q -m novo
+  lancar "$d: jangada-validar chega ao revisor" "$aqui" 1 "revisando 1 arquivo(s)" env JANGADA_CORE_PATH="$core" FALSO_DIR="$tmp/revisar-$onde" \
+    "$core/bin/jangada-validar" --base main "$c"
+  clone_novo "integrar-$onde"; echo novo >"$c/novo.txt"; git -C "$c" add novo.txt; git -C "$c" commit -q -m novo
+  lancar "$d: jangada-agente-fim --integrar chega ao parecer" "$aqui" 1 "falta parecer APROVADO" "$b/jangada-agente-fim" --integrar "$s"
+  clone_novo "encerrar-$onde"
+  lancar "$d: jangada-agente-fim encerra" "$aqui" "$encerra" "$encerrou" "$b/jangada-agente-fim" "$s"
+done
 recolher
+for onde in clone direto; do
+  conferir "pasta atual presa ($onde): a sessão nova tem clone e tmux" \
+    test -d "$wts/proj/aberta-$onde/.git" -a -s "$tmp/abrir-$onde/tmux-aberto"
+  conferir "pasta atual presa ($onde): a sessão restaurada tem tmux" test -s "$tmp/voltar-$onde/tmux-aberto"
+done
 
 for nivel in 1 2 6; do
   d="direto, FIFO no nível $nivel"
