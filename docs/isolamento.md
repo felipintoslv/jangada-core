@@ -588,7 +588,7 @@ A entrega também versiona arquivos que mudariam o pedido ou as gravações do
 
 | Arquivo da entrega | O que mudava | Tratamento |
 |---|---|---|
-| `.gitattributes` com `-diff`, `binary` ou `diff=` | o texto saía do pedido e as linhas novas, das verificações | todo diff usa os atributos do ponto de partida (`--attr-source`); se a entrega muda algum, há aviso no terminal e no pedido, e o diff sai do índice da foto |
+| `.gitattributes` com `-diff`, `binary` ou `diff=` | o texto saía do pedido e as linhas novas, das verificações | todo diff usa os atributos do ponto de partida (`--attr-source`); se a entrega muda algum, há aviso no terminal e no pedido, e o diff compara as árvores no espelho |
 | `.jangada-revisao.diff` como link ou arquivo | o diff grande para o agy sobrescrevia o destino do link ou o arquivo | nome sorteado pelo `mktemp` dentro da foto, que falha se já existe |
 | link simbólico | shellcheck e outras verificações liam o destino e o citavam no parecer | fora das verificações locais; o destino do link vai no diff |
 | pasta com nome iniciado por `-` | o arquivo não era copiado para o gitleaks e passava | `--` antes do caminho; cópia que falha reprova |

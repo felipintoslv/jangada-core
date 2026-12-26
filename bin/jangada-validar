@@ -611,7 +611,7 @@ fi
 # trabalha. A entrega vira um commit candidato (o HEAD, ou um commit sem ramo
 # com as alterações sem commit e os arquivos novos) e é extraída numa foto;
 # diff, portão local e revisor leem só a foto, cujos objetos são os do espelho.
-foto=""; foto_exec=""
+foto=""; foto_exec=""; rastreados=""
 # shellcheck disable=SC2329  # chamada pelo trap
 limpar_fotos() {
   [[ -z "$foto" ]] || rm -rf "$foto"
@@ -635,7 +635,7 @@ commit_da_arvore() (
   espelho_git commit-tree "$1" -p "$cabeca" -m "candidato do jangada-validar"
 )
 congelar() {
-  local indice arvore_rastreados rastreados fotos rc=0
+  local indice arvore_rastreados fotos rc=0
   indice="$(mktemp -d)" || return 1
   avisar_marcas
   { jangada_indice_refazer "$origem_dir" "$indice" "$cabeca" "$espelho/objects" \
@@ -745,13 +745,22 @@ fi
 
 # Todo diff da entrega usa os atributos do ponto de partida: com -diff ou diff=
 # no próprio .gitattributes, a entrega tiraria o texto do pedido e as linhas
-# novas das verificações. Se ela muda atributos, o diff sai do índice da foto:
-# os arquivos no disco foram gravados com os dela, e o git acusaria troca de fim
-# de linha que não houve.
+# novas das verificações. Se ela muda atributos, o diff sai das árvores, no
+# espelho: os arquivos da foto foram gravados com os dela, e o git acusaria troca
+# de fim de linha que não houve. O diff --cached na foto não serve, porque o git
+# lê do disco o arquivo que o índice dá por limpo.
 atributos_mudaram="$(espelho_git diff-tree -r -z --no-renames --name-only "$ponto" "$candidato" \
   | tr '\n\0' ' \n' | grep -aE '(^|/)\.gitattributes$' || true)"
 diff_da_entrega() {
-  git -C "$dir" --literal-pathspecs --attr-source="$ponto" diff ${atributos_mudaram:+--cached} "$@"
+  if [[ -z "$atributos_mudaram" ]]; then
+    git -C "$dir" --literal-pathspecs --attr-source="$ponto" diff "$@"
+    return
+  fi
+  local arg; local -a args=()
+  for arg in "$@"; do
+    args+=("$arg"); [[ "$arg" != "$ponto" ]] || args+=("$rastreados")
+  done
+  espelho_git --literal-pathspecs --attr-source="$ponto" diff "${args[@]}"
 }
 diff_arquivo="$foto/.git/entrega.diff"
 diff_da_entrega "$ponto" >"$diff_arquivo" || exit 1
