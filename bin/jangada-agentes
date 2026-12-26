@@ -13,6 +13,8 @@
 #   jangada-agentes --contexto-json S  tarefa e último parecer público, por sessão
 #   jangada-agentes --rodadas-json S  rodadas de revisão da execução atual da sessão S
 #   jangada-agentes --ultimo-turno S [--json]  última resposta do autor agy na sessão S, fora do isolamento
+#   jangada-agentes --mensagens S [--pendentes] [--json]  perguntas do autor e respostas, fora do isolamento
+#   jangada-agentes --responder S --pergunta ID (--mensagem T | --arquivo A)  responde ao autor, fora do isolamento
 #   jangada-agentes --coordenadores-json  coordenadores do jangada-coordenador e suas tarefas
 #   jangada-agentes --observacao-json  caminhos públicos para avisos de mudança
 #   jangada-agentes --lista    lista simples: estado, sessão, diretório
@@ -48,7 +50,7 @@ done
 
 estado_dir="$JANGADA_ESTADO/agentes"
 case "${1:-}" in
-  --lista|--lista-atualizada|--lista-json|--observacao-json|--sessao-worktree-json|--contexto-json|--rodadas-json|--ultimo-turno|--coordenadores-json|--waybar|--limpar-antigos) ;;
+  --lista|--lista-atualizada|--lista-json|--observacao-json|--sessao-worktree-json|--contexto-json|--rodadas-json|--ultimo-turno|--mensagens|--responder|--coordenadores-json|--waybar|--limpar-antigos) ;;
   *) mkdir -p "$estado_dir" ;;
 esac
 
@@ -1317,6 +1319,9 @@ case "${1:-}" in
   --ultimo-turno)
     shift
     exec python3 -I "$JANGADA_CORE_PY/nucleo/ultimo_turno.py" "$JANGADA_ESTADO" "$@"
+    ;;
+  --mensagens|--responder)
+    exec python3 -I "$JANGADA_CORE_PY/nucleo/mensagens.py" "$JANGADA_ESTADO" "$@"
     ;;
   --coordenadores-json)
     (($# == 1)) || { echo "uso: jangada-agentes --coordenadores-json" >&2; exit 2; }
