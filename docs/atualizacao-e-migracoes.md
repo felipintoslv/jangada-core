@@ -291,6 +291,16 @@ de reescrever a história dela (por exemplo, `reset` para trás seguido de
 silenciosa: sem `jangada.raiz` no config, uma pasta com `.git` próprio não é
 aceita como sessão pelo `jangada-agente-fim`.
 
+### Objetos emprestados de 26/12/2026
+
+O isolamento deixou de montar as pastas citadas em `objects/info/alternates`. O
+clone de sessão recebe só a pasta de objetos da própria raiz, e nada muda para
+ele. Um repositório aberto direto, com `alternates` seu para uma pasta dentro da
+pasta pessoal ou do `/tmp`, passa a pedir essa pasta em
+`JANGADA_ISOLAR_CASA_LER`; em outro disco, fora da pasta pessoal, abre como
+antes. Não há migração: a recusa traz a linha a declarar. As regras estão em
+[isolamento](isolamento.md#objetos-emprestados).
+
 ### Dados por sessão dos provedores de 30/10/2026
 
 Conversas, histórico, memória e dados de execução do Claude e do agy

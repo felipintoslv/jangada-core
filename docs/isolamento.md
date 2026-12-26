@@ -112,7 +112,7 @@ ficar somente leitura dentro deles vem depois.
 | Graváveis | pasta da tarefa, `~/.claude` (ou `CLAUDE_CONFIG_DIR`), a pasta da sessão no lugar de `agentes/` ([registros da sessão](#registros-da-sessão)), `validar.jsonl`, `eventos-agentes.jsonl` e `delegacoes.jsonl` do estado, e o que estiver em `JANGADA_ISOLAR_ESCRITA`; por cima, as pastas de dados do Claude e a pasta do agy vêm de `provedores/` do estado, uma por sessão | o resto do estado (barra, marcas das migrações) alimenta código que roda fora; uma sessão não lê a conversa de outra |
 | Camada temporária | `~/.cache`; do Claude, `shell-snapshots`, `session-env` e `ide`; do agy, `bin`, `agents`, `builtin` e `updater` | o agente lê o conteúdo de fora, e o que grava some no fim (sobreposição do bwrap; sem suporte, o agente recebe uma pasta vazia em memória, e o `bin` do agy, somente leitura). O agy regrava o `agentapi` antes de cada comando, e o que ele regrava dentro não roda fora |
 | Somente leitura | do Claude: `settings*.json`, `CLAUDE.md`, `commands`, `agents`, `skills`, `hooks`, `plugins`, scripts soltos; clones do AUR | tudo isso define comando ou instrução que valeria numa sessão aberta fora |
-| Git | a sessão é um clone próprio, com refs, índice e objetos novos dentro da pasta dela; os objetos da raiz entram pelo `objects/info/alternates`, somente leitura, e a raiz e as outras sessões não aparecem (na casa inteira, aparecem somente leitura); no clone e direto no repositório, `config`, `hooks`, `commondir`, `config.worktree`, `worktrees`, `modules` e o `alternates` ficam somente leitura; numa sessão antiga em worktree, o `.git` comum inteiro somente leitura, liberados `objects`, o gitdir do worktree e, das refs e dos `logs`, só a pasta do ramo da sessão (`refs/heads/agente`) e a das cópias do `reverter` (`refs/heads/backup`) | um agente não move o ramo de outro nem grava objeto na raiz ou noutra sessão; `core.fsmonitor`, hooks, `commondir` e um `alternates` trocado rodariam fora ou trariam objetos de fora no próximo `git status` |
+| Git | a sessão é um clone próprio, com refs, índice e objetos novos dentro da pasta dela; os objetos da raiz entram somente leitura, numa pasta calculada pela raiz da cópia protegida e nunca lida do clone ([objetos emprestados](#objetos-emprestados)), e a raiz e as outras sessões não aparecem (na casa inteira, aparecem somente leitura); no clone e direto no repositório, `config`, `hooks`, `commondir`, `config.worktree`, `worktrees`, `modules` e o `alternates` ficam somente leitura; numa sessão antiga em worktree, o `.git` comum inteiro somente leitura, liberados `objects`, o gitdir do worktree e, das refs e dos `logs`, só a pasta do ramo da sessão (`refs/heads/agente`) e a das cópias do `reverter` (`refs/heads/backup`) | um agente não move o ramo de outro nem grava objeto na raiz ou noutra sessão; `core.fsmonitor`, hooks, `commondir` e um `alternates` trocado rodariam fora ou trariam objetos de fora no próximo `git status` |
 | Ocultos | `.ssh`, `.gnupg`, `.password-store`, `.aws`, `.azure`, `.kube`, `.docker`, `.netrc`, `.git-credentials`, `gh`, `rclone`, `gcloud`, `op`, `sops`, Bitwarden, `.vault-token`, `.pgpass`, `.my.cnf`, `.pypirc`, perfis de navegador e do Thunderbird, keyrings, kwallet e o banco do `cliphist`; `JANGADA_ISOLAR_OCULTAR` troca a lista. A pasta `painel-chave` do estado, com o token do `jangada-painel`, a `sessoes` e a `encerradas`, com os registros de cada sessão, a `revisoes`, com as revisões feitas fora do isolamento, e as `fotos` e `integracoes`, com as árvores da entrega que o `jangada-validar` e o `--integrar` extraem fora dele, ficam ocultas sempre; das fotos, só a escolhida em `JANGADA_ISOLAR_FOTO` volta ao revisor, somente leitura | segredos e o histórico da área de transferência; o painel responde a quem alcança a porta, e o agente isolado alcança; a aprovação que o `--integrar` aceita não pode ser escrita pelo agente revisado; as árvores da entrega trazem os links versionados dela e por isso ficam fora de `revisoes`, onde o `jangada-isolar` recusa link |
 | Atendente da revisão | numa sessão de agente com cópia em `revisoes/SESSAO.json`, a pasta do soquete do atendente, somente leitura, em `/tmp/.jangada-atendente` (`JANGADA_VALIDAR_SOQUETE`) | o agente pede a revisão a um processo de fora, mas não troca nem apaga o soquete |
 
@@ -467,7 +467,7 @@ Usos legítimos de link que passam a ser recusados, e a saída:
 | Link | Saída |
 |---|---|
 | `HEAD` como link simbólico, a forma antiga do git | `git symbolic-ref HEAD "$(git symbolic-ref HEAD)"`, que troca o link por arquivo |
-| `objects`, ou parte dele, em outro disco | pasta de objetos citada em `objects/info/alternates`, ou o outro disco montado no lugar (`mount --bind`) |
+| `objects`, ou parte dele, em outro disco | pasta de objetos citada em `objects/info/alternates`, declarada em `JANGADA_ISOLAR_CASA_LER` se ficar na pasta pessoal ou no `/tmp` ([objetos emprestados](#objetos-emprestados)), ou o outro disco montado no lugar (`mount --bind`) |
 | `info/exclude` apontando para um arquivo pessoal | `core.excludesFile` na configuração global do git |
 
 Limites:
@@ -484,7 +484,59 @@ Limites:
 - A busca de links cobre o `.git` comum inteiro. Um link deixado no gitdir de
   um worktree bloqueia também o repositório e os outros worktrees dele, até ser
   apagado; a mensagem diz qual é.
-- O conteúdo do `objects/info/alternates` não é conferido.
+- O `objects/info/alternates` tem regras próprias, na seção seguinte.
+
+## Objetos emprestados
+
+O `objects/info/alternates` diz ao git em que outras pastas procurar objetos. O
+arquivo entra somente leitura, mas `objects` e `objects/info` são graváveis: o
+agente renomeia uma delas e põe outra no lugar. O `.git` e o que há direto nele
+(`config`, `hooks`, `commondir`, `worktrees`, `modules`) são pontos de montagem
+e não saem do lugar. Até 26/12/2026 a reabertura montava as pastas citadas no
+arquivo; com um link chamado `objects`, qualquer pasta, inclusive uma com
+soquete de fora.
+
+| Pasta aberta | O que é montado | O que é conferido |
+|---|---|---|
+| clone de sessão (`JANGADA_WORKTREES/REPO/NOME`) | `objects` do `.git` comum da raiz, resolvida e conferida como na criação do clone | o arquivo é regular, tem uma ligação e está vazio ou só com essa linha |
+| repositório direto, ou qualquer outro | nada | cada alvo, resolvido, já aparece no isolamento |
+| sessão antiga em worktree | nada, como antes | nada, como antes |
+
+A raiz vem da cópia protegida `revisoes/SESSAO.json`, achada pela sessão ou, sem
+`JANGADA_SESSAO`, pelo caminho do clone. Antes de a cópia existir, na consulta
+do catálogo do agy, o `jangada-agente` a informa em `JANGADA_ISOLAR_RAIZ`. O `jangada.raiz`
+do clone só confirma, nunca decide. Cópia ilegível, com link ou de outra pasta
+recusa a abertura.
+
+No repositório direto, o alvo em outro disco fora da pasta pessoal já aparece,
+somente leitura, e abre sem nada a fazer. O alvo na pasta pessoal ou no `/tmp`
+precisa ser declarado no `jangada.conf`, que o agente não grava:
+
+```
+JANGADA_ISOLAR_CASA_LER=/home/u/guarda/objects
+```
+
+Sem isso a abertura é recusada e a mensagem traz a linha a declarar. Declare só
+o caminho que você mesmo gravou: o agente também cria esse arquivo. Só o
+primeiro nível é conferido; se o alvo tem `alternates` próprio, declare também a
+pasta citada ali.
+
+A mesma conferência do clone vem antes da restauração, do reaproveitamento pelo
+`jangada-agente`, do `jangada-validar` e do `jangada-agente-fim`, cujo git roda
+fora do isolamento. O encerramento confere de novo depois de parar a sessão. Se
+o clone for recusado, a mensagem traz a linha que o arquivo deve ter.
+
+Limites:
+
+- Com o agente vivo, o arquivo pode ser trocado entre a conferência e a leitura.
+  O git de fora ficaria preso num FIFO, ou traria um objeto de outro repositório
+  cujo hash o agente já soubesse. O isolamento não tem esse limite, porque não
+  monta nada do clone.
+- O git que você roda à mão num repositório direto, ou no clone, segue o
+  `alternates` que estiver lá. O `jangada-validar` num repositório direto também;
+  dele só se confere que o arquivo é regular.
+- Numa sessão antiga em worktree, o agente grava em `objects` da raiz e pode
+  criar ali um `alternates`. O isolamento não o monta, mas o git de fora o lê.
 
 ## Casa mínima
 
@@ -775,6 +827,7 @@ e o processo de `inotifywait` são encerrados junto com o isolamento.
 |---|---|
 | `testes/isolar.sh` | argumentos do bwrap (gravável, somente leitura, oculto, `/tmp`, marca), repositório direto, `JANGADA_AGENTE_ISOLAR=0` ignorado com aviso, variável sem marca não dispensa, recusa sem bwrap e um isolamento de verdade: gravação, commit, chave oculta, D-Bus restrito e PID próprio |
 | `testes/isolar-sessao.sh` | registros da sessão com bwrap real: a sessão com pasta própria não alcança as outras, hooks e delegação gravam na pasta dela, travas valem entre sessões, um caso por recusa, argumentos iguais aos de antes para a sessão antiga, `agentes/` vazia sem sessão, só as pastas da chamada ao agy, o ciclo completo da sessão nova e da antiga num tmux próprio, e o Codex aberto e restaurado com `JANGADA_AGENTE_ISOLAR=0`, com o protocolo legível lá dentro |
+| `testes/git-alternates.sh` | `alternates`, `objects/info` e `objects` trocados de dentro do bwrap não mostram pasta alheia na reabertura; cópia protegida inválida, FIFO e link recusados pelo `jangada-isolar` e pelos comandos de fora; troca antes do `kill-session`; usos legítimos no repositório direto |
 | `testes/git-forjado.sh` | `.git` forjado, link e `commondir` para fora recusados pelo `jangada-isolar`, pelo `jangada-agente` e pela restauração, sem mudança na vítima; repositório comum, clone, worktree, submódulo e repositório nu abrem no bwrap |
 | `testes/rodar.sh` | `--p3` com bwrap real e `jangada.conf` hostil, `.git` forjado, links em `--cwd` e no script, protocolo, `proibir_flags`, prazo, corte, registro e teto, sinais, encerramento com execução ativa e códigos do `jangada-rodar` |
 | `testes/restaurar.sh` | comando gravado e `.isolar: false` ignorados, `JANGADA_AGENTE_ISOLAR=0` mantém o isolamento, campos inválidos recusados, perfil não desliga o isolamento, protocolo refeito sem seguir link, delegação passada ao isolamento |

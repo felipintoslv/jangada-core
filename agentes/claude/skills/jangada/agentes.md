@@ -369,6 +369,14 @@ O agente aberto pelo `jangada-agente` roda no bubblewrap, com
   objeto. Ramo extra com commit fora do ramo da sessão some com o clone; o
   fim pergunta antes. Não rode `git repack -a -d` sem `-l` nem `gc
   --prune=now` esperando liberar espaço: o clone depende dos objetos da raiz.
+- Montagem somente leitura num arquivo não prende as pastas acima dele: o
+  agente renomeia `objects/info` e põe outra no lugar. Só o próprio ponto de
+  montagem não sai. Por isso nada que se lê do clone decide montagem; a raiz vem
+  da cópia protegida (`jangada_clone_conferir`).
+- Todo comando do git abre o `alternates` do repositório da pasta atual, até
+  `git rev-parse` e `git config -f OUTRO`. Um FIFO ali prende o comando: chame
+  `jangada_alternates_regular` antes do primeiro git numa pasta de agente.
+- Um soquete numa pasta montada com `--ro-bind` continua aceitando conexão.
 - Sessão antiga em worktree (aberta antes do clone, `.git` como arquivo):
   segue assim até o fim, com aviso ao reabrir. O `.git` comum é somente leitura, menos `objects`,
   `refs`, `logs`, `rr-cache`, `reftable` e a pasta do próprio worktree (sem
