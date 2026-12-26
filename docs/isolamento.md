@@ -526,6 +526,12 @@ A mesma conferência do clone vem antes da restauração, do reaproveitamento pe
 fora do isolamento. O encerramento confere de novo depois de parar a sessão. Se
 o clone for recusado, a mensagem traz a linha que o arquivo deve ter.
 
+Todo comando do git abre a cadeia inteira de `alternates`, até o `rev-parse`, e
+um FIFO em qualquer elo o prende. Por isso a conferência não usa git e vem antes
+do primeiro: no clone, contra a cópia protegida; em qualquer pasta, elo a elo,
+nos sete níveis que o git 2.98 abre. Elo que não é arquivo regular, ou passa de
+64 KiB, recusa.
+
 Limites:
 
 - Com o agente vivo, o arquivo pode ser trocado entre a conferência e a leitura.
@@ -534,7 +540,10 @@ Limites:
   monta nada do clone.
 - O git que você roda à mão num repositório direto, ou no clone, segue o
   `alternates` que estiver lá. O `jangada-validar` num repositório direto também;
-  dele só se confere que o arquivo é regular.
+  dele só se confere que a cadeia é de arquivos regulares.
+- Só a cadeia de `alternates` é conferida contra FIFO. Outro arquivo que o git
+  abre e o agente grava, como `HEAD`, `index`, um objeto ou um `.gitignore`,
+  ainda pode prender o git de fora.
 - Numa sessão antiga em worktree, o agente grava em `objects` da raiz e pode
   criar ali um `alternates`. O isolamento não o monta, mas o git de fora o lê.
 
