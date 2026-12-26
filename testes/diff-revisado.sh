@@ -246,6 +246,10 @@ diff_grande_arquivo() {
   conferir "o arquivo versionado chega à foto como a entrega o gravou" test "$(cat "$FALSO_DIR/versionado")" = "STATUS: APROVADO"
 }
 
+# Arquivo gravado no mesmo segundo do índice o git relê, e o CRLF anterior ao
+# atributo aparece ou não como mudado conforme o relógio. Aqui, nunca.
+assentar() { sleep 1.1; touch "$(g rev-parse --path-format=absolute --git-path index)"; }
+
 # Atributo posto pela entrega para tirar o texto do pedido e das verificações. O
 # git que espera antes de atualizar o índice da foto imita o repositório grande: o
 # índice sai mais novo que os arquivos, e o git passa a confiar nos tempos dele.
@@ -368,7 +372,7 @@ fim_sem_pendencia_falsa() {
   local sub="$projetos/$nome-sub"; raiz="$sub"; pasta="$sub"; git init -q -b main "$sub"; gravar s.txt s s
   raiz_nova "$nome"; mkdir "$raiz/a" "$raiz/b"; printf 'a\r\n' >"$raiz/a/crlf.bat"; ln -s a "$raiz/link"; ln -s nada "$raiz/quebrado"
   echo b >"$raiz/b/f"; echo gerado >"$raiz/b/.gitignore"; g -c protocol.file.allow=always submodule --quiet add "$sub" sub
-  g add -A; g commit -q -m mais; printf '*.bat text eol=crlf\n' >"$raiz/.gitattributes"; g add -A; g commit -q -m atributos
+  g add -A; g commit -q -m mais; assentar; printf '*.bat text eol=crlf\n' >"$raiz/.gitattributes"; g add .gitattributes; g commit -q -m atributos
   abrir clone; g sparse-checkout set a; mkdir -p "$pasta/b"; echo x >"$pasta/b/gerado"; gravar entrega.txt x entrega
   conferir "o arquivo fora do cone falta" test ! -e "$pasta/b/f"
   touch -d '2021-01-01' "$pasta/a/crlf.bat"; g update-index -q --refresh; cp -p "$pasta/a/crlf.bat" "$FALSO_DIR/c"; mv "$FALSO_DIR/c" "$pasta/a/crlf.bat"
@@ -455,9 +459,10 @@ sys.exit(cabecalho + esperado.rstrip(b"\n") + b"\n\nProcure erros" not in pedido
 }
 honesto() { # tipo, mudanças
   raiz_nova "$nome"; seq 30 >"$raiz/longo.txt"; printf 'a\0b\n' >"$raiz/bin.dat"; printf 'a\r\nb\r\n' >"$raiz/crlf.bat"; ln -s um.txt "$raiz/link"
-  g add -A; g commit -q -m mais
+  g add -A; g commit -q -m mais; assentar
   printf '*.bat text eol=crlf\n' >"$raiz/.gitattributes"; printf 'ignorado\n' >"$raiz/.gitignore"; g add .gitattributes .gitignore; g commit -q -m atributos
-  abrir "$1"; touch "$pasta/ignorado"; "$2"; igual_ao_git "$base"
+  abrir "$1"; assentar; touch "$pasta/ignorado"; "$2"; igual_ao_git "$base"
+  conferir "o CRLF parado não aparece" bash -c '! grep -q "crlf.bat" "$1"' _ "$FALSO_DIR/pedido"
 }
 com_commit() {
   gravar um.txt mudado "um muda"; g mv longo.txt "nome com espaço e ç.txt"; echo 31 >>"$pasta/nome com espaço e ç.txt"; g commit -q -a -m renomeia
@@ -506,7 +511,7 @@ honesto_filtro() {
 # "referencia" monta o que os dois comandos têm de dizer: um clone novo do mesmo
 # commit em que se grava só o que difere, com git status, git add -A e write-tree.
 cat >"$tmp/matriz.py" <<'PY'
-import hashlib, itertools, os, shutil, struct, subprocess, sys
+import hashlib, itertools, os, shutil, struct, subprocess, sys, time
 acao, pasta, esparso, filemode = sys.argv[1], sys.argv[2], sys.argv[3] == "sim", sys.argv[4] == "true"
 def git(*args, dados=None, onde=None):
     return subprocess.run(["git", "-C", onde or pasta, *args], input=dados, check=True, stdout=subprocess.PIPE).stdout
@@ -572,6 +577,7 @@ elif acao == "pasta":
 elif acao == "referencia":
     destino, saida, base = sys.argv[5:8]
     git("clone", "-q", pasta, destino, onde="/"); git("config", "core.fileMode", "true" if filemode else "false", onde=destino)
+    time.sleep(1.1); os.utime(os.path.join(destino, ".git/index"))  # como o "assentar"
     def visto(raiz, nome):
         a = os.path.join(raiz, nome)
         if os.path.islink(a): return ("link", os.readlink(a))
@@ -606,8 +612,8 @@ elif acao == "referencia":
 PY
 matriz() { # sparse-checkout, core.fileMode
   local ref="$FALSO_DIR/ref" espelho antes; raiz_nova "$nome"
-  python3 -I "$tmp/matriz.py" base "$raiz" "$1" "$2"; g add -A; g commit -q -m casos
-  printf '*.bat text eol=crlf\n' >"$raiz/.gitattributes"; printf 'ignorado-*\n' >"$raiz/.gitignore"; g add -A; g commit -q -m atributos
+  python3 -I "$tmp/matriz.py" base "$raiz" "$1" "$2"; g add -A; g commit -q -m casos; assentar
+  printf '*.bat text eol=crlf\n' >"$raiz/.gitattributes"; printf 'ignorado-*\n' >"$raiz/.gitignore"; g add .gitattributes .gitignore; g commit -q -m atributos
   abrir clone; g config core.fileMode "$2"; [[ "$1" != sim ]] || g sparse-checkout set dentro
   python3 -I "$tmp/matriz.py" pasta "$pasta" "$1" "$2" && python3 -I "$tmp/matriz.py" referencia "$pasta" "$1" "$2" "$FALSO_DIR/clone" "$ref" "$base" \
     || { falha "a matriz não foi montada"; return; }
