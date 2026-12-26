@@ -313,20 +313,6 @@ class Comando(Pasta):
     def test_recusa_processo_solto_pelo_claude(self):
         self.recusa('processo do claude', CLAUDECODE='1')
 
-    def test_subpasta_e_worktree_usam_o_repositorio_principal(self):
-        git = ['git', '-C', str(self.projeto), '-c', 'user.name=t', '-c', 'user.email=t@t']
-        subprocess.run(git + ['commit', '-q', '--allow-empty', '-m', 'x'], check=True)
-        outra = self.tmp / 'outra-pasta'
-        subprocess.run(git + ['worktree', 'add', '-q', str(outra)], check=True, capture_output=True)
-        (self.projeto / 'a/b').mkdir(parents=True)
-        for pasta in (self.projeto / 'a/b', outra):
-            with self.subTest(pasta.name):
-                codigo, saida, _ = self.ligar(projeto=pasta)
-                self.assertEqual(codigo, 0, saida)
-                self.assertEqual(json.loads(self.registro.read_text())['raiz'], str(self.projeto))
-                self.assertEqual(self.rodar('dois', '--projeto', str(pasta))[0], 0)
-                self.assertFalse(self.registro.exists())
-
     def com_worktree(self, principal, *init):
         """Cria o repositório e um worktree dele; devolve o worktree."""
         git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t']
@@ -340,25 +326,45 @@ class Comando(Pasta):
                        check=True, capture_output=True)
         return outra
 
-    def test_worktree_com_pasta_git_separada_e_recusado(self):
-        separada = self.tmp / 'app-git'
-        principal = self.tmp / 'Projetos/Separado'
-        outra = self.com_worktree(principal, f'--separate-git-dir={separada}')
-        # Sem este registro o jangada recusa a própria pasta principal.
-        subprocess.run(['git', 'config', '--file', str(separada / 'config'), 'core.worktree', str(principal)],
-                       check=True)
-        for args in (('unico', 'claude'), ('dois',)):
-            with self.subTest(args):
-                codigo, saida, tela = self.rodar(*args, '--projeto', str(outra))
-                self.assertEqual(codigo, 1, saida)
-                self.assertIn('informe em --projeto a pasta principal', saida)
-                self.assertNotIn(PERGUNTA, tela)
+    def test_worktree_e_recusado_e_a_principal_vale(self):
+        for forma, separada in (('comum', None), ('separado', 'dados/app-git'), ('separado-git', 'dados-git/.git')):
+            with self.subTest(forma):
+                principal = self.tmp / 'Projetos' / forma
+                init = []
+                if separada:
+                    separada = self.tmp / separada
+                    separada.parent.mkdir()
+                    init = [f'--separate-git-dir={separada}']
+                outra = self.com_worktree(principal, *init)
+                if separada:
+                    # Sem este registro o jangada recusa a própria pasta principal.
+                    subprocess.run(['git', 'config', '--file', str(separada / 'config'), 'core.worktree',
+                                    str(principal)], check=True)
+                sub = principal / 'a/b'
+                sub.mkdir(parents=True)
+                (outra / 'a').mkdir()
+                registro = self.config / 'modos' / f'{forma}.json'
+
+                def recusado():
+                    for args in (('unico', 'claude'), ('dois',)):
+                        for pasta in (outra, outra / 'a'):
+                            codigo, saida, tela = self.rodar(*args, '--projeto', str(pasta))
+                            self.assertEqual(codigo, 1, saida)
+                            self.assertIn('informe em --projeto a pasta principal', saida)
+                            self.assertNotIn(PERGUNTA, tela)
+                recusado()
                 self.assertFalse((self.config / 'modos').exists())
-        codigo, saida, _ = self.ligar(projeto=principal, resposta='separado')
-        self.assertEqual(codigo, 0, saida)
-        self.assertEqual(json.loads((self.config / 'modos/separado.json').read_text())['raiz'], str(principal))
-        self.assertEqual(self.rodar('dois', '--projeto', str(outra))[0], 1)
-        self.assertTrue((self.config / 'modos/separado.json').exists())
+                for pasta in (principal, sub):
+                    codigo, saida, _ = self.ligar(projeto=pasta, resposta=forma)
+                    self.assertEqual(codigo, 0, saida)
+                    self.assertEqual(json.loads(registro.read_text())['raiz'], str(principal))
+                    antes = registro.read_bytes()
+                    recusado()
+                    self.assertEqual(registro.read_bytes(), antes)
+                    self.assertEqual(self.rodar('dois', '--projeto', str(pasta))[0], 0)
+                    self.assertFalse(registro.exists())
+                shutil.rmtree(self.config / 'modos')
+                shutil.rmtree(outra)
 
     def test_worktree_de_bare_fica_com_a_propria_raiz(self):
         outra = self.com_worktree(self.tmp / 'app.git', '--bare')

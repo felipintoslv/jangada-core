@@ -22,9 +22,8 @@ jangada-modo dois --projeto ~/Projetos/app
 - **Listar** (`--lista`): mostra projeto, provedor, fim do prazo e situação
   (`ativo`, `vencido` ou `inválido`, com o motivo). Não altera nada.
 
-`PASTA` pode ser subpasta ou worktree: vale o repositório principal. Worktree
-de repositório com a pasta Git separada (`--separate-git-dir`) é recusado:
-informe a pasta principal. Worktree de repositório `bare` vale por si. O nome do
+`PASTA` é a pasta principal do projeto ou uma subpasta dela. Worktree é recusado:
+informe a pasta principal. Só o de repositório `bare` vale, por si. O nome do
 projeto é o mesmo da [política de projeto](isolamento.md#política-de-projeto).
 Dois projetos com o mesmo nome dividem um registro. Ligar em um é recusado
 enquanto o outro estiver ativo; `dois` remove o registro de qualquer um deles e

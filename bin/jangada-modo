@@ -28,21 +28,17 @@ slug() {
 }
 
 # Deixa em raiz e repo o repositório principal de PASTA e o nome do projeto.
-# Num worktree, a raiz do jangada_git_da_pasta é a do worktree; a principal é a
-# pasta que contém o .git comum. Repositório bare não tem principal: fica a do
-# worktree. Com a pasta Git separada, o Git não diz qual é a principal.
+# Worktree é recusado, porque o Git não diz com certeza qual é a pasta principal
+# dele. O de repositório bare, que não tem principal, vale por si.
 localizar() {
   [[ -d "$1" ]] || erro "diretório não encontrado: $1"
   raiz="$(realpath -- "$1")"
   jangada_git_da_pasta "$raiz" || erro "$JANGADA_GIT_MOTIVO"
   if [[ -n "$JANGADA_GIT_DIR" ]] && jangada_git_seguro -C "$raiz" rev-parse --show-toplevel >/dev/null 2>&1; then
     raiz="$JANGADA_GIT_RAIZ"
-    if [[ "$JANGADA_GIT_DIR" != "$JANGADA_GIT_COMUM" ]]; then
-      if [[ "${JANGADA_GIT_COMUM##*/}" == .git ]]; then
-        raiz="${JANGADA_GIT_COMUM%/.git}"
-      elif [[ "$(jangada_git_seguro --git-dir="$JANGADA_GIT_COMUM" rev-parse --is-bare-repository 2>/dev/null)" != true ]]; then
-        erro "$raiz é worktree de um repositório com a pasta Git separada; informe em --projeto a pasta principal do projeto"
-      fi
+    if [[ "$JANGADA_GIT_DIR" != "$JANGADA_GIT_COMUM" \
+      && "$(jangada_git_seguro --git-dir="$JANGADA_GIT_COMUM" rev-parse --is-bare-repository 2>/dev/null)" != true ]]; then
+      erro "$raiz é um worktree; informe em --projeto a pasta principal do projeto"
     fi
   fi
   repo="$(slug "$(basename "$raiz")")"
