@@ -7,11 +7,14 @@ do dono, que pode gravar o arquivo direto.
 """
 import argparse
 import errno
+import io
 import itertools
 import json
 import os
 import re
 import secrets
+import shutil
+import stat
 import sys
 import termios
 import time
@@ -27,6 +30,8 @@ HORA = 3600
 PRAZO_MAX = 7 * 24 * HORA
 TOLERANCIA = 60
 ATIVACAO = re.compile(r'[0-9a-f]{32}')
+# A leitura e a lista só abrem nomes que terminam em .json.
+ANTERIOR = '.anterior'
 PASTA = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 INTERPRETADORES = re.compile(r'(?:node|nodejs|bun|deno|sh|bash|python[0-9.]*)')
 # O executável do Claude instalado leva só o número da versão no nome.
@@ -145,11 +150,14 @@ def agente_do_processo(comm, executavel, argumentos):
         chamado = os.path.basename(argumentos[0]).lstrip('-')
         nomes.append(chamado)
         if any(INTERPRETADORES.fullmatch(n) for n in (chamado, os.path.basename(executavel))):
-            opcoes = list(itertools.takewhile(lambda a: a.startswith('-'), argumentos[1:]))
-            # Depois de -c ou -e vem código, não o caminho de um script.
+            resto = argumentos[1:]
+            opcoes = list(itertools.takewhile(lambda a: a.startswith('-'), resto))
+            # Só antes do script -c e -e são código: depois dele são opções do
+            # agente, como o -c do Codex.
             if not any(re.fullmatch(r'-[a-z]*[ce]', o) for o in opcoes):
-                script = ''.join(argumentos[len(opcoes) + 1:][:1])
-                nomes.append(re.sub(r'\.[cm]?js$', '', os.path.basename(script)))
+                script = resto[len(opcoes):][:1]
+                caminhos = [a for a in resto if '/' in a and not a.startswith('-')]
+                nomes += [os.path.splitext(os.path.basename(a))[0] for a in script + caminhos]
     if CLAUDE_VERSAO.search(executavel):
         return 'claude'
     return next((n for n in nomes if n in PROVEDORES), '')
@@ -177,7 +185,9 @@ def recusar_agente():
     except (OSError, ValueError, IndexError, StopIteration) as erro:
         raise ValueError('não foi possível conferir de que processo veio o pedido') from erro
     exigir(not tmux_do_jangada(cadeia), 'dentro do tmux do jangada não se liga o modo; use um terminal comum')
-    agente = next(filter(None, (agente_do_processo(*p) for p in cadeia)), '')
+    # O primeiro é este comando, que recebe o caminho do projeto como argumento:
+    # um projeto chamado claude não é um agente.
+    agente = next(filter(None, (agente_do_processo(*p) for p in cadeia[1:])), '')
     # O CLAUDECODE sobra em processo que o Claude soltou e que já não descende dele.
     agente = agente or ('claude' if os.environ.get('CLAUDECODE') else '')
     exigir(not agente, f'o pedido veio de um processo do {agente}; use um terminal comum')
@@ -232,6 +242,40 @@ def de_outro_projeto(config, slug, raiz):
     return modo['raiz'] if modo['raiz'] != raiz and time.time() < modo['ate'] else ''
 
 
+def trocar(df, nome, dados):
+    """Grava dados em nome por temporário e rename, que troca o próprio link."""
+    temporario = f'.{nome}.{secrets.token_hex(8)}'
+    fd = os.open(temporario, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=df)
+    try:
+        with os.fdopen(fd, 'wb') as arquivo:
+            os.fchmod(fd, 0o600)
+            shutil.copyfileobj(dados, arquivo)
+            arquivo.flush()
+            os.fsync(fd)
+        os.rename(temporario, nome, src_dir_fd=df, dst_dir_fd=df)
+    except BaseException:
+        os.unlink(temporario, dir_fd=df)
+        raise
+
+
+def guardar_anterior(df, nome):
+    """Copia o registro atual, se for arquivo regular, antes de ele mudar."""
+    try:
+        fd = os.open(nome, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=df)
+    except FileNotFoundError:
+        return
+    except OSError as erro:
+        if erro.errno == errno.ELOOP:
+            return
+        raise
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            with os.fdopen(fd, 'rb', closefd=False) as arquivo:
+                trocar(df, nome + ANTERIOR, arquivo)
+    finally:
+        os.close(fd)
+
+
 def gravar(config, nome, modo):
     os.makedirs(config, mode=0o700, exist_ok=True)
     cf = os.open(config, PASTA)
@@ -246,21 +290,8 @@ def gravar(config, nome, modo):
         try:
             os.fchmod(df, 0o700)
             seguro(df, pasta=True)
-            temporario = f'.{nome}.{secrets.token_hex(8)}'
-            fd = os.open(temporario, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-                         0o600, dir_fd=df)
-            try:
-                with os.fdopen(fd, 'w', encoding='utf-8') as arquivo:
-                    os.fchmod(fd, 0o600)
-                    json.dump(modo, arquivo, ensure_ascii=False)
-                    arquivo.write('\n')
-                    arquivo.flush()
-                    os.fsync(fd)
-                # O rename troca o próprio link que estiver no destino.
-                os.rename(temporario, nome, src_dir_fd=df, dst_dir_fd=df)
-            except BaseException:
-                os.unlink(temporario, dir_fd=df)
-                raise
+            guardar_anterior(df, nome)
+            trocar(df, nome, io.BytesIO(json.dumps(modo, ensure_ascii=False).encode() + b'\n'))
         finally:
             os.close(df)
     finally:
@@ -335,7 +366,14 @@ def desligar(config, slug, raiz):
             if simulando():
                 print(f'JANGADA_SIMULAR=1: {slug} voltaria a dois provedores; nada foi removido{nota}')
                 return
-            os.unlink(nome, dir_fd=df)
+            try:
+                guardar_anterior(df, nome)
+            except OSError:
+                # Registro ilegível ou disco cheio não impedem desligar: o
+                # próprio registro vira a cópia.
+                os.rename(nome, nome + ANTERIOR, src_dir_fd=df, dst_dir_fd=df)
+            else:
+                os.unlink(nome, dir_fd=df)
         finally:
             os.close(df)
     finally:

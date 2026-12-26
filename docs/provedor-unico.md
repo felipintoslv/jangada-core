@@ -36,7 +36,9 @@ perguntar. As recusas abaixo continuam valendo.
 - dentro do isolamento;
 - com `JANGADA_SESSAO` ou `JANGADA_COORDENADOR` definidas;
 - dentro do tmux do jangada (`tmux -L jangada`);
-- em processo que descende de Claude, Codex ou agy, ou que herdou `CLAUDECODE`;
+- em processo que descende de Claude, Codex ou agy, ou que herdou `CLAUDECODE`.
+  Conta como agente o interpretador (node, bash, python) que recebeu um caminho
+  terminado em `claude`, `codex` ou `agy`, com ou sem extensão;
 - sem terminal. A resposta é lida de `/dev/tty`, nunca da entrada padrão.
 
 `dois` só é recusado dentro do isolamento, e `--lista` funciona em qualquer
@@ -80,6 +82,9 @@ ativo em JSON:
 
 `$JANGADA_CONFIG` pode ser link, como na política de projeto; `modos` e o
 arquivo, não.
+
+Ao renovar ou desligar, o registro regular anterior fica em
+`<projeto>.json.anterior` (uma cópia só, 0600), que nunca vale como modo.
 
 Um registro inválido não é apagado sozinho: use `dois`. Se a própria pasta
 `modos` for link, todos os usos falham e o link precisa ser apagado à mão.

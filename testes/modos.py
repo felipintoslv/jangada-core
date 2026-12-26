@@ -172,7 +172,7 @@ class Comando(Pasta):
         self.assertNotEqual(novo['ativacao'], modo['ativacao'])
         self.assertGreaterEqual(novo['desde'], modo['desde'])
         self.assertEqual((novo['ate'] - novo['desde'], novo['provedor']), (3 * 86400, 'codex'))
-        self.assertEqual(os.listdir(self.registro.parent), ['app.json'])
+        self.assertEqual(sorted(os.listdir(self.registro.parent)), ['app.json', 'app.json.anterior'])
 
         codigo, saida, _ = self.rodar('--lista')
         self.assertEqual(codigo, 0, saida)
@@ -255,6 +255,20 @@ class Comando(Pasta):
             with self.subTest(agente):
                 self.recusa(f'processo do {agente}', antes=(self.falso(agente), '/bin/bash', '-c', '"$@"; exit $?', '_'))
 
+    def test_recusa_agente_por_interpretador_com_opcao_de_valor(self):
+        # O bash não tem --require; --rcfile também recebe valor separado.
+        agy = self.falso('agy.mjs')
+        self.recusa('processo do agy', antes=('/bin/bash', '--rcfile', '/caminho/preload.js', agy,
+                                             '/bin/bash', '-c', '"$@"; exit $?', '_'))
+
+    def test_nome_de_agente_em_argumento_ou_projeto_nao_recusa(self):
+        notas = self.tmp / 'notas.sh'
+        notas.write_text('shift\n"$@"\nexit $?\n')
+        self.assertEqual(self.ligar(antes=('/bin/bash', str(notas), 'claude'))[0], 0)
+        projeto = self.tmp / 'Projetos/claude'
+        projeto.mkdir()
+        self.assertEqual(self.ligar(projeto=projeto, resposta='claude')[0], 0)
+
     def test_recusa_processo_solto_pelo_claude(self):
         self.recusa('processo do claude', CLAUDECODE='1')
 
@@ -313,6 +327,48 @@ class Comando(Pasta):
         self.assertFalse(self.registro.is_symlink())
         self.assertEqual(alvo.read_text(), 'do dono')
         self.assertEqual(self.registro.parent.stat().st_mode & 0o777, 0o700)
+
+    def test_copia_do_registro_anterior(self):
+        copia = self.registro.with_name('app.json.anterior')
+        alvo = self.tmp / 'alvo'
+        alvo.write_text('do dono')
+        self.assertEqual(self.ligar()[0], 0)
+        self.assertFalse(copia.exists())
+        copia.symlink_to(alvo)
+        for acao in ('renovar', 'renovar', 'dois'):
+            with self.subTest(acao):
+                antes = self.registro.read_bytes()
+                if acao == 'dois':
+                    self.assertEqual(self.rodar('dois', '--projeto', str(self.projeto))[0], 0)
+                else:
+                    self.assertEqual(self.ligar()[0], 0)
+                self.assertFalse(copia.is_symlink())
+                self.assertEqual(copia.read_bytes(), antes)
+                self.assertEqual(copia.stat().st_mode & 0o777, 0o600)
+                self.assertLessEqual(set(os.listdir(copia.parent)), {'app.json', copia.name})
+        self.assertEqual(alvo.read_text(), 'do dono')
+        # A cópia é de um modo ainda no prazo, e mesmo assim não vale.
+        self.assertGreater(json.loads(copia.read_text())['ate'], time.time())
+        self.assertEqual(modos.ler(self.config, 'app', self.projeto), {})
+        self.assertIn('nenhum projeto', self.rodar('--lista')[1])
+        for slug in ('app.json.anterior', 'app.json', 'app.anterior'):
+            self.assertEqual(modos.ler(self.config, slug, self.projeto), {})
+
+        # Link não é copiado: a cópia continua a do último registro regular.
+        guardada = copia.read_bytes()
+        self.registro.symlink_to(alvo)
+        self.assertEqual(self.ligar()[0], 0)
+        self.assertEqual(copia.read_bytes(), guardada)
+        self.registro.unlink()
+        self.registro.symlink_to(alvo)
+        self.assertEqual(self.rodar('dois', '--projeto', str(self.projeto))[0], 0)
+        self.assertEqual(copia.read_bytes(), guardada)
+        self.assertEqual(os.listdir(copia.parent), [copia.name])
+
+    def test_desligar_com_registro_ilegivel(self):
+        self.plantar(self.modo()).chmod(0)
+        self.assertEqual(self.rodar('dois', '--projeto', str(self.projeto))[0], 0)
+        self.assertEqual(os.listdir(self.registro.parent), ['app.json.anterior'])
 
     def test_pasta_modos_link_e_recusada(self):
         alvo = self.tmp / 'alvo'
@@ -536,6 +592,10 @@ class Ancestrais(unittest.TestCase):
                 (('MainThread', '/usr/bin/node', ['node', '/x/bin/codex']), 'codex'),
                 (('node', '/usr/bin/node', ['node', '--no-warnings', '/x/codex.js', 'exec']), 'codex'),
                 (('node', '/usr/bin/node', ['node', '/x/agy.mjs']), 'agy'),
+                (('node', '/usr/bin/node', ['node', '--require', 'X', '/caminho/agy.mjs']), 'agy'),
+                (('node', '/usr/bin/node', ['node', 'codex.js']), 'codex'),
+                (('node', '/usr/bin/node', ['node', '/x/codex.js', '-c', 'a=1']), 'codex'),
+                (('bash', '/usr/bin/bash', ['bash', '/caminho/notas.sh', 'claude']), ''),
                 (('codex', '/x/vendor/codex', ['/x/vendor/codex']), 'codex'), (('agy', '', ['agy']), 'agy'),
                 (('bash', '/usr/bin/bash', ['-bash']), ''), (('vim', '/usr/bin/vim', ['vim', 'claude']), ''),
                 (('bash', '/usr/bin/bash', ['bash', '-lc', 'jangada-modo dois --projeto /x/claude']), ''),
