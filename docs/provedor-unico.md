@@ -95,7 +95,12 @@ A aprovação exige verificação local completa e sai como
 o autor para ali e avisa o usuário. A marca é
 `revisoes/validacao-SESSAO.unico` ([registros](registros.md)); o `.aprovado` não
 é criado. Nenhuma das duas encurta o diff nem recomeça as rodadas nessa sessão.
-Uma revisão nova do mesmo commit que não aprove retira a marca.
+
+Com o modo valendo, cada `jangada-validar` confere a marca assim que identifica o
+que vai revisar, antes de responder. A malformada sai. A do mesmo commit só fica
+quando o comando devolve o parecer guardado dela; sai nos outros casos, mesmo sem
+revisão, como no limite de rodadas. A de outro commit fica até uma nova aprovação
+a substituir.
 
 | Situação | O que acontece |
 |---|---|
