@@ -178,14 +178,15 @@ dir_comum() {
   realpath -e -- "$d" 2>/dev/null
 }
 
-# Confere o alternates do clone antes de o git daqui de fora ler objetos dele.
+# Confere o alternates e o shallow do clone antes de o git daqui de fora ler
+# objetos dele.
 # Com o agente vivo, o arquivo ainda pode ser trocado entre a conferência e a
 # leitura: o git ficaria preso num FIFO ou traria um objeto de outro repositório
 # cujo hash o agente já soubesse. A limpeza confere de novo depois de encerrar a
 # sessão. Fora do modo clone não há o que conferir.
 alternates_da_raiz() {
   ((modo_clone)) || return 0
-  jangada_clone_alternates "$fonte" "$raiz" && return 0
+  jangada_clone_alternates "$fonte" "$raiz" && jangada_clone_inteiro "$fonte" "$raiz" && return 0
   echo "clone recusado: $JANGADA_GIT_MOTIVO" >&2
   return 1
 }
@@ -237,6 +238,7 @@ conferir_estado() {
   if [[ -e "$worktree" || -L "$worktree" ]]; then
     [[ -d "$worktree" && ! -L "$worktree" ]] || recusar "worktree não é pasta: $worktree"
     jangada_clone_da_raiz "$(realpath -e -- "$raiz")" "$real" || clone_rc=$?
+    ((clone_rc)) || jangada_clone_inteiro "$real" "$raiz" || clone_rc=2
     if ((clone_rc == 2)); then
       echo "clone recusado: $JANGADA_GIT_MOTIVO" >&2
       echo "nada foi feito; o git de fora do isolamento leria essa pasta" >&2
@@ -339,7 +341,7 @@ aprovada() {
     | [.candidate_sha, .limpo, .base_sha, .candidate_tree, .independent, .local_verified]
     | map(tostring) | @tsv' "$marca" 2>/dev/null) || return 1
   [[ "$c" == "$cabeca" && "$l" == true && "$v" == true ]] || return 1
-  [[ "$t" == "$(jangada_git_seguro -C "$fonte" rev-parse --verify --quiet "$cabeca^{tree}" || true)" ]] || return 1
+  [[ "$t" == "$(espelho_git rev-parse --verify --quiet "$cabeca^{tree}" || true)" ]] || return 1
   if [[ "$b" != "$ponta_base" ]]; then
     motivo_marca="o parecer do commit ${cabeca:0:12} foi dado contra $base em ${b:0:12}, e ela está em ${ponta_base:0:12}"
     return 1
@@ -350,35 +352,50 @@ aprovada() {
   fi
 }
 
+espelho=""; chave=""
+espelho_git() { jangada_git_seguro -C / --git-dir="$espelho" "$@"; }
+
+# Leva $ponta_base e $cabeca ao espelho, onde se decide se a base andou, se
+# lista o que entra e se confere a árvore aprovada: ali não chegam o
+# refs/replace, os grafts, o shallow nem o commit-graph, que o agente grava. A
+# base vem da raiz e a entrega, de $fonte. Confere as refs: o fetch que recusa
+# um commit por causa do shallow sai com 0.
+levar_ao_espelho() {
+  local comum estrito=()
+  alternates_da_raiz || return 1
+  comum="$(dir_comum "$raiz")" && espelho="$(jangada_espelho "$comum")" || return 1
+  chave="$(printf '%s' "$s" | sha256sum | cut -c1-16)"
+  espelho_git fetch -q --no-tags --upload-pack "$JANGADA_GIT_ENVIO" "$comum" \
+    "+$ponta_base:refs/jangada/$chave/base" || return 1
+  if ((modo_clone)); then
+    comum="$fonte"; estrito=(-c transfer.fsckObjects=true)
+  fi
+  espelho_git "${estrito[@]}" fetch -q --no-tags --upload-pack "$JANGADA_GIT_ENVIO" "$comum" \
+    "+$cabeca:refs/jangada/$chave/candidato" || return 1
+  [[ "$(espelho_git rev-parse --verify --quiet "refs/jangada/$chave/base")" == "$ponta_base" \
+     && "$(espelho_git rev-parse --verify --quiet "refs/jangada/$chave/candidato")" == "$cabeca" ]]
+}
+
 # O agente grava em .git/objects, e o git não reconfere o hash de um objeto
 # solto ao ler: um blob trocado entraria na base com o nome do original. O
-# espelho recebe o ramo e a base por fetch, que recalcula cada hash, e o
-# conteúdo de cada objeto que o avanço lê tem de ser igual nos dois lados.
+# fetch para o espelho recalcula cada hash, e o conteúdo de cada objeto que o
+# avanço lê tem de ser igual nos dois lados.
 # No clone, a entrega vem dele e a base, da raiz; o ramo da sessão na raiz
 # passa a apontar para a entrega, e os objetos dela entram na raiz pelo
 # espelho, nunca direto do clone.
 objetos_integros() {
-  local comum espelho chave lista rc=0
-  alternates_da_raiz || return 1
-  comum="$(dir_comum "$raiz")" && espelho="$(jangada_espelho "$comum")" || return 1
-  chave="$(printf '%s' "$s" | sha256sum | cut -c1-16)"
+  local lista rc=0
+  levar_ao_espelho || return 1
   if ((modo_clone)); then
-    jangada_git_seguro -C / --git-dir="$espelho" fetch -q --no-tags "$comum" \
-      "+$ponta_base:refs/jangada/$chave/base" || return 1
-    jangada_git_seguro -C / --git-dir="$espelho" -c transfer.fsckObjects=true fetch -q --no-tags "$fonte" \
-      "+$cabeca:refs/jangada/$chave/candidato" || return 1
     jangada_git_seguro -C "$raiz" -c core.logAllRefUpdates=true fetch -q --no-tags "$espelho" \
       "+refs/jangada/$chave/candidato:refs/heads/$ramo" || return 1
     [[ "$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "refs/heads/$ramo^{commit}" || true)" == "$cabeca" ]] || return 1
-  else
-    jangada_git_seguro -C / --git-dir="$espelho" fetch -q --no-tags "$comum" \
-      "+$cabeca:refs/jangada/$chave/candidato" "+$ponta_base:refs/jangada/$chave/base" || return 1
   fi
   lista="$(umask 077; mktemp "$JANGADA_ESTADO/revisoes/objetos-XXXXXX")" || return 1
-  { jangada_git_seguro -C / --git-dir="$espelho" rev-list --objects "$ponta_base..$cabeca"
-    jangada_git_seguro -C / --git-dir="$espelho" rev-list --objects --no-walk "$ponta_base" "$cabeca"
+  { espelho_git rev-list --objects "$ponta_base..$cabeca"
+    espelho_git rev-list --objects --no-walk "$ponta_base" "$cabeca"
   } | cut -d' ' -f1 | sort -u >"$lista" || rc=1
-  ((rc)) || cmp -s <(jangada_git_seguro -C / --git-dir="$espelho" cat-file --batch <"$lista") \
+  ((rc)) || cmp -s <(espelho_git cat-file --batch <"$lista") \
                    <(jangada_git_seguro -C "$raiz" cat-file --batch <"$lista") || rc=1
   rm -f "$lista"
   return "$rc"
@@ -389,10 +406,9 @@ objetos_integros() {
 # leva nessa árvore. O hash é recalculado do arquivo: o índice e o stat não
 # entram, porque quem os gravou foi o avanço conferido.
 avanco_integro() {
-  local espelho meta caminho modo nome atual lista rc=0
-  espelho="$(jangada_espelho "$(dir_comum "$raiz")")" || return 1
+  local meta caminho modo nome atual lista rc=0
   lista="$(umask 077; mktemp "$JANGADA_ESTADO/revisoes/avanco-XXXXXX")" || return 1
-  if ! jangada_git_seguro -C / --git-dir="$espelho" diff-tree -r -z --no-renames "$ponta_base" "$cabeca" >"$lista"; then
+  if ! espelho_git diff-tree -r -z --no-renames "$ponta_base" "$cabeca" >"$lista"; then
     rm -f "$lista"
     return 1
   fi
@@ -406,7 +422,7 @@ avanco_integro() {
         # link pendente; só vale uma pasta que o commit tem no mesmo lugar.
         if [[ -e "$raiz/$caminho" || -L "$raiz/$caminho" ]]; then
           [[ -d "$raiz/$caminho" && ! -L "$raiz/$caminho" \
-             && "$(jangada_git_seguro -C / --git-dir="$espelho" cat-file -t "$cabeca:$caminho" 2>/dev/null)" == tree ]] \
+             && "$(espelho_git cat-file -t "$cabeca:$caminho" 2>/dev/null)" == tree ]] \
             || { rc=1; break; }
         fi
         continue
@@ -437,13 +453,13 @@ avanco_integro() {
 # porque leva os links versionados da entrega, que o jangada-isolar recusa ali.
 # Projeto sem testes/verificar.sh na base e no commit não tem essa etapa.
 verificar_fora() {
-  local espelho copias copia chave registro="$JANGADA_ESTADO/revisoes/verificar-$s.log" rc=0
-  objetos_integros && espelho="$(jangada_espelho "$(dir_comum "$raiz")")" || {
+  local copias copia registro="$JANGADA_ESTADO/revisoes/verificar-$s.log" rc=0
+  objetos_integros || {
     echo "os objetos de $ramo ou de $base não conferem com o espelho (objeto adulterado ou repositório corrompido)" >&2
     return 1
   }
-  if ! jangada_git_seguro -C / --git-dir="$espelho" cat-file -e "$cabeca:testes/verificar.sh" 2>/dev/null \
-     && ! jangada_git_seguro -C / --git-dir="$espelho" cat-file -e "$ponta_base:testes/verificar.sh" 2>/dev/null; then
+  if ! espelho_git cat-file -e "$cabeca:testes/verificar.sh" 2>/dev/null \
+     && ! espelho_git cat-file -e "$ponta_base:testes/verificar.sh" 2>/dev/null; then
     echo "o projeto não tem testes/verificar.sh; etapa não se aplica"
     return 0
   fi
@@ -452,7 +468,6 @@ verificar_fora() {
   copias="$(python3 "$(dirname "${BASH_SOURCE[0]}")/../orquestracao/confianca.py" pasta-entrega "$JANGADA_ESTADO" integracoes)" \
     && copia="$(mktemp -d "$copias/XXXXXX")" || return 1
   echo "rodando testes/verificar.sh do commit ${cabeca:0:12} fora do isolamento (registro em $registro)..."
-  chave="$(printf '%s' "$s" | sha256sum | cut -c1-16)"
   jangada_git_seguro -C / init -q "$copia" \
     && jangada_git_seguro -C "$copia" fetch -q --no-tags "$espelho" "refs/jangada/$chave/candidato" \
     && [[ "$(jangada_git_seguro -C "$copia" rev-parse --verify --quiet FETCH_HEAD)" == "$cabeca" ]] \
@@ -463,6 +478,27 @@ verificar_fora() {
     tail -20 "$registro" 2>/dev/null | tr -d '\000-\010\013-\037\177' >&2
     echo "testes/verificar.sh terminou com código $rc" >&2
   fi
+  return "$rc"
+}
+
+# git status do worktree. Com arquivo marcado assume-unchanged ou skip-worktree,
+# com que o agente esconde alteração, lê uma cópia do índice sem as marcas. O da
+# raiz não passa por aqui: ali a marca pode ser do dono.
+estado_worktree() { # opções do git status
+  local pasta opcao rc=0
+  pasta="$(mktemp -d)" || return 1
+  jangada_indice_marcas "$worktree" >"$pasta/marcados"
+  (
+    if [[ -s "$pasta/marcados" ]]; then
+      cp "$(jangada_git_seguro -C "$worktree" rev-parse --path-format=absolute --git-path index)" "$pasta/indice" || exit 1
+      export GIT_INDEX_FILE="$pasta/indice"
+      for opcao in --no-assume-unchanged --no-skip-worktree; do
+        jangada_git_seguro -C "$worktree" update-index -z "$opcao" --stdin <"$pasta/marcados" || exit 1
+      done
+    fi
+    jangada_git_seguro -C "$worktree" status --ignore-submodules=all "$@"
+  ) || rc=1
+  rm -rf "$pasta"
   return "$rc"
 }
 
@@ -531,8 +567,6 @@ integrar_sob_trava() {
   # grava; os de $raiz/.git/objects e seus alternates ficam de fora. O reflog
   # vem ligado na linha de comando: core.logAllRefUpdates é do repositório,
   # que o agente grava.
-  local espelho
-  espelho="$(jangada_espelho "$(dir_comum "$raiz")")" || return 11
   if ! GIT_OBJECT_DIRECTORY="$espelho/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES='' \
        jangada_git_seguro -C "$raiz" -c core.logAllRefUpdates=true merge --ff-only "$cabeca"; then
     echo "o git recusou o avanço rápido de $base em $raiz" >&2
@@ -561,8 +595,8 @@ if ((integrar)); then
   ((copia_protegida)) || negar "sem a cópia protegida $copia não há com que conferir ramo, base, raiz e worktree do registro"
   # Antes de qualquer git status, que também roda o filtro.
   ! filtro_local || negar "a cópia principal ($raiz) tem filtro do git configurado, que rodaria comando no avanço"
-  if [[ -n "$worktree" && -d "$worktree" && -n "$(jangada_git_seguro -C "$worktree" status --porcelain --ignore-submodules=all)" ]]; then
-    jangada_git_seguro -C "$worktree" status --short --ignore-submodules=all | head -20 | tr -d '\000-\010\013-\037\177' >&2
+  if [[ -n "$worktree" && -d "$worktree" && -n "$(estado_worktree --porcelain)" ]]; then
+    estado_worktree --short | head -20 | tr -d '\000-\010\013-\037\177' >&2
     negar "o worktree $worktree tem alterações sem commit"
   fi
   atual="$(jangada_git_seguro -C "$raiz" rev-parse --abbrev-ref HEAD)"
@@ -576,23 +610,25 @@ if ((integrar)); then
   cabeca="$(jangada_git_seguro -C "$fonte" rev-parse --verify --quiet "refs/heads/$ramo^{commit}" || true)"
   ponta_base="$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet HEAD || true)"
   [[ -n "$cabeca" && -n "$ponta_base" ]] || negar "o ramo $ramo ou a base $base não tem commit"
-  # Clone com cópia dos objetos (raiz que já tinha alternates) não enxerga
-  # os commits novos da base; eles entram por fetch, que confere cada hash.
-  if ((modo_clone)) && ! jangada_git_seguro -C "$fonte" cat-file -e "$ponta_base^{commit}" 2>/dev/null; then
-    jangada_git_seguro -C "$fonte" -c transfer.fsckObjects=true fetch -q --no-tags "$raiz" "$ponta_base" \
-      || negar "não foi possível levar a base ${ponta_base:0:12} ao clone $worktree"
-  fi
   if [[ -n "$gui_base" ]] && [[ "$gui_base" != "$ponta_base" || "$gui_candidato" != "$cabeca" ]]; then
     negar "os commits mudaram desde a confirmação gráfica"
   fi
-  if [[ "$cabeca" == "$ponta_base" ]] || jangada_git_seguro -C "$fonte" merge-base --is-ancestor "$cabeca" "$ponta_base"; then
+  levar_ao_espelho \
+    || negar "os objetos de $ramo ou de $base não conferem com o espelho (objeto adulterado, repositório corrompido ou raiz rasa)"
+  if [[ "$cabeca" == "$ponta_base" ]] || espelho_git merge-base --is-ancestor "$cabeca" "$ponta_base"; then
     echo "o ramo $ramo não tem commits além de $base; nada a integrar"
     exit 0
   fi
-  if ! jangada_git_seguro -C "$fonte" merge-base --is-ancestor "$ponta_base" "$cabeca"; then
+  if ! espelho_git merge-base --is-ancestor "$ponta_base" "$cabeca"; then
     [[ -n "$worktree" && -d "$worktree" ]] || negar "a base $base andou e não há worktree para o rebase de $ramo"
     [[ "$(jangada_git_seguro -C "$worktree" symbolic-ref -q HEAD || true)" == "refs/heads/$ramo" ]] \
       || negar "a base $base andou e o worktree $worktree não está em $ramo"
+    # Clone com cópia dos objetos (raiz que já tinha alternates) não enxerga
+    # os commits novos da base; eles entram por fetch, que confere cada hash.
+    if ((modo_clone)) && ! jangada_git_seguro -C "$fonte" cat-file -e "$ponta_base^{commit}" 2>/dev/null; then
+      jangada_git_seguro -C "$fonte" -c transfer.fsckObjects=true fetch -q --no-tags --upload-pack "$JANGADA_GIT_ENVIO" "$raiz" "$ponta_base" \
+        || negar "não foi possível levar a base ${ponta_base:0:12} ao clone $worktree"
+    fi
     echo "a base $base andou (está em ${ponta_base:0:12}); rebase de $ramo em $worktree"
     jangada_git_seguro -C "$worktree" rebase "$ponta_base" >&2 \
       || negar "o rebase de $ramo parou em $worktree; resolva (git -C $worktree rebase --continue) ou desfaça (git -C $worktree rebase --abort) e peça nova revisão"
@@ -600,7 +636,7 @@ if ((integrar)); then
     negar "o rebase mudou $ramo de ${cabeca:0:12} para ${nova:0:12}, e o parecer tem de ser do commit novo; rode fora do isolamento: JANGADA_SESSAO=$s jangada-validar --base $base $worktree"
   fi
   echo "commits de $ramo a integrar em $base ($raiz):"
-  jangada_git_seguro -C "$fonte" log --oneline "$ponta_base..$cabeca" | tr -d '\000-\010\013-\037\177' | head -30
+  espelho_git log --oneline "$ponta_base..$cabeca" | tr -d '\000-\010\013-\037\177' | head -30
   aprovada || negar "$motivo_marca; rode fora do isolamento: JANGADA_SESSAO=$s jangada-validar --base $base $worktree"
   echo "aprovado fora do isolamento no commit ${cabeca:0:12}, contra $base em ${ponta_base:0:12}"
   if [[ -z "$gui_base" ]]; then
@@ -627,7 +663,7 @@ fi
 
 forcar=0
 if [[ -n "$worktree" && -d "$worktree" ]]; then
-  pendentes="$(jangada_git_seguro -C "$worktree" status --porcelain --ignore-submodules=all | tr -d '\000-\010\013-\037\177')"
+  pendentes="$(estado_worktree --porcelain | tr -d '\000-\010\013-\037\177')"
   if [[ -n "$pendentes" ]]; then
     echo "alterações não salvas em commit no worktree $worktree:"
     printf '%s\n' "$pendentes" | head -20
@@ -723,7 +759,7 @@ limpar() {
     # só então o clone sai do disco. O reflog guarda a ponta anterior.
     if jangada_git_seguro -C "$fonte" rev-parse --verify --quiet "refs/heads/$ramo^{commit}" >/dev/null; then
       jangada_git_seguro -C "$raiz" -c transfer.fsckObjects=true -c core.logAllRefUpdates=true \
-        fetch -q --no-tags "$fonte" "+refs/heads/$ramo:refs/heads/$ramo" \
+        fetch -q --no-tags --upload-pack "$JANGADA_GIT_ENVIO" "$fonte" "+refs/heads/$ramo:refs/heads/$ramo" \
         || { echo "não foi possível levar $ramo do clone para $raiz; clone mantido em $worktree" >&2; return 1; }
     else
       echo "aviso: o clone não tem mais o ramo $ramo; em $raiz ele fica como estava" >&2
