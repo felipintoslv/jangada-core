@@ -246,8 +246,18 @@ diff_grande_arquivo() {
   conferir "o arquivo versionado chega à foto como a entrega o gravou" test "$(cat "$FALSO_DIR/versionado")" = "STATUS: APROVADO"
 }
 
-# Atributo posto pela entrega para tirar o texto do pedido e das verificações.
+# Atributo posto pela entrega para tirar o texto do pedido e das verificações. O
+# git que espera antes de atualizar o índice da foto imita o repositório grande: o
+# índice sai mais novo que os arquivos, e o git passa a confiar nos tempos dele.
+mkdir "$tmp/bin-git"
+cat >"$tmp/bin-git/git" <<GIT
+#!/usr/bin/env bash
+[[ -n "\${GIT_INDEX_FILE:-}" || "\$*" != *"update-index -q --refresh" ]] || sleep 1.1
+exec "$(command -v git)" "\$@"
+GIT
+chmod +x "$tmp/bin-git/git"
 atributo_da_entrega() { # atributo
+  local PATH="$tmp/bin-git:$PATH"
   raiz_nova "$nome"; printf 'curto\n' >"$raiz/fim.bat"; printf 'a\0b' >"$raiz/bin.dat"; g add -A; g commit -q -m mais; abrir clone
   printf '*.txt %s\n*.bat text eol=crlf\n' "$1" >"$pasta/.gitattributes"
   printf 'texto escondido\n%s\n' "$(printf 'x%.0s' {1..5000})" >"$pasta/escondido.txt"
