@@ -264,8 +264,8 @@ EOF
   conferir "fim: as travas estão soltas no gancho" test -e "$t/soltas"
 
   # Trava que não solta: nada é arquivado nem apagado.
-  gravar_registro "$revisoes/p.json" "$wt" '[{"id":"a","binario":"ls"}]'
-  echo '{"raiz":""}' >"$estado/agentes/p.json"; echo '{}' >"$revisoes/execucoes-p.jsonl"
+  gravar_registro "$revisoes/p.json" "$wt" '[{"id":"a","binario":"ls"}]' '.sessao = "p"'
+  jq -n --arg r "$wt" '{raiz:$r}' >"$estado/agentes/p.json"; echo '{}' >"$revisoes/execucoes-p.jsonl"
   : >"$revisoes/travas-rodar/p.lock"
   flock "$revisoes/travas-rodar/p.lock" sleep 25 & pid=$!
   sleep 0.2; SECONDS=0; fim p; rc=$?
