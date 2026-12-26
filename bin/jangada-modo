@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Liga e desliga, por projeto e por prazo, o uso de um provedor só.
+#
+# Uso:
+#   jangada-modo unico PROVEDOR --projeto PASTA [--ate PRAZO]
+#   jangada-modo dois --projeto PASTA
+#   jangada-modo --lista
+#
+# PROVEDOR é claude, codex ou agy. PRAZO vai de 1h a 7d (12h, 3d; padrão 24h).
+# "unico" mostra o que vai valer e pede o nome do projeto no terminal; repetir
+# renova o prazo. "dois" volta aos dois provedores, sem perguntar. O registro
+# fica em $JANGADA_CONFIG/modos/PROJETO.json; as conferências e as recusas estão
+# em nucleo/modos.py. JANGADA_SIMULAR=1 mostra o que mudaria, sem gravar.
+#
+# Saída: 0 feito; 1 recusa ou erro; 2 uso inválido; 130 interrompido.
+set -euo pipefail
+# shellcheck source=bin/jangada-config
+source "$(dirname "${BASH_SOURCE[0]}")/jangada-config"
+
+erro() { echo "jangada-modo: $1" >&2; exit "${2:-1}"; }
+modos() { exec python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" "$@"; }
+
+# Igual ao do jangada-agente: a política e o modo de um projeto têm o mesmo nome.
+slug() {
+  { iconv -f UTF-8 -t ASCII//TRANSLIT 2>/dev/null <<<"$1" || printf '%s\n' "$1"; } \
+    | LC_ALL=C tr '[:upper:]' '[:lower:]' \
+    | LC_ALL=C sed -E -e 's/[^a-z0-9_-]+/-/g' -e 's/^-+//' -e 's/-+$//'
+}
+
+# Deixa em raiz e repo o repositório principal de PASTA e o nome do projeto.
+# Num worktree, a raiz do jangada_git_da_pasta é a do worktree; a principal é a
+# pasta que contém o .git comum.
+localizar() {
+  [[ -d "$1" ]] || erro "diretório não encontrado: $1"
+  raiz="$(realpath -- "$1")"
+  jangada_git_da_pasta "$raiz" || erro "$JANGADA_GIT_MOTIVO"
+  if [[ -n "$JANGADA_GIT_DIR" ]] && jangada_git_seguro -C "$raiz" rev-parse --show-toplevel >/dev/null 2>&1; then
+    raiz="$JANGADA_GIT_RAIZ"
+    if [[ "$JANGADA_GIT_DIR" != "$JANGADA_GIT_COMUM" && "${JANGADA_GIT_COMUM##*/}" == .git ]]; then
+      raiz="${JANGADA_GIT_COMUM%/.git}"
+    fi
+  fi
+  repo="$(slug "$(basename "$raiz")")"
+  [[ -n "$repo" ]] || repo="projeto-$(printf '%s' "$raiz" | md5sum | cut -c1-8)"
+}
+
+acao=""; provedor=""; projeto=""; prazo=""
+while (($#)); do
+  case "$1" in
+    unico)
+      [[ -z "$acao" ]] || erro "informe uma ação só" 2
+      [[ -n "${2:-}" && "$2" != -* ]] || erro "informe o provedor: claude, codex ou agy" 2
+      acao=unico; provedor="$2"; shift 2 ;;
+    dois | --lista)
+      [[ -z "$acao" ]] || erro "informe uma ação só" 2
+      acao="${1#--}"; shift ;;
+    --projeto) [[ -n "${2:-}" ]] || erro "--projeto pede uma pasta" 2; projeto="$2"; shift 2 ;;
+    --ate) [[ -n "${2:-}" ]] || erro "--ate pede um prazo, como 12h ou 3d" 2; prazo="$2"; shift 2 ;;
+    -h | --ajuda) sed -n '2,16s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    *) erro "argumento desconhecido: $1" 2 ;;
+  esac
+done
+
+[[ -z "$prazo" || "$acao" == unico ]] || erro "--ate só vale com unico" 2
+case "$acao" in
+  unico | dois) [[ -n "$projeto" ]] || erro "informe --projeto PASTA" 2 ;;
+  lista) [[ -z "$projeto" ]] || erro "--lista mostra todos os projetos; não aceita --projeto" 2 ;;
+  *) erro "informe unico, dois ou --lista (veja --ajuda)" 2 ;;
+esac
+
+case "$acao" in
+  lista) modos lista "$JANGADA_CONFIG" ;;
+  dois) localizar "$projeto"; modos desligar "$JANGADA_CONFIG" "$repo" "$raiz" ;;
+  unico) localizar "$projeto"; modos ligar "$JANGADA_CONFIG" "$repo" "$raiz" "$provedor" "${prazo:-24h}" ;;
+esac
