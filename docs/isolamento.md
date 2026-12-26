@@ -1126,12 +1126,18 @@ escolhe o remetente:
 - **Coordenador:** há agente na cadeia, e `JANGADA_COORDENADOR` e
   `JANGADA_ATUACAO_ID` levam a uma atuação aberta, do mesmo provedor e do
   projeto da sessão. O ambiente com que o agente nasceu precisa concordar com
-  o do comando. O Codex não deixa ler o dele; ali vale só o do comando.
+  o do comando.
+- **Coordenador de ambiente ilegível**, como o Codex: as variáveis do comando só
+  dizem que atuação ele alega. Quem confirma é a sessão de nome exato no
+  `tmux -L jangada`, em que o `jangada-coordenador` abre cada um: um painel
+  dela tem de estar entre os ancestrais do pedido, sem agente acima dele. Sem a
+  sessão, sem resposta do tmux em 3 s ou fora dela, recusa.
 - **Outro caso:** recusa, também para ler. Um Claude aberto à mão não responde.
 
 **Limite:** o coordenador roda com o usuário do dono. Um que solte um processo
 fora da própria cadeia e com o ambiente limpo passa por dono, e um que grave
-direto em `revisoes/` forja a linha. A apuração evita engano entre atuações;
+direto em `revisoes/` forja a linha. O `TMUX_TMPDIR` do comando escolhe o
+servidor tmux consultado: um programa que imite o tmux ali responde o que quiser. A apuração evita engano entre atuações;
 a fronteira de proteção é entre o autor isolado e o que está fora.
 
 ### O texto é dado

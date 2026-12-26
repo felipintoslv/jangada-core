@@ -198,6 +198,79 @@ PY
   conferir "sessão: o soquete sai com a sessão" ate bash -c '[ -z "$(ls -A "$1")" ]' _ "$t/run/jangada-isolar"
 }
 
+# Parte do grupo_responder: o coordenador Codex, de ambiente ilegível. O servidor
+# tmux é próprio, com TMUX_TMPDIR do teste, e nasce e morre no bwrap de cada caso.
+grupo_responder_codex() {
+  local rc
+  if [[ ! -x /usr/bin/tmux && ! -x /usr/local/bin/tmux && ! -x /bin/tmux ]]; then echo "pulado: tmux ausente"; return; fi
+  mkdir -p "$t/tm" "$t/vazio"
+  coordenador cxfora--coordenador "$t/outro" codex "$boa" aberta
+  coordenador cx--coordenado "$wt" codex "$boa" aberta
+  cat >"$t/codex.py" <<'PY'
+import ctypes, os, subprocess, sys
+# Como o Codex: o /proc/PID/environ deste processo deixa de ser legível.
+assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0
+try:
+    open(f'/proc/{os.getpid()}/environ').read()
+    sys.exit('o ambiente ainda se lê')
+except PermissionError:
+    pass
+sys.exit(subprocess.run(sys.argv[1:]).returncode)
+PY
+  # As duas sessões ficam vivas; o comando roda na ONDE, alegando a ALEGA.
+  cat >"$t/no-tmux.sh" <<'SH'
+#!/bin/bash
+onde="$1" alega="$2" sai="$3" pasta="$4"; shift 4
+rm -f "$sai" "$sai.rc"
+export TMUX_TMPDIR="$pasta/tm"
+for s in cx--coordenador cxfora--coordenador; do
+  if [[ "$s" == "$onde" ]]; then
+    tmux -L jangada -f /dev/null new-session -d -s "$s" -e "JANGADA_COORDENADOR=$alega" -e JANGADA_ATUACAO_ID=atuacao-0123456789 \
+      -- bash -c 'sai="$1" py="$2"; shift 2; (exec -a codex python3 "$py" "$@") >"$sai" 2>&1; echo "$?" >"$sai.rc"; exec sleep 60' _ "$sai" "$pasta/codex.py" "$@"
+  else
+    tmux -L jangada -f /dev/null new-session -d -s "$s" -- sleep 60
+  fi
+done
+for _ in $(seq 200); do [[ -s "$sai.rc" ]] && break; sleep 0.05; done
+tmux -L jangada kill-server
+exit "$(cat "$sai.rc")"
+SH
+  no_tmux() { (PATH="${PATH#"$t/bin:"}"; ambiente+=(PATH="$PATH" TMUX_TMPDIR="$t/tm"); de_fora bash "$t/no-tmux.sh" "$1" "$2" "$t/cx.out" "$t" "${@:3}" >/dev/null 2>"$t/cx.err"); }
+  negado() { # DESCRICAO PADRAO ONDE ALEGA COMANDO...
+    local d="$1" p="$2"; shift 2
+    no_tmux "$@"; rc=$?
+    conferir "codex: recusa $d" bash -c '[ "$1" = 1 ] && grep -q "$2" "$3"' _ "$rc" "$p" "$t/cx.out"
+  }
+  perguntar --esperar 0 --mensagem "do codex" >"$t/p.out" 2>&1
+  local id; id="$(jq -rs 'last.id' "$revisoes/mensagens/t.jsonl")"
+  local r=("$agentes" --responder t --pergunta "$id" --mensagem sim) antes
+  antes="$(wc -l <"$revisoes/mensagens/t.jsonl")"
+  negado "a atuação deste projeto alegada da sessão de outro" "não veio da sessão cx--coordenador" cxfora--coordenador cx--coordenador "${r[@]}"
+  negado "a própria atuação, de outro projeto" "de outro projeto" cxfora--coordenador cxfora--coordenador "${r[@]}"
+  negado "atuação cujo nome é só o começo de uma sessão" "não existe no tmux" cx--coordenador cx--coordenado "${r[@]}"
+  negado "nome inválido antes de ir ao tmux" "nome de coordenador inválido" cx--coordenador 'cx--coordenador:0' "${r[@]}"
+  negado "sem servidor tmux" "não existe no tmux" cx--coordenador cx--coordenador env TMUX_TMPDIR="$t/vazio" "${r[@]}"
+  # Um processo legível abaixo do ilegível não dispensa a prova.
+  negado "o agente legível posto abaixo do ilegível" "não veio da sessão cx--coordenador" cxfora--coordenador cx--coordenador \
+    bash -c 'exec -a codex bash -c '\''"$@"; exit $?'\'' _ "$@"' _ "${r[@]}"
+  # O servidor próprio, em primeiro plano, põe a sessão alheia abaixo do agente.
+  cat >"$t/forja.sh" <<'SH'
+#!/bin/bash
+export TMUX_TMPDIR="$1/vazio"; sai="$2"; shift 2
+printf 'new-session -d -s cx--coordenador\n' >"$TMUX_TMPDIR/conf"
+tmux -L jangada -f "$TMUX_TMPDIR/conf" -D & sleep 1
+tmux -L jangada new-window -t =cx--coordenador: -- bash -c 'sai="$1"; shift; "$@" >"$sai" 2>&1; echo "$?" >"$sai.rc"' _ "$sai" "$@"
+for _ in $(seq 100); do [[ -s "$sai.rc" ]] && break; sleep 0.05; done
+tmux -L jangada kill-server; cat "$sai"; exit "$(cat "$sai.rc")"
+SH
+  negado "o servidor tmux que o agente abriu para si" "não veio da sessão cx--coordenador" cxfora--coordenador cx--coordenador \
+    bash "$t/forja.sh" "$t" "$t/forja.out" "${r[@]}"
+  conferir "codex: nenhuma recusa gravou" [ "$(wc -l <"$revisoes/mensagens/t.jsonl")" = "$antes" ]
+  no_tmux cx--coordenador cx--coordenador "${r[@]}"; rc=$?
+  conferir "codex: o coordenador certo responde da própria sessão ($rc)" bash -c '[ "$1" = 0 ] && grep -q "coordenador (codex)" "$2"' _ "$rc" "$t/cx.out"
+  ((rc == 0)) || { sed 's/^/      /' "$t/cx.out" "$t/cx.err"; }
+}
+
 grupo_responder() {
   preparar responder
   local s=/dev/null pid rc boa=atuacao-0123456789 fd
@@ -274,6 +347,8 @@ grupo_responder() {
   de_fora "$agentes" --mensagens t --pendentes --json >"$t/r.out" 2>&1
   conferir "responder: --pendentes deixa de fora a respondida" jq -e '.perguntas == []' "$t/r.out"
 
+  grupo_responder_codex
+
   # Hook no meio da espera, dos três agentes; depois, a queda e a reabertura.
   local conversa=11111111-2222-3333-4444-555555555555 antes
   perguntar --esperar 0 --mensagem "outra" >/dev/null 2>&1
@@ -295,13 +370,13 @@ grupo_responder() {
   conferir "hooks: fim de turno não avisa conclusão" bash -c '! grep -qi conclu "$1"' _ "$t/avisos"
   gancho claude aguardando '{"message":"permitir?","notification_type":"permission_prompt"}'
   conferir "hooks: pedido de permissão na janela ainda avisa" ate grep -q "permitir?" "$t/avisos"
-  conferir "hooks: e não troca o motivo" no_estado '.motivo_espera == "pergunta_coordenador" and (.mensagem | contains("msg-0002"))'
+  conferir "hooks: e não troca o motivo" no_estado '.motivo_espera == "pergunta_coordenador" and (.mensagem | contains("msg-0003"))'
 
   kill "$pid"; exec {fd}<&-
   ate test ! -e "$t/s"; mkdir "$t/s"
   jq '.estado = "iniciado" | .mensagem = "restaurada"' "$estado/agentes/t.json" >"$t/x" && cp "$t/x" "$estado/agentes/t.json"
   abrir_atendente
-  conferir "retomada: a pergunta aberta volta a aparecer" ate no_estado '.estado == "aguardando" and (.mensagem | contains("msg-0002"))'
+  conferir "retomada: a pergunta aberta volta a aparecer" ate no_estado '.estado == "aguardando" and (.mensagem | contains("msg-0003"))'
   kill "$pid"; exec {fd}<&-; ate test ! -e "$t/s"; mkdir "$t/s"
   # Sessão nova de mesmo nome, com o arquivo da anterior ainda no lugar.
   gravar_registro "$revisoes/t.json" "$wt" t '[]' true exe-fedcba9876543210
@@ -309,10 +384,10 @@ grupo_responder() {
   conferir "nome reusado: a espera que sobrou sai" ate no_estado '.estado == "trabalhando" and (has("pergunta_aberta") | not)'
   de_fora "$agentes" --mensagens t >"$t/r.out" 2>&1
   conferir "nome reusado: não herda as perguntas" grep -q "nenhuma pergunta" "$t/r.out"
-  perguntar --consultar msg-0002 --esperar 0 >"$t/r.out" 2>&1; rc=$?
+  perguntar --consultar msg-0003 --esperar 0 >"$t/r.out" 2>&1; rc=$?
   conferir "nome reusado: a consulta à antiga é recusada" bash -c '[ "$1" = 1 ] && grep -q "não tem a pergunta" "$2"' _ "$rc" "$t/r.out"
   perguntar --esperar 0 --mensagem nova >/dev/null 2>&1; rc=$?
-  conferir "nome reusado: pode perguntar, com número novo" mensagens "$rc"' == 75 and .[-1].id == "msg-0003" and .[-1].numero == 4'
+  conferir "nome reusado: pode perguntar, com número novo" mensagens "$rc"' == 75 and .[-1].id == "msg-0004" and .[-1].numero == 6'
   kill "$pid"; exec {fd}<&-
 }
 
@@ -576,7 +651,8 @@ def caso_cadeia():
             (proc / str(pid) / 'environ').mkdir()
         else:
             (proc / str(pid) / 'environ').write_bytes(ambiente)
-    yield 'cadeia: agente de ambiente ilegível é achado sem ele', msg.agentes_da_cadeia(str(proc)) == [('codex', None)]
+    yield 'cadeia: agente de ambiente ilegível é achado sem ele', msg.cadeia_de_quem_chama(str(proc)) == [
+        (eu, '', None), (7, 'codex', None), (1, '', None)]
 
 
 def recusado(funcao, *args):
@@ -585,6 +661,32 @@ def recusado(funcao, *args):
         return ''
     except msg.Recusada as erro:
         return str(erro)
+
+
+def caso_prova():
+    # Tmux falso: a sessão da atuação, o painel e os agentes da cadeia.
+    tmux, cadeia, prazo = msg.TMUX, msg.ler_cadeia, msg.PRAZO_TMUX
+    falso = tmp / 'tmux-falso'
+    falso.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >"$0.args"\necho 7\n')
+    falso.chmod(0o755)
+    msg.TMUX, msg.PRAZO_TMUX = (str(falso),), 0.5
+    try:
+        for nome, pids, certo in (('painel que é o agente', [(9, ''), (7, 'codex'), (1, '')], True),
+                                  ('painel acima do agente', [(9, 'codex'), (7, ''), (1, '')], True),
+                                  ('painel abaixo do agente', [(7, ''), (9, 'codex'), (1, '')], False),
+                                  ('painel entre dois agentes', [(5, 'codex'), (7, ''), (9, 'codex')], False),
+                                  ('painel fora da cadeia', [(9, 'codex'), (1, '')], False)):
+            msg.ler_cadeia = lambda pids=pids: [(pid, agente, None) for pid, agente in pids]
+            yield f'prova: {nome}', (recusado(msg.provar_sessao, 'x--coordenador') == '') is certo
+        yield 'prova: o alvo do tmux é o nome exato', '=x--coordenador:' in (tmp / 'tmux-falso.args').read_text().split()
+        falso.write_text('#!/bin/sh\nexec sleep 30\n')
+        msg.TMUX, inicio = (str(falso),), time.monotonic()
+        yield 'prova: tmux que não responde recusa no prazo', 'não respondeu' in recusado(
+            msg.provar_sessao, 'x') and time.monotonic() - inicio < 5
+        msg.TMUX = (str(tmp / 'ausente'),)
+        yield 'prova: tmux ausente recusa', 'não respondeu' in recusado(msg.provar_sessao, 'x')
+    finally:
+        msg.TMUX, msg.ler_cadeia, msg.PRAZO_TMUX = tmux, cadeia, prazo
 
 
 def caso_arquivo():

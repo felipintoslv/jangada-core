@@ -47,6 +47,10 @@ CAMPOS = {'numero', 'data', 'sessao', 'execucao', 'direcao', 'id', 'remetente', 
           'tipo', 'texto', 'sha256'}
 PRAZO_TRAVA = 5
 PRAZO_ESTADO = 12
+PRAZO_TMUX = 3
+# O mesmo servidor do JANGADA_TMUX, de bin/jangada-config.
+TMUX = ('tmux', '-L', 'jangada')
+PATH_FIXO = '/usr/local/bin:/usr/bin:/bin'
 RESUMO_MAX = 100
 PASTA = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 SEM_AUTORIDADE = ('Não autoriza envio ao remoto, instalação, exclusão nem execução fora da proteção.')
@@ -282,13 +286,13 @@ def comando_de_estado(estado, sessao, situacao, numero, texto=''):
 
 # --- quem responde ------------------------------------------------------------
 
-def agentes_da_cadeia(proc='/proc'):
-    """(agente, ambiente) de cada agente entre os ancestrais deste processo.
+def cadeia_de_quem_chama(proc='/proc'):
+    """(pid, agente, ambiente) de cada ancestral, do mais próximo ao primeiro.
 
-    O ambiente é o que o processo recebeu ao nascer, que o comando de agora não
-    troca. None quando não se lê."""
+    O agente é vazio nos outros processos. O ambiente é o que o agente recebeu
+    ao nascer, que o comando de agora não troca; None quando não se lê."""
     from modos import agente_do_processo
-    achados, pid = [], os.getppid()
+    cadeia, pid = [], os.getppid()
     while pid > 0:
         base = f'{proc}/{pid}'
         with open(f'{base}/status', encoding='utf-8', errors='replace') as arquivo:
@@ -301,50 +305,55 @@ def agentes_da_cadeia(proc='/proc'):
             executavel = os.readlink(f'{base}/exe').removesuffix(' (deleted)')
         except OSError:
             executavel = ''
-        agente = agente_do_processo(comm, executavel, argumentos)
+        agente, ambiente = agente_do_processo(comm, executavel, argumentos), None
         if agente:
             try:
                 with open(f'{base}/environ', encoding='utf-8', errors='replace') as arquivo:
                     ambiente = dict(v.split('=', 1) for v in arquivo.read().split('\0') if '=' in v)
             except OSError:
-                ambiente = None
-            achados.append((agente, ambiente))
+                pass
+        cadeia.append((pid, agente, ambiente))
         pid = pai
-    return achados
+    return cadeia
 
 
-def apurar(estado):
-    """Quem chama: o dono, ou o coordenador com provedor, atuação e projeto.
-
-    O dono é quem o recusar_agente aceita: nem o ambiente nem a cadeia de
-    processos indicam agente. O coordenador sai do ambiente com que o agente
-    nasceu, conferido com o registro dele: trocar JANGADA_COORDENADOR no comando
-    não muda a identidade."""
-    import coordenadores
-    import modos
-    from pasta_sessao import pasta_leitura
-    exigir('JANGADA_ISOLADO' not in os.environ and not modos.isolado(), 'só funciona fora do isolamento')
+def ler_cadeia():
     try:
-        modos.recusar_agente()
-        return {'papel': 'dono'}
-    except ValueError:
-        pass
-    exigir('JANGADA_SESSAO' not in os.environ, 'JANGADA_SESSAO está definida: sessão de tarefa não responde')
-    try:
-        agentes = agentes_da_cadeia()
+        return cadeia_de_quem_chama()
     except (OSError, ValueError, IndexError, StopIteration):
         raise Recusada('não foi possível conferir de que processo veio o pedido') from None
-    exigir(agentes, 'há sinal de agente, mas nenhum na cadeia de processos: responda num terminal comum ou de '
-           'dentro da sessão do coordenador')
-    # O Codex impede a leitura do próprio ambiente. Nele vale o do comando,
-    # conferido com o provedor e a atuação do registro.
-    declaradas = [(a.get('JANGADA_COORDENADOR', ''), a.get('JANGADA_ATUACAO_ID', ''))
-                  for _, a in agentes if a is not None]
-    if 'JANGADA_COORDENADOR' in os.environ:
-        declaradas.append((os.environ['JANGADA_COORDENADOR'], os.environ.get('JANGADA_ATUACAO_ID', '')))
-    exigir(len(set(declaradas)) < 2, 'o ambiente do comando e o do agente que chamou dizem atuações diferentes')
-    sessao, atuacao = declaradas[0] if declaradas else ('', '')
-    exigir(sessao and atuacao, f'o pedido veio de um processo do {agentes[0][0]} que não é coordenador do jangada')
+
+
+def paineis_da_sessao(sessao):
+    """PIDs dos painéis da sessão de nome exato no tmux do jangada.
+
+    O PATH é fixo: o do comando poderia trazer outro tmux."""
+    ambiente = {n: os.environ[n] for n in ('HOME', 'TMUX_TMPDIR') if n in os.environ}
+    try:
+        r = subprocess.run([*TMUX, 'list-panes', '-s', '-t', f'={sessao}:', '-F', '#{pane_pid}'], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=PRAZO_TMUX, check=False,
+                           env=dict(ambiente, PATH=PATH_FIXO, LC_ALL='C.UTF-8'))
+    except (OSError, subprocess.SubprocessError):
+        raise Recusada('o tmux do jangada não respondeu, e sem ele a atuação alegada não se confirma') from None
+    exigir(r.returncode == 0, f'a sessão {sessao} não existe no tmux do jangada; a atuação alegada não se confirma')
+    return {int(linha) for linha in r.stdout.split() if linha.isdigit()}
+
+
+def provar_sessao(sessao):
+    """O pedido tem de descer da sessão tmux da atuação que ele alega.
+
+    Nenhum agente pode estar acima do painel: um que abrisse ali um servidor
+    tmux próprio daria a si mesmo a sessão de outra atuação. A cadeia é lida
+    depois do tmux, para os PIDs dele valerem para processos ainda vivos."""
+    paineis, cadeia = paineis_da_sessao(sessao), ler_cadeia()
+    painel = max((n for n, (pid, _, _) in enumerate(cadeia) if pid in paineis), default=-1)
+    exigir(painel >= max((n for n, (_, agente, _) in enumerate(cadeia) if agente), default=0),
+           f'o pedido não veio da sessão {sessao} do tmux do jangada; a atuação alegada não se confirma')
+
+
+def atuacao_aberta(estado, sessao, atuacao):
+    import coordenadores
+    from pasta_sessao import pasta_leitura
     exigir(coordenadores.nome_valido(sessao), 'nome de coordenador inválido')
     try:
         with pasta_leitura(os.path.join(estado, 'coordenadores')) as fd:
@@ -356,9 +365,44 @@ def apurar(estado):
         raise Recusada('o registro do coordenador não existe ou não se lê') from None
     exigir(coordenadores.ciclo(dados) == 'aberta' and coordenadores.identidade(dados) == atuacao,
            'a atuação do coordenador que chamou não é a que está aberta')
+    return dados
+
+
+def apurar(estado):
+    """Quem chama: o dono, ou o coordenador com provedor, atuação e projeto.
+
+    O dono é quem o recusar_agente aceita: nem o ambiente nem a cadeia de
+    processos indicam agente. O coordenador sai do ambiente com que o agente
+    nasceu, conferido com o registro dele: trocar JANGADA_COORDENADOR no comando
+    não muda a identidade. O Codex impede a leitura do próprio ambiente; aí as
+    variáveis do comando só dizem que atuação ele alega, e quem a confirma é a
+    sessão tmux de onde o pedido desce."""
+    import modos
+    exigir('JANGADA_ISOLADO' not in os.environ and not modos.isolado(), 'só funciona fora do isolamento')
+    try:
+        modos.recusar_agente()
+        return {'papel': 'dono'}
+    except ValueError:
+        pass
+    exigir('JANGADA_SESSAO' not in os.environ, 'JANGADA_SESSAO está definida: sessão de tarefa não responde')
+    agentes = [(agente, ambiente) for _, agente, ambiente in ler_cadeia() if agente]
+    exigir(agentes, 'há sinal de agente, mas nenhum na cadeia de processos: responda num terminal comum ou de '
+           'dentro da sessão do coordenador')
+    declaradas = [(a.get('JANGADA_COORDENADOR', ''), a.get('JANGADA_ATUACAO_ID', ''))
+                  for _, a in agentes if a is not None]
+    if 'JANGADA_COORDENADOR' in os.environ:
+        declaradas.append((os.environ['JANGADA_COORDENADOR'], os.environ.get('JANGADA_ATUACAO_ID', '')))
+    exigir(len(set(declaradas)) < 2, 'o ambiente do comando e o do agente que chamou dizem atuações diferentes')
+    sessao, atuacao = declaradas[0] if declaradas else ('', '')
+    exigir(sessao and atuacao, f'o pedido veio de um processo do {agentes[0][0]} que não é coordenador do jangada')
+    dados = atuacao_aberta(estado, sessao, atuacao)
     exigir({agente for agente, _ in agentes} == {dados['provedor']},
            f"a atuação é do {dados['provedor']}, e o pedido passou por outro agente")
-    return {'papel': 'coordenador', 'provedor': dados['provedor'], 'atuacao_id': atuacao, 'projeto': dados['projeto']}
+    # Basta um ilegível: um processo legível abaixo dele diria o que ele quisesse.
+    if any(ambiente is None for _, ambiente in agentes):
+        provar_sessao(sessao)
+    return {'papel': 'coordenador', 'sessao': sessao, 'provedor': dados['provedor'], 'atuacao_id': atuacao,
+            'projeto': dados['projeto']}
 
 
 def conferir_projeto(quem, copia):
