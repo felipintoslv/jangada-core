@@ -17,6 +17,7 @@ import os
 import pathlib
 import pty
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -250,24 +251,64 @@ class Comando(Pasta):
         arquivo.chmod(0o755)
         return str(arquivo)
 
+    def nativo(self, caminho):
+        """Cópia do bash com o nome de um agente: o /proc/PID/exe é o dela."""
+        destino = self.tmp / 'nativos' / caminho
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy('/usr/bin/bash', destino)
+        return str(destino)
+
+    # Faz o nativo rodar os argumentos como filho, como a ferramenta de um agente.
+    FILHO = ('-c', '"$@"; exit $?', '_')
+
     def test_recusa_descendente_de_agente(self):
+        for agente, caminho in (('claude', 'claude'), ('codex', 'codex'), ('agy', 'agy'),
+                                ('claude', 'claude/versions/2.1.0')):
+            with self.subTest(caminho):
+                shutil.rmtree(self.tmp / 'nativos', ignore_errors=True)
+                self.recusa(f'processo do {agente}', antes=(self.nativo(caminho), *self.FILHO))
+
+    def test_recusa_agente_aberto_por_bash_com_e(self):
+        abrir = self.tmp / 'abrir.sh'
+        abrir.write_text('"$@"\nexit $?\n')
         for agente in modos.PROVEDORES:
             with self.subTest(agente):
-                self.recusa(f'processo do {agente}', antes=(self.falso(agente), '/bin/bash', '-c', '"$@"; exit $?', '_'))
+                self.recusa(f'processo do {agente}',
+                            antes=('/bin/bash', '-e', str(abrir), self.nativo(agente), *self.FILHO))
 
-    def test_recusa_agente_por_interpretador_com_opcao_de_valor(self):
-        # O bash não tem --require; --rcfile também recebe valor separado.
-        agy = self.falso('agy.mjs')
-        self.recusa('processo do agy', antes=('/bin/bash', '--rcfile', '/caminho/preload.js', agy,
-                                             '/bin/bash', '-c', '"$@"; exit $?', '_'))
+    @unittest.skipUnless(os.path.exists('/usr/bin/node'), 'node ausente')
+    def test_recusa_agente_aberto_por_node_com_require(self):
+        # As duas formas com que o codex.js instalado abre o nativo.
+        previo = self.tmp / 'previo.js'
+        previo.write_text('')
+        formas = {
+            'filho': "process.exit(require('child_process').spawnSync(a[0], a.slice(1), {stdio: 'inherit'}).status);",
+            'execve': "process.execve(a[0], a, process.env);"}
+        for forma, corpo in formas.items():
+            script = self.tmp / forma / 'codex.js'
+            script.parent.mkdir()
+            script.write_text(f'const a = process.argv.slice(2);\n{corpo}\n')
+            if forma == 'execve' and subprocess.run(['/usr/bin/node', '-e', 'process.exit(process.execve ? 0 : 1)'],
+                                                    capture_output=True).returncode:
+                continue
+            for agente in modos.PROVEDORES:
+                with self.subTest(forma=forma, agente=agente):
+                    self.recusa(f'processo do {agente}',
+                                antes=('/usr/bin/node', '--require', str(previo), str(script),
+                                       self.nativo(agente), *self.FILHO))
 
-    def test_nome_de_agente_em_argumento_ou_projeto_nao_recusa(self):
-        notas = self.tmp / 'notas.sh'
-        notas.write_text('shift\n"$@"\nexit $?\n')
-        self.assertEqual(self.ligar(antes=('/bin/bash', str(notas), 'claude'))[0], 0)
+    def test_nome_de_agente_so_em_argumento_nao_recusa(self):
         projeto = self.tmp / 'Projetos/claude'
         projeto.mkdir()
         self.assertEqual(self.ligar(projeto=projeto, resposta='claude')[0], 0)
+        # O segundo script só tem o nome do agente, sem o executável nativo.
+        for nome, argumento in (('ligar.sh', str(projeto)), ('claude', 'x')):
+            with self.subTest(nome):
+                script = self.tmp / nome
+                script.write_text('shift\n"$@"\nexit $?\n')
+                codigo, saida, _ = self.ligar(projeto=projeto, resposta='claude',
+                                              antes=('/bin/bash', str(script), argumento))
+                self.assertEqual(codigo, 0, saida)
 
     def test_recusa_processo_solto_pelo_claude(self):
         self.recusa('processo do claude', CLAUDECODE='1')
@@ -589,16 +630,10 @@ class Ancestrais(unittest.TestCase):
         versao = '/home/x/.local/share/claude/versions/2.1.358'
         for processo, esperado in (
                 (('claude', versao, ['claude', '-p']), 'claude'), (('2.1.358', versao, [versao]), 'claude'),
-                (('MainThread', '/usr/bin/node', ['node', '/x/bin/codex']), 'codex'),
-                (('node', '/usr/bin/node', ['node', '--no-warnings', '/x/codex.js', 'exec']), 'codex'),
-                (('node', '/usr/bin/node', ['node', '/x/agy.mjs']), 'agy'),
-                (('node', '/usr/bin/node', ['node', '--require', 'X', '/caminho/agy.mjs']), 'agy'),
-                (('node', '/usr/bin/node', ['node', 'codex.js']), 'codex'),
-                (('node', '/usr/bin/node', ['node', '/x/codex.js', '-c', 'a=1']), 'codex'),
-                (('bash', '/usr/bin/bash', ['bash', '/caminho/notas.sh', 'claude']), ''),
                 (('codex', '/x/vendor/codex', ['/x/vendor/codex']), 'codex'), (('agy', '', ['agy']), 'agy'),
+                (('x', '/x/agy', ['x']), 'agy'), (('x', '/x/y', ['/x/agy', '-p']), 'agy'),
                 (('bash', '/usr/bin/bash', ['-bash']), ''), (('vim', '/usr/bin/vim', ['vim', 'claude']), ''),
-                (('bash', '/usr/bin/bash', ['bash', '-lc', 'jangada-modo dois --projeto /x/claude']), ''),
+                (('bash', '/usr/bin/bash', ['bash', '/tmp/ligar.sh', '/projetos/claude']), ''),
                 (('kthreadd', '', []), '')):
             with self.subTest(processo):
                 self.assertEqual(modos.agente_do_processo(*processo), esperado)

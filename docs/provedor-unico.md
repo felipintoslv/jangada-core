@@ -36,9 +36,7 @@ perguntar. As recusas abaixo continuam valendo.
 - dentro do isolamento;
 - com `JANGADA_SESSAO` ou `JANGADA_COORDENADOR` definidas;
 - dentro do tmux do jangada (`tmux -L jangada`);
-- em processo que descende de Claude, Codex ou agy, ou que herdou `CLAUDECODE`.
-  Conta como agente o interpretador (node, bash, python) que recebeu um caminho
-  terminado em `claude`, `codex` ou `agy`, com ou sem extensão;
+- em processo que descende de Claude, Codex ou agy, ou que herdou `CLAUDECODE`;
 - sem terminal. A resposta é lida de `/dev/tty`, nunca da entrada padrão.
 
 `dois` só é recusado dentro do isolamento, e `--lista` funciona em qualquer
@@ -49,6 +47,12 @@ ligar. **Não são barreira contra um processo hostil com o usuário do dono:**
 fora do isolamento, ele pode gravar o arquivo direto, criar um terminal
 próprio ou esconder de quem descende. Contra o agente isolado, a proteção é o
 `jangada-isolar`, que monta `$JANGADA_CONFIG` somente para leitura.
+
+O agente é reconhecido pelo executável, pelo nome do processo e pelo nome com
+que foi chamado, em cada processo acima do comando. Os outros argumentos não
+contam. Por isso, um script que só tem o nome de um agente e roda por um
+interpretador (`bash claude`, `node codex.js`), sem abrir o executável nativo,
+não é reconhecido.
 
 ## Registro
 

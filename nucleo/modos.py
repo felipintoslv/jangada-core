@@ -8,7 +8,6 @@ do dono, que pode gravar o arquivo direto.
 import argparse
 import errno
 import io
-import itertools
 import json
 import os
 import re
@@ -33,7 +32,6 @@ ATIVACAO = re.compile(r'[0-9a-f]{32}')
 # A leitura e a lista só abrem nomes que terminam em .json.
 ANTERIOR = '.anterior'
 PASTA = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
-INTERPRETADORES = re.compile(r'(?:node|nodejs|bun|deno|sh|bash|python[0-9.]*)')
 # O executável do Claude instalado leva só o número da versão no nome.
 CLAUDE_VERSAO = re.compile(r'/claude/versions/[^/]+$')
 
@@ -145,21 +143,13 @@ def ancestrais(proc='/proc'):
 
 
 def agente_do_processo(comm, executavel, argumentos):
-    nomes = [comm, os.path.basename(executavel)]
-    if argumentos:
-        chamado = os.path.basename(argumentos[0]).lstrip('-')
-        nomes.append(chamado)
-        if any(INTERPRETADORES.fullmatch(n) for n in (chamado, os.path.basename(executavel))):
-            resto = argumentos[1:]
-            opcoes = list(itertools.takewhile(lambda a: a.startswith('-'), resto))
-            # Só antes do script -c e -e são código: depois dele são opções do
-            # agente, como o -c do Codex.
-            if not any(re.fullmatch(r'-[a-z]*[ce]', o) for o in opcoes):
-                script = resto[len(opcoes):][:1]
-                caminhos = [a for a in resto if '/' in a and not a.startswith('-')]
-                nomes += [os.path.splitext(os.path.basename(a))[0] for a in script + caminhos]
+    """Agente pelo executável, pelo comm ou pelo argv[0].
+
+    Os outros argumentos são dados. Claude e agy são executáveis nativos, e o
+    codex.js só abre o nativo codex, de que descendem os comandos do agente."""
     if CLAUDE_VERSAO.search(executavel):
         return 'claude'
+    nomes = [comm, os.path.basename(executavel)] + [os.path.basename(a).lstrip('-') for a in argumentos[:1]]
     return next((n for n in nomes if n in PROVEDORES), '')
 
 
@@ -185,8 +175,6 @@ def recusar_agente():
     except (OSError, ValueError, IndexError, StopIteration) as erro:
         raise ValueError('não foi possível conferir de que processo veio o pedido') from erro
     exigir(not tmux_do_jangada(cadeia), 'dentro do tmux do jangada não se liga o modo; use um terminal comum')
-    # O primeiro é este comando, que recebe o caminho do projeto como argumento:
-    # um projeto chamado claude não é um agente.
     agente = next(filter(None, (agente_do_processo(*p) for p in cadeia[1:])), '')
     # O CLAUDECODE sobra em processo que o Claude soltou e que já não descende dele.
     agente = agente or ('claude' if os.environ.get('CLAUDECODE') else '')
