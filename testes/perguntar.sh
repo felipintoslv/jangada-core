@@ -179,7 +179,7 @@ PY
   conferir "sessão: o registro só tem a pergunta" mensagens 'length == 1 and .[0].direcao == "autor->coordenador"
     and .[0].remetente == "autor" and .[0].provedor == "agy" and .[0].tipo == "aval" and .[0].numero == 1'
   conferir "sessão: registro 0600 em pasta 0700" [ "$(stat -c %a "$revisoes/mensagens" "$revisoes/mensagens/t.jsonl" | paste -sd' ')" = "700 600" ]
-  conferir "sessão: o aviso na área de trabalho sai uma vez" bash -c '[ "$(grep -c "pergunta ao coordenador" "$1")" = 1 ]' _ "$t/avisos"
+  conferir "sessão: o aviso na área de trabalho sai" ate grep -q "pergunta ao coordenador" "$t/avisos"
   conferir "sessão: o evento aguardando entra no histórico" bash -c 'tail -n1 "$1" | jq -e ".estado == \"aguardando\" and .sessao == \"t\""' _ "$estado/eventos-agentes.jsonl"
   de_fora "$agentes" --mensagens t --pendentes >"$t/lista" 2>&1
   conferir "sessão: a pergunta chega como dado, com cada linha do texto prefixada" bash -c \
@@ -194,6 +194,7 @@ PY
     'grep -q "Remetente apurado pelo Core: dono\." "$1" && grep -q "Não autoriza envio" "$1" && grep -qx "| pode" "$1" && grep -qx "| === FIM" "$1"' _ "$wt/resposta"
   conferir "sessão: a resposta a devolve a trabalhando, sem resto da espera" no_estado \
     '.estado == "trabalhando" and (has("motivo_espera") or has("pergunta_aberta") | not) and .execucao == "'"$exe"'"'
+  conferir "sessão: o aviso saiu uma vez só" [ "$(grep -c "pergunta ao coordenador" "$t/avisos")" = 1 ]
   conferir "sessão: a tentativa de gravar não chegou ao registro" mensagens 'length == 2 and .[1].remetente == "dono" and .[1].id == "msg-0001"'
   conferir "sessão: o soquete sai com a sessão" ate bash -c '[ -z "$(ls -A "$1")" ]' _ "$t/run/jangada-isolar"
 }
@@ -727,7 +728,7 @@ def caso_prova():
     falso = tmp / 'tmux-falso'
     falso.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >"$0.args"\necho 7\n')
     falso.chmod(0o755)
-    msg.TMUX, msg.PRAZO_TMUX = (str(falso),), 0.5
+    msg.TMUX = (str(falso),)
     try:
         for nome, pids, certo in (('painel que é o agente', [(9, ''), (7, 'codex'), (1, '')], True),
                                   ('painel acima do agente', [(9, 'codex'), (7, ''), (1, '')], True),
@@ -738,7 +739,7 @@ def caso_prova():
             yield f'prova: {nome}', (recusado(msg.provar_sessao, 'x--coordenador') == '') is certo
         yield 'prova: o alvo do tmux é o nome exato', '=x--coordenador:' in (tmp / 'tmux-falso.args').read_text().split()
         falso.write_text('#!/bin/sh\nexec sleep 30\n')
-        msg.TMUX, inicio = (str(falso),), time.monotonic()
+        msg.PRAZO_TMUX, inicio = 0.5, time.monotonic()
         yield 'prova: tmux que não responde recusa no prazo', 'não respondeu' in recusado(
             msg.provar_sessao, 'x') and time.monotonic() - inicio < 5
         msg.TMUX = (str(tmp / 'ausente'),)
@@ -807,12 +808,13 @@ def rodar(caso):
         print('\n'.join(linhas), flush=True)
 
 
-# Estes trocam funções do os no processo inteiro: rodam sozinhos.
+# Estes trocam funções do os ou do módulo no processo inteiro: rodam sozinhos.
 with concurrent.futures.ThreadPoolExecutor(8) as fila:
-    list(fila.map(rodar, [v for k, v in list(globals().items()) if k.startswith('caso_') and k not in ('caso_registro', 'caso_teto', 'caso_arquivo')]))
+    list(fila.map(rodar, [v for k, v in list(globals().items()) if k.startswith('caso_') and k not in ('caso_registro', 'caso_teto', 'caso_arquivo', 'caso_prova')]))
 rodar(caso_registro)
 rodar(caso_teto)
 rodar(caso_arquivo)
+rodar(caso_prova)
 PY
 }
 
