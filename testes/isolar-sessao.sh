@@ -441,6 +441,9 @@ exec env -u TMUX TMUX_TMPDIR="$ciclo/tmux" "$tmux_real" -L teste-$$ "\$@"
 FIM
 cat >"$ciclo/bin/codex" <<'FIM'
 #!/usr/bin/env bash
+[[ "$1" != --help ]] || { echo --no-daemon; exit; }
+[[ " $* " != *" app-server "* ]] || exec python3 "$JANGADA_CORE_PATH/testes/falso-codex-hooks.py" "$@"
+printf '%s\n' "$@" >"$CICLO/$JANGADA_SESSAO.args"
 for ((i = 0; i < 1200; i++)); do
   if [[ -f "$CICLO/$JANGADA_SESSAO.sh" ]]; then
     bash "$CICLO/$JANGADA_SESSAO.sh" >"$CICLO/$JANGADA_SESSAO.saida" 2>&1
@@ -471,6 +474,11 @@ fora() { # COMANDO...: um comando do Core, de fora, com o tmux do teste
     JANGADA_VALIDAR_SEM_GITLEAKS=1 XDG_RUNTIME_DIR="$ciclo/run" "$nucleo_teste/bin/$1" "${@:2}") <<<"${RESPOSTA:-}" >"$tmp/saida" 2>&1
 }
 mkdir -m 700 "$ciclo/run"
+# O Codex pergunta pela confiança na pasta; aqui a configuração já a dá.
+mkdir -p "$HOME/.codex"
+for nome in a b nova velha solto; do
+  printf '[projects."%s"]\ntrust_level = "trusted"\n' "$HOME/.local/share/jangada-worktrees/proj/$nome"
+done >>"$HOME/.codex/config.toml"
 abrir() { fora jangada-agente --projeto "$proj" --agente codex --revisor claude --nome "$1" --prompt "pedido de $1"; }
 na_sessao() { # NOME SCRIPT: roda no isolamento da sessão já aberta e espera
   local base="$ciclo/ordens/proj--$1" i
@@ -530,6 +538,41 @@ rc=0; JANGADA_SESSAO=proj--b fora jangada-agente-fim proj--b || rc=$?
 etapa "b: encerramento em processo separado" "$rc"
 for ((i = 0; i < 200; i++)); do grep -qs '^sessão encerrada' "$(encerrada_de b)/fim-proj--b.log" && break; sleep 0.1; done
 conferir "b: o log chega ao fim dentro de encerradas/" grep -q '^sessão encerrada' "$(encerrada_de b)/fim-proj--b.log"
+
+# Com o isolamento desligado na configuração, o Codex ainda abre e restaura pelo
+# jangada-isolar, e o --protocolo, dado pelo caminho de dentro, existe ali.
+echo "== Codex com JANGADA_AGENTE_ISOLAR=0"
+conf="$XDG_CONFIG_HOME/jangada/jangada.conf"
+cp "$conf" "$tmp/conf"; echo 'JANGADA_AGENTE_ISOLAR=0' >>"$conf"
+protocolo_de_dentro() { # DESCRIÇÃO PASTA_DE_FORA
+  local comando dentro="$agentes/protocolo-proj--solto.md" rc=0 i
+  comando="$(tmux_do_teste list-panes -t =proj--solto: -F '#{pane_start_command}')"
+  conferir "$1: o comando do tmux passa pelo jangada-isolar com --protocolo" \
+    bash -c '[[ "$1" == *"/bin/jangada-isolar "*" -- "*"/bin/jangada-codex "*"--protocolo $2"* ]]' _ "$comando" "$dentro"
+  na_sessao solto "[ \"\$JANGADA_ISOLADO\" = 1 ] && [ -r '$dentro' ] && cksum <'$dentro'" || rc=$?
+  etapa "$1: isolado, o arquivo existe e se lê" "$rc" "$ciclo/ordens/proj--solto.saida"
+  conferir "$1: é o protocolo gravado por fora" igual "$(saida_de solto)" "$(cksum <"$2/protocolo-proj--solto.md")"
+  conferir "$1: o Codex recebeu o texto dele" grep -q '^developer_instructions=.*jangada-validar' "$ciclo/ordens/proj--solto.args"
+}
+reabrir_solto() { # DESCRIÇÃO: restaura com o tmux morto
+  local rc=0
+  tmux_do_teste kill-session -t =proj--solto; rm -f "$ciclo/ordens/proj--solto.args"
+  fora jangada-agentes --restaurar proj--solto || rc=$?
+  etapa "$1: restaura" "$rc"
+}
+rc=0; abrir solto || rc=$?; etapa "abertura: abre" "$rc"
+conferir "abertura: avisa que a opção foi ignorada" grep -q 'isolamento obrigatório' "$tmp/saida"
+protocolo_de_dentro abertura "$sessoes/proj--solto"
+reabrir_solto restauração
+protocolo_de_dentro restauração "$sessoes/proj--solto"
+tmux_do_teste kill-session -t =proj--solto
+python3 -I -B "$nucleo_teste/nucleo/pasta_sessao.py" --montada "$sessoes/proj--solto" 15
+mv "$sessoes/proj--solto/"* "$agentes/"; rm -rf "${sessoes:?}/proj--solto"
+rc=0; fora jangada-agentes --restaurar proj--solto || rc=$?
+etapa "restauração da antiga: restaura" "$rc"
+protocolo_de_dentro "restauração da antiga" "$agentes"
+rc=0; fora jangada-agente-fim proj--solto || rc=$?; etapa "encerra a do teste" "$rc"
+cp "$tmp/conf" "$conf"
 
 if git -C "$repo" cat-file -e "$base_antiga:bin/jangada-isolar" 2>/dev/null; then
   # A sessão antiga é aberta pela versão que gravava em agentes/; os arquivos do
