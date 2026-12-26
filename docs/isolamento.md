@@ -588,7 +588,7 @@ A entrega também versiona arquivos que mudariam o pedido ou as gravações do
 
 | Arquivo da entrega | O que mudava | Tratamento |
 |---|---|---|
-| `.gitattributes` com `-diff`, `binary` ou `diff=` | o texto saía do pedido e as linhas novas, das verificações | todo diff usa os atributos do ponto de partida (`--attr-source`); se a entrega muda algum, há aviso no terminal e no pedido, e o diff compara as árvores no espelho |
+| `.gitattributes` com `-diff`, `binary` ou `diff=` | o texto saía do pedido e as linhas novas, das verificações | todo diff usa os atributos do ponto de partida (`--attr-source`); se a entrega muda algum, há aviso no terminal e no pedido |
 | `.jangada-revisao.diff` como link ou arquivo | o diff grande para o agy sobrescrevia o destino do link ou o arquivo | nome sorteado pelo `mktemp` dentro da foto, que falha se já existe |
 | link simbólico | shellcheck e outras verificações liam o destino e o citavam no parecer | fora das verificações locais; o destino do link vai no diff |
 | pasta com nome iniciado por `-` | o arquivo não era copiado para o gitleaks e passava | `--` antes do caminho; cópia que falha reprova |
@@ -600,6 +600,10 @@ O manual do git documenta `GIT_NO_REPLACE_OBJECTS` e `core.commitGraph`. Para os
 `grafts` não há opção: vale `GIT_GRAFT_FILE`, que o git 2.98 aceita sem
 documentar, num caminho que não pode existir. O `testes/diff-revisado.sh` falha se
 uma versão nova deixar de aceitá-la.
+
+O diff do pedido compara duas árvores no espelho, a do ponto de partida e a dos
+arquivos rastreados, sem ler arquivo do disco. Arquivo com CRLF anterior ao
+atributo `text`, que ninguém tocou, saía antes como trocado por inteiro.
 
 Os dois comandos dizem o que diria um clone novo do mesmo commit que recebesse os
 arquivos da pasta e um `git add -A`. A matriz do `testes/diff-revisado.sh` compara
@@ -625,7 +629,8 @@ Limites:
 - Repositório raso não é revisado nem integrado, como antes: falta a história
   que o espelho confere. A mensagem traz o `git fetch --unshallow`.
 - Reler todos os arquivos custa: com 20 mil arquivos e 170 MB, a revisão com
-  revisor falso passou de 2,6 s para 4,3 s.
+  revisor falso passou de 2,6 s para 4,3 s, e a lista de pendências do
+  encerramento, de 0,03 s para 1,4 s.
 - No `--direto` e na sessão antiga em worktree, as refs e os objetos são os da
   raiz. O agente do `--direto` move o ramo base, e a revisão parte de onde ele
   estiver.

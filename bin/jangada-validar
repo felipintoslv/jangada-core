@@ -663,8 +663,8 @@ congelar() {
   mkdir -p "$foto/.git/objects/info"
   printf '%s\n' "$espelho/objects" >"$foto/.git/objects/info/alternates"
   # Sai com HEAD no commit do agente, índice nos arquivos rastreados e a
-  # pasta com tudo: o diff contra a base e a lista de arquivos novos saem
-  # como sairiam da pasta do agente.
+  # pasta com tudo: a lista de arquivos novos sai como sairia da pasta do
+  # agente.
   git -C "$foto" read-tree --reset -u "$candidato" \
     && git -C "$foto" update-ref --no-deref HEAD "$cabeca" \
     && git -C "$foto" read-tree "$rastreados" \
@@ -745,22 +745,16 @@ fi
 
 # Todo diff da entrega usa os atributos do ponto de partida: com -diff ou diff=
 # no próprio .gitattributes, a entrega tiraria o texto do pedido e as linhas
-# novas das verificações. Se ela muda atributos, o diff sai das árvores, no
-# espelho: os arquivos da foto foram gravados com os dela, e o git acusaria troca
-# de fim de linha que não houve. O diff --cached na foto não serve, porque o git
-# lê do disco o arquivo que o índice dá por limpo.
+# novas das verificações. Compara as árvores do ponto de partida e dos arquivos
+# rastreados, no espelho: na foto, mesmo com --cached, o git lê arquivos do disco
+# e acusa troca de fim de linha que não houve, conforme os tempos do índice.
+# Uso: diff_da_entrega OPÇÕES "$ponto" [-- CAMINHOS]
 atributos_mudaram="$(espelho_git diff-tree -r -z --no-renames --name-only "$ponto" "$candidato" \
   | tr '\n\0' ' \n' | grep -aE '(^|/)\.gitattributes$' || true)"
 diff_da_entrega() {
-  if [[ -z "$atributos_mudaram" ]]; then
-    git -C "$dir" --literal-pathspecs --attr-source="$ponto" diff "$@"
-    return
-  fi
-  local arg; local -a args=()
-  for arg in "$@"; do
-    args+=("$arg"); [[ "$arg" != "$ponto" ]] || args+=("$rastreados")
-  done
-  espelho_git --literal-pathspecs --attr-source="$ponto" diff "${args[@]}"
+  local -a args=()
+  while (($#)) && [[ "$1" != -- ]]; do args+=("$1"); shift; done
+  espelho_git --literal-pathspecs --attr-source="$ponto" diff "${args[@]}" "$rastreados" "$@"
 }
 diff_arquivo="$foto/.git/entrega.diff"
 diff_da_entrega "$ponto" >"$diff_arquivo" || exit 1
