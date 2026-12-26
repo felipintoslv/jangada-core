@@ -80,7 +80,8 @@
 # O atendente acaba com a sessão. Se a cópia em revisoes/ traz política do
 # projeto e o atendente não abre, a sessão também não abre. Com regras de
 # execução na política, ele atende também o jangada-rodar, em rodar.sock
-# (JANGADA_RODAR_SOQUETE).
+# (JANGADA_RODAR_SOQUETE); com a mediação ligada, o jangada-perguntar, em
+# perguntar.sock (JANGADA_PERGUNTAR_SOQUETE).
 set -euo pipefail
 # shellcheck source=bin/jangada-config
 source "$(dirname "${BASH_SOURCE[0]}")/jangada-config"
@@ -279,7 +280,7 @@ if [[ "$perfil" == agente ]] && ja_isolado \
   exec "$@"
 fi
 # Os soquetes do atendente são os desta abertura; os herdados são de outra.
-unset JANGADA_VALIDAR_SOQUETE JANGADA_RODAR_SOQUETE
+unset JANGADA_VALIDAR_SOQUETE JANGADA_RODAR_SOQUETE JANGADA_PERGUNTAR_SOQUETE
 if [[ "$perfil" == agente && "$JANGADA_AGENTE_ISOLAR" == 0 ]]; then
   echo "jangada-isolar: isolamento obrigatório na correção P0; configuração sem isolamento ignorada" >&2
 fi
@@ -1573,7 +1574,8 @@ args+=(--ro-bind /dev/null /tmp/.jangada-sem-autoridade)
 # este script acaba, e mata a revisão em curso.
 #
 # Com regras de execução na política congelada, o atendente cria também o
-# rodar.sock, do jangada-rodar. Uma sessão cuja cópia traz política não abre sem
+# rodar.sock, do jangada-rodar; com a mediação ligada nela, o perguntar.sock, do
+# jangada-perguntar. Uma sessão cuja cópia traz política não abre sem
 # o atendente: sem ele, ninguém conferiu a política nem trava o registro.
 atendente_pid=""; atendente_pasta=""; atendente_politica=0; atendente_motivo=""
 atendente_sessao="${JANGADA_SESSAO:-}"
@@ -1596,6 +1598,8 @@ if [[ -n "$atendente_pasta" ]]; then
            --setenv JANGADA_VALIDAR_SOQUETE /tmp/.jangada-atendente/soquete)
     [[ ! -S "$atendente_pasta/rodar.sock" ]] \
       || args+=(--setenv JANGADA_RODAR_SOQUETE /tmp/.jangada-atendente/rodar.sock)
+    [[ ! -S "$atendente_pasta/perguntar.sock" ]] \
+      || args+=(--setenv JANGADA_PERGUNTAR_SOQUETE /tmp/.jangada-atendente/perguntar.sock)
   else
     atendente_motivo="${pronto//[[:cntrl:]]/ }"
     ((atendente_politica)) \

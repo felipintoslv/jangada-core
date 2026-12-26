@@ -13,6 +13,11 @@ cria também PASTA/rodar.sock, do jangada-rodar. Cada conexão ali pede uma regr
 pelo id; o comando sai da política lida na partida e roda no
 "jangada-isolar --p3", ao lado de VALIDAR.
 
+Se a política da cópia liga a mediação, cria também PASTA/perguntar.sock, do
+jangada-perguntar: grava a pergunta em revisoes/mensagens/ e espera a resposta,
+que chega pelo jangada-agentes. A espera não toma a trava da revisão nem a do
+jangada-rodar.
+
 Sai quando o pai muda ou com SIGTERM ou SIGHUP, encerra o que estiver em curso
 e apaga os soquetes e a pasta.
 """
@@ -22,6 +27,7 @@ import fcntl
 import json
 import os
 import re
+import select
 import selectors
 import signal
 import socket
@@ -35,19 +41,27 @@ import unicodedata
 # O -I tira a pasta do módulo do caminho de importação. Vai no fim: a
 # biblioteca padrão continua valendo primeiro.
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+import mensagens  # noqa: E402
 import politica as politica_projeto  # noqa: E402
 
 CONEXOES = 8
 TETO = 512 * 1024
 LIMITE = 41 + 8192
 LIMITE_PEDIDO = 16 * 1024
+# 8 KiB de texto dobram no JSON quando são só aspas ou quebras de linha.
+LIMITE_PERGUNTA = 24 * 1024
 LIMITE_REGISTRO = 1024 * 1024
 TETO_EXECUCOES = 4 * 1024 * 1024
 PRAZO_PEDIDO = 5
 PRAZO_ENVIO = 30
 PRAZO_TRAVA = 3
 PRAZO_TERM = 3
-FORA_DA_EXECUCAO = ('JANGADA_SESSAO', 'JANGADA_ISOLADO', 'JANGADA_VALIDAR_SOQUETE', 'JANGADA_RODAR_SOQUETE')
+ESPERA_MAX = 600
+# Menos que CONEXOES: com todas as esperas tomadas, ainda se consulta.
+ESPERAS = 4
+PAUSA_ESPERA = 0.5
+FORA_DA_EXECUCAO = ('JANGADA_SESSAO', 'JANGADA_ISOLADO', 'JANGADA_VALIDAR_SOQUETE', 'JANGADA_RODAR_SOQUETE',
+                    'JANGADA_PERGUNTAR_SOQUETE')
 ENTRAR_E_RODAR = 'unset CDPATH; cd -- "$1" && shift && exec -- "$@"'
 
 revisao = threading.Lock()
@@ -310,21 +324,21 @@ def responder(con, sessao, validar):
 
 
 class Recusa(Exception):
-    """Pedido do jangada-rodar que não vira execução; o texto volta a quem pediu."""
+    """Pedido que não é atendido; o texto volta a quem pediu."""
 
 
-def ler_linha(con):
-    """O pedido do jangada-rodar: uma linha só, inteira em PRAZO_PEDIDO."""
+def ler_linha(con, teto=LIMITE_PEDIDO):
+    """O pedido em JSON: uma linha só, inteira em PRAZO_PEDIDO."""
     limite = time.monotonic() + PRAZO_PEDIDO
     dados = b''
     while b'\n' not in dados:
-        if len(dados) >= LIMITE_PEDIDO:
-            raise Recusa('o pedido passa de 16 KiB')
+        if len(dados) >= teto:
+            raise Recusa(f'o pedido passa de {teto // 1024} KiB')
         parte, resta = b'', limite - time.monotonic()
         if resta > 0:
             try:
                 con.settimeout(resta)
-                parte = con.recv(LIMITE_PEDIDO + 1 - len(dados))
+                parte = con.recv(teto + 1 - len(dados))
             except OSError:
                 pass
         # Também a linha completa que chegou depois do prazo é recusada.
@@ -332,8 +346,8 @@ def ler_linha(con):
             raise Recusa('pedido incompleto em 5 s')
         dados += parte
     linha, _, resto = dados.partition(b'\n')
-    if len(linha) >= LIMITE_PEDIDO:
-        raise Recusa('o pedido passa de 16 KiB')
+    if len(linha) >= teto:
+        raise Recusa(f'o pedido passa de {teto // 1024} KiB')
     if resto:
         raise Recusa('o pedido tem mais de uma linha')
     return linha
@@ -344,21 +358,26 @@ def argumento(valor):
     return isinstance(valor, str) and '\0' not in valor and not any('\ud800' <= c <= '\udfff' for c in valor)
 
 
-def conferir_pedido(linha):
-    """Devolve o pedido conferido na forma; as regras ficam para preparar."""
+def abrir_pedido(linha, campos):
+    """O objeto do pedido, com uma das ações de CAMPOS e só os campos dela."""
     try:
         pedido = politica_projeto.decodificar(linha)
     except ValueError as erro:
         raise Recusa(f'o pedido não é JSON válido: {erro}') from erro
     if type(pedido) is not dict:
         raise Recusa('o pedido não é um objeto JSON')
-    campos = {'listar': {'acao'}, 'executar': {'acao', 'id', 'args', 'cwd_rel', 'timeout_s'}}
     acao = pedido.get('acao')
     if not isinstance(acao, str) or acao not in campos:
-        raise Recusa('acao precisa ser listar ou executar')
+        raise Recusa('acao precisa ser ' + ' ou '.join(campos))
     if pedido.keys() != campos[acao]:
         raise Recusa(f'campos do pedido {acao}: ' + ', '.join(sorted(campos[acao])))
-    if acao == 'listar':
+    return pedido
+
+
+def conferir_pedido(linha):
+    """Devolve o pedido conferido na forma; as regras ficam para preparar."""
+    pedido = abrir_pedido(linha, {'listar': {'acao'}, 'executar': {'acao', 'id', 'args', 'cwd_rel', 'timeout_s'}})
+    if pedido['acao'] == 'listar':
         return pedido
     if not isinstance(pedido['id'], str):
         raise Recusa('id precisa ser texto')
@@ -567,20 +586,115 @@ class Executor:
             resposta = self.listar() if pedido['acao'] == 'listar' else self.executar(con, pedido)
         except Recusa as recusa:
             resposta = {'ok': False, 'erro': 'RECUSADO', 'motivo': str(recusa)}
-        enviar(con, json.dumps(resposta) + '\n')
-        if not resposta['ok']:
-            try:
-                con.shutdown(socket.SHUT_WR)
-            except OSError:
-                return
-            descartar_excedente(con)
+        devolver(con, resposta)
+
+
+def devolver(con, resposta):
+    enviar(con, json.dumps(resposta) + '\n')
+    if not resposta['ok']:
+        try:
+            con.shutdown(socket.SHUT_WR)
+        except OSError:
+            return
+        descartar_excedente(con)
+
+
+class Perguntas:
+    """Atende o jangada-perguntar: grava a pergunta e espera a resposta.
+
+    A resposta chega pelo arquivo, gravada pelo jangada-agentes: nada que venha
+    pelo soquete vira resposta."""
+
+    def __init__(self, estado, sessao, provedor, registro):
+        self.estado, self.sessao, self.provedor, self.registro = estado, sessao, provedor, registro
+        self.esperas = threading.BoundedSemaphore(ESPERAS)
+        self.mudanca = threading.Lock()
+
+    def marcar(self, situacao, numero='', texto=''):
+        """Leva a situação da pergunta ao registro da sessão. Falha só perde o aviso."""
+        try:
+            p = filhos.abrir(mensagens.comando_de_estado(self.estado, self.sessao, situacao, numero, texto), cwd='/')
+            return acompanhar(p, Trecho(4096), Trecho(4096), None, mensagens.PRAZO_ESTADO)[0] == 0
+        except OSError:
+            return False
+
+    def retomar(self):
+        """Na abertura, o registro da sessão volta a dizer se há pergunta aberta.
+
+        A restauração e a queda do atendente o deixam com o que havia antes."""
+        try:
+            with self.mudanca:
+                aberta = self.registro.pendente()
+                if aberta is None:
+                    self.marcar('nenhuma')
+                else:
+                    self.marcar('retomada', aberta['id'], aberta['texto'])
+        except (Encerrando, OSError, ValueError):
+            pass
+
+    def conferir(self, linha):
+        pedido = abrir_pedido(linha, {'perguntar': {'acao', 'tipo', 'texto', 'esperar_s'},
+                                      'consultar': {'acao', 'id', 'esperar_s'}})
+        if type(pedido['esperar_s']) is not int or not 0 <= pedido['esperar_s'] <= ESPERA_MAX:
+            raise Recusa(f'esperar_s precisa ser inteiro de 0 a {ESPERA_MAX}')
+        if pedido['acao'] == 'perguntar' and pedido['tipo'] not in mensagens.TIPOS:
+            raise Recusa('tipo precisa ser ' + ', '.join(mensagens.TIPOS))
+        if pedido['acao'] == 'consultar' and not isinstance(pedido['id'], str):
+            raise Recusa('id precisa ser texto')
+        return pedido
+
+    def esperar(self, con, numero, prazo):
+        """A resposta, ou None em 'resposta' se o prazo venceu com a pergunta
+        aberta. Devolve None se quem pediu desistiu: não há a quem responder."""
+        limite = time.monotonic() + prazo
+        while True:
+            _, resposta = self.registro.par(numero)
+            if resposta is not None:
+                # Quem respondeu já mudou o estado, salvo se falhou ou chegou
+                # antes de a pergunta o marcar.
+                self.marcar('respondida', numero)
+                return {'ok': True, 'id': numero, 'resposta': mensagens.mostrar_resposta(resposta)}
+            falta = limite - time.monotonic()
+            if falta <= 0:
+                return {'ok': True, 'id': numero, 'resposta': None}
+            if select.select([con], [], [], min(falta, PAUSA_ESPERA))[0]:
+                return None
+
+    def atender(self, con):
+        pedido, marcada = self.conferir(ler_linha(con, LIMITE_PERGUNTA)), True
+        if pedido['acao'] == 'perguntar':
+            with self.mudanca:
+                numero = self.registro.perguntar(self.provedor, pedido['tipo'], pedido['texto'])
+                marcada = self.marcar('aberta', numero, pedido['texto'])
+        else:
+            numero = pedido['id']
+        # Sem vaga de espera, a resposta é a situação de agora.
+        vaga = pedido['esperar_s'] > 0 and self.esperas.acquire(blocking=False)
+        try:
+            resposta = self.esperar(con, numero, pedido['esperar_s'] if vaga else 0)
+        finally:
+            if vaga:
+                self.esperas.release()
+        return resposta and dict(resposta, marcada=marcada)
+
+    def responder(self, con):
+        try:
+            resposta = self.atender(con)
+        except (Recusa, mensagens.Recusada) as recusa:
+            resposta = {'ok': False, 'erro': 'RECUSADO', 'motivo': str(recusa)}
+        except OSError:
+            resposta = {'ok': False, 'erro': 'RECUSADO', 'motivo': 'o registro de mensagens falhou; pergunte na janela'}
+        if resposta is not None:
+            devolver(con, resposta)
 
 
 def carregar(estado, sessao):
-    """Política com regras, pasta da tarefa e execução da cópia protegida.
+    """Política com regras ou mediação, pasta da tarefa, execução e provedor da
+    cópia protegida.
 
-    None se ela não é legível, não tem política ou não tem regras. Política
-    que não confere levanta ValueError: a sessão não pode abrir com ela.
+    None se ela não é legível, não tem política ou a política não pede nada ao
+    atendente. Política que não confere levanta ValueError: a sessão não pode
+    abrir com ela.
     """
     try:
         fd = os.open(os.path.join(estado, 'revisoes', sessao + '.json'),
@@ -597,13 +711,15 @@ def carregar(estado, sessao):
     if type(registro) is not dict or not politica_projeto.conferir_congelada(registro):
         return None
     politica = registro['politica_sessao']
-    if not politica['executar']:
+    if not politica['executar'] and not politica['mediacao']:
         return None
     pasta = registro.get('worktree') or registro['raiz']
     politica_projeto.exigir(argumento(pasta) and os.path.isabs(pasta) and os.path.isdir(pasta),
                             'a pasta da tarefa no registro protegido não existe')
     execucao = registro.get('execucao')
-    return politica, pasta, execucao if isinstance(execucao, str) else None
+    agente = registro.get('agente')
+    provedor = os.path.basename(agente.split(' ', 1)[0]) if isinstance(agente, str) else None
+    return politica, pasta, execucao if isinstance(execucao, str) else None, provedor
 
 
 def atender(con, vagas, funcao, *resto):
@@ -642,15 +758,19 @@ def servir(servidores, acordar, pai, marcado):
                     vagas.release()
 
 
-def encerrar(pasta, executor):
+def encerrar(pasta, executor, perguntas):
     filhos.encerrar()
     if executor is not None:
         # Quem executa só larga a vaga depois da linha do fim; tomada aqui,
         # ninguém começa outra. Sem prazo: a trava do registro cai com o
         # processo, e sair antes liberaria um registro incompleto.
         executor.ativa.acquire()
+    if perguntas is not None:
+        # As esperas caem com o processo; uma gravação em curso termina antes.
+        perguntas.registro.fila.acquire(timeout=mensagens.PRAZO_TRAVA + 1)
     for apagar, alvo in ((os.unlink, os.path.join(pasta, 'soquete')),
-                         (os.unlink, os.path.join(pasta, 'rodar.sock')), (os.rmdir, pasta)):
+                         (os.unlink, os.path.join(pasta, 'rodar.sock')),
+                         (os.unlink, os.path.join(pasta, 'perguntar.sock')), (os.rmdir, pasta)):
         try:
             apagar(alvo)
         except OSError:
@@ -670,25 +790,33 @@ def main(argumentos):
     for sinal in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sinal, lambda numero, _: marcado.append(numero))
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    executor = None
+    executor = perguntas = None
     try:
         achado = carregar(estado, sessao)
         if achado is not None:
-            politica, tarefa, execucao = achado
-            executor = Executor(os.path.join(os.path.dirname(validar), 'jangada-isolar'), politica, tarefa,
-                                Execucoes(estado, sessao, execucao))
+            politica, tarefa, execucao, provedor = achado
+            if politica['executar']:
+                executor = Executor(os.path.join(os.path.dirname(validar), 'jangada-isolar'), politica, tarefa,
+                                    Execucoes(estado, sessao, execucao))
+            if politica['mediacao']:
+                perguntas = Perguntas(estado, sessao, provedor,
+                                      mensagens.Registro(estado, sessao, execucao, criar=True))
         servidores = [(abrir_soquete(os.path.join(pasta, 'soquete')), responder, sessao, validar)]
         if executor is not None:
             servidores.append((abrir_soquete(os.path.join(pasta, 'rodar.sock')), executor.responder))
+        if perguntas is not None:
+            servidores.append((abrir_soquete(os.path.join(pasta, 'perguntar.sock')), perguntas.responder))
     except (OSError, ValueError, TypeError) as erro:
         print(str(erro).replace('\n', ' '), flush=True)
         sys.exit(1)
     print('pronto', flush=True)
     sys.stdout.close()
+    if perguntas is not None:
+        threading.Thread(target=perguntas.retomar, daemon=True).start()
     try:
         servir(servidores, acordar, pai, marcado)
     finally:
-        encerrar(pasta, executor)
+        encerrar(pasta, executor, perguntas)
 
 
 if __name__ == '__main__':

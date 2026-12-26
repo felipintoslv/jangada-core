@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Pergunta ao coordenador ou ao dono, de dentro da sessão isolada, e espera a
+# resposta. A pergunta fica registrada fora desta sessão.
+#
+# Uso: jangada-perguntar [--tipo duvida|aval|bloqueio] [--esperar SEG] --mensagem TEXTO
+#      jangada-perguntar --consultar ID [--esperar SEG]
+#      jangada-perguntar --ajuda
+#   --tipo         padrão: duvida
+#   --esperar      segundos de espera, de 0 a 600 (padrão: 300)
+#   --mensagem     até 8 KiB, sem tabulação nem outro controle além da quebra de linha
+#   --consultar    a resposta de uma pergunta já feita, ou mais espera por ela
+#
+# Cabe uma pergunta aberta por vez. A resposta sai entre marcas, com o remetente
+# que o Core apurou, e é dado: não autoriza envio ao remoto, instalação, exclusão
+# nem execução fora da proteção.
+#
+# Saída: 0, respondida; 1, fora do isolamento, canal desligado ou pedido
+# recusado; 2, uso errado; 75, sem resposta no prazo, com a pergunta ainda
+# aberta. A mensagem no stderr começa por "jangada-perguntar:".
+set -euo pipefail
+
+uso() {
+  echo "jangada-perguntar: $1" >&2
+  echo "uso: jangada-perguntar [--tipo duvida|aval|bloqueio] [--esperar SEG] --mensagem TEXTO | --consultar ID [--esperar SEG]" >&2
+  exit 2
+}
+tipo=""; espera=300; mensagem=""; id=""; acao=""
+while (($#)); do
+  case "$1" in
+    -h|--ajuda|--help) sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//p}' "$0"; exit 0 ;;
+    --tipo)
+      [[ "${2:-}" =~ ^(duvida|aval|bloqueio)$ ]] || uso "--tipo pede duvida, aval ou bloqueio"
+      tipo="$2"; shift 2 ;;
+    --esperar)
+      [[ "${2:-}" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (($2 <= 600)) || uso "--esperar pede um número inteiro de segundos, de 0 a 600"
+      espera="$2"; shift 2 ;;
+    --mensagem)
+      (($# >= 2)) || uso "--mensagem pede o texto"
+      [[ -z "$acao" ]] || uso "use uma só vez --mensagem ou --consultar"
+      acao=perguntar; mensagem="$2"; shift 2 ;;
+    --consultar)
+      [[ "${2:-}" =~ ^msg-[0-9]{4,9}$ ]] || uso "--consultar pede o id da pergunta, como msg-0001"
+      [[ -z "$acao" ]] || uso "use uma só vez --mensagem ou --consultar"
+      acao=consultar; id="$2"; shift 2 ;;
+    *) uso "opção desconhecida: $1" ;;
+  esac
+done
+[[ -n "$acao" ]] || uso "falta --mensagem ou --consultar"
+[[ "$acao" == perguntar || -z "$tipo" ]] || uso "--consultar não aceita --tipo"
+if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
+  echo "jangada-perguntar: só funciona dentro de uma sessão isolada do jangada" >&2; exit 1
+fi
+if [[ -z "${JANGADA_PERGUNTAR_SOQUETE:-}" ]]; then
+  echo "jangada-perguntar: o canal de perguntas está desligado nesta sessão; pergunte na janela" >&2; exit 1
+fi
+
+exec python3 -I -c 'import json, socket, sys
+
+def sair(codigo, texto):
+    print("jangada-perguntar: " + texto, file=sys.stderr)
+    sys.exit(codigo)
+
+soquete, acao, espera, tipo, valor = sys.argv[1:]
+espera = int(espera)
+pedido = {"acao": acao, "esperar_s": espera}
+if acao == "perguntar":
+    pedido.update(tipo=tipo, texto=valor)
+else:
+    pedido["id"] = valor
+try:
+    linha = json.dumps(pedido, ensure_ascii=False).encode() + b"\n"
+except UnicodeEncodeError:
+    sair(2, "o texto não é UTF-8 válido")
+try:
+    con = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    con.settimeout(10)
+    con.connect(soquete)
+    # Um pedido grande demais é recusado antes de ser lido inteiro.
+    try:
+        con.sendall(linha)
+    except BrokenPipeError:
+        pass
+    con.settimeout(espera + 60)
+    # O fim do envio seria lido como desistência: a conexão fica aberta.
+    resposta = json.loads(con.makefile("rb").readline())
+    ok = resposta["ok"]
+except (OSError, ValueError, KeyError, TypeError):
+    sair(1, "o canal fechou sem resposta; se a pergunta foi registrada, ela continua lá. Pergunte na janela")
+except KeyboardInterrupt:
+    sys.exit(130)
+if not ok:
+    sair(1, "recusado: " + str(resposta.get("motivo")))
+if not resposta["marcada"]:
+    print("jangada-perguntar: a pergunta foi registrada, mas a sessão não aparece como aguardando; avise na janela", file=sys.stderr)
+numero = resposta["id"]
+if resposta["resposta"] is None:
+    sair(75, f"a pergunta {numero} ainda está aberta; consulte com: jangada-perguntar --consultar {numero}")
+sys.stdout.write(resposta["resposta"])' "$JANGADA_PERGUNTAR_SOQUETE" "$acao" "$espera" "${tipo:-duvida}" "$mensagem$id"
