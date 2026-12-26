@@ -135,7 +135,8 @@ limpar_orfaos() {
   fi
   vivas="$(sessoes_vivas)"
   if ((rc == 0)); then
-    for pasta in "$JANGADA_ESTADO/sessoes"/*; do
+    # O "*" não casa com nome começado por ponto, que é nome de sessão válido.
+    for pasta in "$JANGADA_ESTADO/sessoes"/{*,.[!.]*,..?*}; do
       [[ -e "$pasta" || -L "$pasta" ]] || continue
       s="${pasta##*/}"
       if [[ "$(jangada_pasta_sessao "$s")" != "$pasta" ]]; then

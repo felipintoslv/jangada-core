@@ -167,6 +167,17 @@ conferir "a marca não vai para agentes/x.json" antiga_intacta
 dois; rm "$sessoes/x/x.json"
 rodar jangada-agentes --limpar-orfaos
 conferir "sem registro em sessoes/x, agentes/x.json é pulado" antiga_intacta
+novo_estado
+for s in .x ..a ...b; do gravar "$sessoes/$s" "$s" ORFA '{"agente": "", "dir": "/nada"}'; done
+for s in .p ..q; do gravar "$sessoes/$s" "$s" PARADA; done
+gravar "$agentes" .z ORFA '{"agente": "", "dir": "/nada"}'
+rodar jangada-agentes --limpar-orfaos
+conferir "a limpeza apaga os registros de .x, ..a e ...b" \
+  igual "$rc $(find "$sessoes" -name '*.json' -printf '%f\n' | sort | paste -sd' ')" "0 ..q.json .p.json"
+conferir "a limpeza marca .p e ..q como interrompidas" \
+  igual "$(jq -r .estado "$sessoes/.p/.p.json" "$sessoes/..q/..q.json" | paste -sd' ')" "interrompido interrompido"
+conferir "a limpeza não avisa sobre . nem .." test ! -s "$tmp/saida"
+conferir "agentes/.z.json segue fora da limpeza, como na base" test -f "$agentes/.z.json"
 
 dois '{"estado": "interrompido"}'
 rodar jangada-agentes --restaurar x
