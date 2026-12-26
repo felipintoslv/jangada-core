@@ -35,6 +35,22 @@ Coordenador, revisor, mensagem e estado são declarações graváveis.
 Nenhum desses campos comprova identidade, autoridade, aprovação ou revisão.
 A integração continua exigindo o contrato protegido existente.
 
+### Provedor único
+
+A sessão aberta com o projeto num [provedor só](../provedor-unico.md#avisos) traz a
+mais o objeto `provedor_unico`. As outras não têm o campo, e a versão segue 1.
+
+| Campo | Tipo e significado |
+|---|---|
+| `provedor` | `claude`, `codex` ou `agy`; nulo se a cópia protegida não se lê |
+| `ate` | Fim do prazo, inteiro em segundos desde 1970; nulo no mesmo caso |
+| `vale` | `true` se o modo da abertura ainda é o do projeto; `false` se venceu, foi desligado, religado ou está inválido; nulo na situação desconhecida |
+| `motivo` | Texto de até 500 caracteres; vazio quando `vale` é `true` |
+
+Ao contrário dos campos acima, este não sai do registro gravável: vem de
+`revisoes/SESSAO.json` e de `$JANGADA_CONFIG/modos/`. Cópia ilegível não recusa a
+lista. As cópias são lidas no mesmo processo Python da lista.
+
 ## Seleção e compatibilidade
 
 `nucleo/sessoes.py` concentra a seleção usada por JSON e TSV:
@@ -54,6 +70,7 @@ e relatórios `delegacao-*.json` não são carregados como sessões.
 
 `--lista` e `--lista-atualizada` continuam com seis colunas TSV:
 estado, nome, diretório, atualizado, ramo e resumo da tarefa.
+Só a linha de sessão de provedor único tem a sétima, com o texto do aviso.
 Preservam o escape HTML do ramo/resumo, primeira linha e limite de 50
 caracteres do resumo, e substituição de tabulações/quebras por espaços.
 `--waybar` mantém seu formato e contagem. A limpeza explícita e as mutações

@@ -107,6 +107,29 @@ a substituir.
 | modo vencido, desligado, religado ou inválido, ou cópia malformada | nada roda e o parecer guardado não é mostrado: código 1 e o motivo |
 | modo que deixa de valer durante a revisão | o parecer fica guardado como REVISAR, sem marca: código 1 |
 
+## Avisos
+
+O que as consultas do `jangada-agentes` mostram sai da cópia protegida e do
+registro em `modos/`. O que o agente grava em `sessoes/` ou `agentes/` não liga nem
+desliga o aviso. Elas só leem: a marca que não vale mais continua no disco.
+
+| Situação | Lista, dica da barra, monitor, seletor e `--previa` |
+|---|---|
+| o modo vale | `provedor único (agy) até 26/12/2026 18:00` |
+| vencido, desligado, religado ou inválido | `provedor único: não vale mais (MOTIVO)` |
+| cópia protegida ilegível ou incoerente | `provedor único: situação desconhecida (MOTIVO)`, só nessa sessão |
+
+O `--previa` acrescenta uma linha quando há `.unico`: `aprovada só pelo próprio
+provedor (commit ...)`, se ela é do commit do ramo, da base e do modo de agora, ou o
+aviso de que não é. A malformada conta como ausente.
+
+`--lista-json` e `--integracao-json` trazem o mesmo no objeto `provedor_unico`
+([sessões](coordenacao-central/08-consulta-sessoes.md#provedor-único),
+[prévia](coordenacao-central/11-consultas-modulos.md#provedor-único-na-prévia-da-integração)).
+Dentro do isolamento não há aviso: ali `revisoes/` não é a pasta protegida.
+
+Os [indicadores](indicadores.md) põem as rodadas dessas sessões em conta à parte.
+
 ## Quando ligar é recusado
 
 - dentro do isolamento;
@@ -152,13 +175,16 @@ ativo em JSON:
 | ausente ou vencido | `{}` | 0 |
 | inválido | motivo no stderr | 1 |
 
-Dois outros usos leem a cópia protegida da sessão e só valem fora do
+Quatro outros usos leem a cópia protegida da sessão e só valem fora do
 isolamento:
 
 - `congelado ESTADO SESSAO` imprime o provedor congelado, ou uma linha vazia;
 - `valer CONFIG ESTADO SESSAO` decide se a sessão ainda pode seguir. Imprime o
   que a cópia fixou, ou `{}` para a sessão sem o modo. Sai com 1 e o motivo se o
-  modo dela não é mais o do projeto ou se a cópia não serve.
+  modo dela não é mais o do projeto ou se a cópia não serve;
+- `situacao CONFIG ESTADO SESSAO COMMIT BASE` imprime o objeto `provedor_unico` da
+  prévia, ou `{}` para a sessão sem o modo. Não recusa a cópia ilegível;
+- `aviso`, com os mesmos argumentos, imprime o texto dos [avisos](#avisos).
 
 É inválido o registro que:
 

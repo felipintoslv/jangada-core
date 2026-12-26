@@ -35,6 +35,10 @@ O objeto JSON tem `versao: 1` e três listas:
   não entram nos totais de classificação. A aprovação dada só pelo próprio
   provedor (`aprovado_provedor_unico`) conta em `pareceres` e em `rodadas`, e
   aparece com esse nome em `ultimo_resultado`, nunca como `aprovado`.
+  As rodadas de sessão de [provedor único](provedor-unico.md) têm entrada própria
+  em `revisores`, com `provedor_unico: true`; a tarefa ganha o mesmo campo. Quem
+  soma `revisores` como revisão independente precisa pular essas entradas. O texto
+  as mostra em bloco à parte, fora dos totais.
 - `local_vs_agy`: uma entrada por papel e destino, com `chamadas`, `sucesso`,
   `recusas`, `segundos_medianos`, `tokens_entrada`, `tokens_saida`,
   `mudancas_local` e `origem: "sessao"`. Tokens sem divisão por entrada e saída
@@ -42,6 +46,12 @@ O objeto JSON tem `versao: 1` e três listas:
   da tarefa. A mudança conta tentativas que passaram pelo destino local e
   terminaram em outro destino. As delegações da tarefa também têm
   `origem: "sessao"`, pois vêm de registro gravável pelo agente.
+
+A sessão é de provedor único se a cópia protegida dela, ainda aberta, traz
+`modo_unico` ou se alguma rodada protegida tem `aprovado_provedor_unico`. A linha do
+`validar.jsonl` gravável pelo agente não muda a conta das outras. Limite: a sessão
+encerrada só com `revisar` perde a cópia, e a linha da rodada não diz o modo; as
+rodadas dela voltam para a conta comum do revisor.
 
 O medidor usa o último total do Codex e respostas únicas do Claude, identificadas
 por mensagem e pedido. Uma medição ausente retorna tokens e modelo nulos com

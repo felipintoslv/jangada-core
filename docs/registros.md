@@ -339,7 +339,8 @@ O `jangada-isolar` a oculta, então o agente isolado não lê nem grava ali.
   2): `cabeca`, `num`, `limpo`, `base`, `base_sha`, `ponto`, `candidate_sha`,
   `candidate_tree`, `reviewer`, `model`, `author`, `local_verified` e
   `independent`, sempre falso. Tem mais três, do modo congelado na cópia:
-  `provedor`, `ativacao` e `ate`. O `--integrar` não a aceita.
+  `provedor`, `ativacao` e `ate`. O `--integrar` não a aceita. O
+  `jangada-agentes` a mostra à parte ([avisos](provedor-unico.md#avisos)).
 - O `jangada-validar --metricas` lê os dois `validar.jsonl` e diz quantas
   aprovações vieram de fora.
 - O painel marca a origem `revisoes` e forma entregas próprias
@@ -562,8 +563,8 @@ Com o projeto num [provedor só](provedor-unico.md), `revisoes/SESSAO.json` ganh
 (32 dígitos hexadecimais), copiados do modo na abertura. Na mesma cópia ficam o
 autor, o revisor, a delegação e `modelos_tarefa`, todos do provedor do modo. Com
 esse campo, a restauração tira tudo da cópia e só lê `conversa` do registro que
-o agente grava. Esse registro ganha `provedor_unico`, com `provedor` e `ate`, só
-para exibição.
+o agente grava. Esse registro ganha `provedor_unico`, com `provedor` e `ate`, que
+nenhuma consulta usa: o [aviso](provedor-unico.md#avisos) sai da cópia protegida.
 Na abertura do isolamento, o atendente lê esse registro uma vez e só executa
 as regras dele (seção 14); com política que não confere, a sessão não abre.
 

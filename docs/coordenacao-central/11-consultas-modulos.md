@@ -84,6 +84,7 @@ Cada rodada tem:
 | `apontamentos` | Inteiro do campo `itens`; nulo se inválido |
 | `tokens_revisor` | Objeto com `entrada`, `saida`, `cache_lido` e `total`, cada um inteiro ou nulo; nulo quando a linha não tem o campo, gravado desde 17/10/2026 |
 | `parecer_origem` | Sempre nulo nesta versão; ver abaixo |
+| `resultado_texto` | `aprovada só pelo próprio provedor`, só na rodada protegida com `aprovado_provedor_unico`; ausente nas outras |
 
 A fonte é o `validar.jsonl` da [seção 1 dos registros](../registros.md),
 pelas regras do `jangada-indicadores`: mesmo `rotulo` e rodada válida
@@ -119,11 +120,25 @@ Nome de sessão inválido ou número errado de argumentos sai com 2 e mensagem
 curta. Outra falha sai com 1, diagnóstico e stdout vazio. A consulta não
 cria, move nem apaga nada. `testes/rodadas.py` confere esses casos.
 
+## Provedor único na prévia da integração
+
+`bin/jangada-agentes --integracao-json SESSAO` traz, só em sessão de
+[provedor único](../provedor-unico.md#avisos), o objeto `provedor_unico`: os quatro
+campos da [lista](08-consulta-sessoes.md#provedor-único) e mais dois.
+
+| Campo | Tipo e significado |
+|---|---|
+| `marca` | Conteúdo de `revisoes/validacao-SESSAO.unico`; `{}` se falta, é link ou está malformada |
+| `marca_atual` | `true` só com `vale` verdadeiro e com o commit do ramo, a base, o provedor, o modelo, `ativacao` e `ate` iguais aos de agora |
+
+`marca` e `marca_atual` do topo continuam só da `.aprovado`, que essa sessão não
+recebe: quem não conhece o campo novo vê "sem marca", não "aprovada".
+
 ## Espera do agy na lista de sessões
 
 `bin/jangada-agentes --lista-json` continua na versão 1. Uma sessão do autor
 agy pode trazer três campos a mais; sem eles no registro, a saída é igual à
-de antes, e o TSV de `--lista` nunca muda. Quem confere o conjunto exato de
+de antes, e estes campos não entram no TSV de `--lista`. Quem confere o conjunto exato de
 campos precisa aceitá-los.
 
 | Campo | Tipo e significado |
