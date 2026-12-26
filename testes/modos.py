@@ -684,7 +684,7 @@ class Congelado(Pasta):
     def copia(self, sessao='app--x', modo=None, **campos):
         modo = modo or self.modo()
         dados = dict(sessao=sessao, raiz=str(self.projeto), worktree='/w', ramo='agente/x', agente='claude',
-                     revisor='claude', delegar='claude', modelos_tarefa=modos.par_unico('claude'),
+                     revisor='claude', delegar='claude', modelos_tarefa=modos.par_do_modo('claude'),
                      modo_unico={c: modo[c] for c in ('provedor', 'ate', 'ativacao')})
         dados.update(campos)
         (self.estado / f'revisoes/{sessao}.json').write_text(json.dumps(dados))
@@ -727,7 +727,7 @@ class Congelado(Pasta):
             with self.subTest(sessao), self.assertRaises(ValueError):
                 modos.congelado(self.estado, sessao)
         for campos in (dict(delegar='agy'), dict(revisor='codex'), dict(conta_agy='c'), dict(perfil=1),
-                       dict(modelos_tarefa=modos.par_unico('agy'))):
+                       dict(modelos_tarefa=modos.par_do_modo('agy'))):
             with self.subTest(campos):
                 self.copia(**campos)
                 with self.assertRaisesRegex(ValueError, 'não serve'):

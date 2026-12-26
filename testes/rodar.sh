@@ -207,10 +207,14 @@ grupo_sessao() {
   gravar_registro "$estado/revisoes/v.json" "$wt" '[]'
   gravar_registro "$estado/revisoes/n.json" "$wt" '[]' 'del(.politica_sessao, .politica_sha256)'
   echo '{' >"$estado/revisoes/i.json"
-  for s in v n i; do
+  for s in v n; do
     sessao "$s" bash -c "$mostra" >"$tmp/s.out" 2>/dev/null
     conferir "sessão: registro $s, sem regras, abre só com a revisão" grep -qx "nenhum /tmp/.jangada-atendente/soquete" "$tmp/s.out"
   done
+  sessao i bash -c "$mostra" >"$tmp/s.out" 2>"$tmp/s.err"; rc=$?
+  conferir "sessão: registro i, ilegível, não abre" \
+    bash -c '[ "$1" = 1 ] && [ ! -s "$2" ] && grep -q "a cópia protegida da sessão i não serve" "$3" && grep -q "Nada foi aberto" "$3"' \
+    _ "$rc" "$tmp/s.out" "$tmp/s.err"
   conferir "sessão: sem regras não há registro nem trava" \
     bash -c '! ls "$1"/execucoes-[vni].jsonl "$1"/travas-rodar/[vni].lock' _ "$estado/revisoes"
   mkdir "$t/core"; cp -a "$tmp/core/." "$t/core/"; rm "$t/core/nucleo"; mkdir "$t/core/nucleo"

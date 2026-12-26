@@ -549,6 +549,33 @@ class SemModo(Teste):
                 self.assertEqual(antes, depois)
 
 
+    def test_core_incompleto_so_recusa_a_sessao_do_modo(self):
+        """Falta de delegacao/modelos.py ou de nucleo/ não alcança quem abriu sem o modo."""
+        def caso(falta, modo):
+            nucleo = self.pasta / f'parcial-{falta.replace("/", "-")}-{modo}' / 'real'
+            shutil.copytree(self.real, nucleo, symlinks=True)
+            shutil.copytree(self.novo.parent / 'bin', nucleo.parent / 'bin')
+            alvo = nucleo / falta
+            shutil.rmtree(alvo) if alvo.is_dir() else alvo.unlink()
+            m = self.mundo(nucleo)
+            copia = {'sessao': 'app--t', 'raiz': str(m.raiz), 'worktree': '', 'agente': 'agy'}
+            if modo:
+                copia.update(revisor='agy', delegar='nativo', modo_unico={'provedor': 'agy', 'ate': 9999999999,
+                                                                          'ativacao': 'a' * 32})
+            sessao = {'JANGADA_SESSAO': 'app--t'}
+            # Os dados do próprio agy sempre dependeram de nucleo/.
+            comando = 'true' if falta == 'nucleo' else 'agy'
+            return [self.mostrar(nucleo, m, ['--', comando], c, sessao) for c in (copia, {**copia, 'sessao': 'app--u'})]
+        casos = list(itertools.product(('delegacao', 'delegacao/modelos.py', 'nucleo/modos.py', 'nucleo'), (False, True)))
+        for (falta, modo), saidas in em_paralelo(caso, casos):
+            for i, (rc, saida, erro) in enumerate(saidas):
+                with self.subTest(falta=falta, modo=modo, outra=bool(i)):
+                    self.assertEqual((rc, bool(saida)), (1, False) if modo else (0, True), erro)
+                    if modo and not i:
+                        self.assertIn('modelos.py' if 'delegacao' in falta else 'nucleo/modos.py', erro)
+                        self.assertIn('Nada foi aberto', erro)
+
+
 class Restauracao(Teste):
     def aberta(self, provedor='agy', perfil=False):
         m = self.mundo()
@@ -652,6 +679,24 @@ class Restauracao(Teste):
         m.arquivo('copia').symlink_to(m.tmp / 'fora.json')
         self.assertEqual(m.restaurar(), 1, m.saida)
         self.assertIsNone(m.tmux)
+
+    def test_core_sem_os_arquivos_do_modo(self):
+        def caso(falta, modo):
+            nucleo = self.pasta / f'reabre-{falta.replace("/", "-")}-{modo}' / 'core'
+            shutil.copytree(self.novo, nucleo, symlinks=True)
+            self.falsificar(nucleo.parent)
+            m = self.mundo(nucleo)
+            if modo:
+                m.modo('claude')
+            self.assertEqual(m.abrir('--agente', 'claude'), 0, m.saida)
+            (nucleo / falta).unlink()
+            return m, m.restaurar()
+        casos = list(itertools.product(('delegacao/modelos.py', 'nucleo/modos.py'), (False, True)))
+        for (falta, modo), (m, rc) in em_paralelo(caso, casos):
+            with self.subTest(falta=falta, modo=modo):
+                self.assertEqual((rc, m.tmux is None), (1, True) if modo else (0, False), m.saida)
+                if modo:
+                    self.assertIn(falta, m.saida)
 
     def test_sem_copia_segue_o_contrato_anterior(self):
         m = self.aberta('claude')

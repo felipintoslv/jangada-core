@@ -24,10 +24,8 @@ import termios
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-sys.path.append(os.path.join(os.path.dirname(sys.path[0]), 'delegacao'))
 
 from hook_agy import isolado, limpar  # noqa: E402
-from modelos import par_unico  # noqa: E402
 import pasta_sessao  # noqa: E402
 from politica import LIMITE, NOME, campos, decodificar, exigir, seguro, texto  # noqa: E402
 
@@ -50,6 +48,10 @@ CLAUDE_VERSAO = re.compile(r'/claude/versions/[^/]+$')
 
 class Uso(ValueError):
     """Argumento inválido: sai com 2."""
+
+
+class Incompleto(ValueError):
+    """Falta um arquivo do Core, e não um dado da sessão."""
 
 
 def conferir(modo, raiz, agora):
@@ -145,8 +147,20 @@ def ler_copia(estado, sessao):
             return None
     copia = decodificar(bruto.encode())
     exigir(type(copia) is dict, 'o registro não é objeto JSON')
-    exigir(copia.get('sessao') in (None, '', sessao), 'o registro é de outra sessão')
     return copia
+
+
+def par_do_modo(provedor):
+    """Par de modelos do provedor. Fica em delegacao/, que só a sessão do modo exige."""
+    pasta = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'delegacao')
+    if pasta not in sys.path:
+        sys.path.append(pasta)
+    try:
+        from modelos import par_unico
+    except ImportError as erro:
+        raise Incompleto(f'falta {pasta}/modelos.py nesta instalação, e sem ele a sessão de um provedor só não '
+                         f'abre ({erro})') from erro
+    return par_unico(provedor)
 
 
 def congelado(estado, sessao):
@@ -165,13 +179,13 @@ def congelado(estado, sessao):
         exigir(type(modo['ate']) is int and modo['ate'] > 0, 'modo_unico com ate inválido')
         exigir(isinstance(modo['ativacao'], str) and ATIVACAO.fullmatch(modo['ativacao']),
                'modo_unico com ativacao inválida')
-        exigir(copia.get('sessao') == sessao, 'o registro não diz de que sessão é')
+        exigir(copia.get('sessao') == sessao, 'o registro não é dessa sessão')
         agente = copia.get('agente')
         exigir(texto(agente) and not re.search(r'\s', agente) and os.path.basename(agente) == provedor,
                'autor diferente do provedor do modo')
         exigir(copia.get('revisor') == provedor, 'revisor diferente do provedor do modo')
         exigir(copia.get('delegar') in DELEGACOES[provedor], 'delegação fora do provedor do modo')
-        exigir(copia.get('modelos_tarefa') == par_unico(provedor), 'modelos diferentes do par do modo')
+        exigir(copia.get('modelos_tarefa') == par_do_modo(provedor), 'modelos diferentes do par do modo')
         textos = {chave: '' if copia.get(chave) is None else copia[chave]
                   for chave in ('perfil', 'worktree', 'ramo', 'conta_agy')}
         exigir(all(texto(v) for v in textos.values()), 'campo de texto inválido')
@@ -179,6 +193,8 @@ def congelado(estado, sessao):
         raiz = copia.get('raiz')
         exigir(texto(raiz) and os.path.isabs(raiz), 'raiz inválida')
         exigir(not textos['worktree'] or os.path.isabs(textos['worktree']), 'worktree inválido')
+    except Incompleto:
+        raise
     except (OSError, ValueError, TypeError, RecursionError) as erro:
         raise ValueError(f'a cópia protegida da sessão {limpar(str(sessao))} não serve: {erro}') from erro
     return dict(modo, sessao=sessao, agente=agente, revisor=provedor, delegar=copia['delegar'],

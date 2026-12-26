@@ -538,8 +538,9 @@ do registro protegido, nos três provedores. O provedor e o perfil também
 precisam coincidir; perfil ausente equivale a vazio. Não relê a configuração de
 projeto nem aceita política da cópia gravável em `agentes/`.
 Registro protegido ausente segue a restauração anterior, sem aplicar política.
-Ilegível, simbólico, não regular, maior que 1 MiB, com JSON inválido ou de outra
-sessão, ele recusa a restauração e a abertura do isolamento.
+Ilegível, simbólico, não regular, maior que 1 MiB ou com JSON inválido, ele
+recusa a restauração e a abertura do isolamento. O nome de outra sessão no campo
+`sessao` só recusa quando a cópia traz `modo_unico`.
 
 Com o projeto num [provedor só](provedor-unico.md), `revisoes/SESSAO.json` ganha
 `modo_unico`, um objeto com `provedor`, `ate` (segundos desde 1970) e `ativacao`

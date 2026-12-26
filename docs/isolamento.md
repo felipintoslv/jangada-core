@@ -288,8 +288,9 @@ provedor congelado em `revisoes/SESSAO.json` é concedido:
   cópias `~/.claude.json*`.
 
 A cópia só é lida fora do isolamento, pela marca montada: dentro, `revisoes/` é
-uma pasta vazia que o agente grava. Cópia ilegível, de outra sessão ou com
-`modo_unico` malformado recusa a abertura. Antes de a cópia existir, o
+uma pasta vazia que o agente grava. Cópia ilegível recusa a abertura, e também a
+que traz `modo_unico` malformado ou de outra sessão. Só a sessão do modo usa
+`nucleo/modos.py` e `delegacao/modelos.py`: sem eles, as outras abrem. Antes de a cópia existir, o
 `jangada-agente` passa o provedor em `JANGADA_ISOLAR_UNICO` às consultas da
 abertura; a variável só restringe.
 

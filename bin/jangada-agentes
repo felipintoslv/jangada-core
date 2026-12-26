@@ -632,10 +632,13 @@ finally:os.close(df)
   # Sessão aberta com o projeto num provedor só: tudo o que a reabre sai da cópia
   # protegida, e do registro do agente só o id da conversa. No isolamento a
   # cópia não é visível.
-  local unico='{}'
+  local unico='{}' com_modo=""
   if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
+    com_modo="$(jangada_copia_com_modo "$s" 8<&-)" || { echo "$s: nada foi executado" >&2; return 1; }
+  fi
+  if [[ -n "$com_modo" ]]; then
     unico="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" valer "$JANGADA_CONFIG" "$JANGADA_ESTADO" "$s" 8<&-)" \
-      || { echo "$s: nada foi executado" >&2; return 1; }
+      && [[ "$unico" != '{}' ]] || { echo "$s: nada foi executado" >&2; return 1; }
   fi
   restauravel "$registro" "$s" \
     || { echo "$s não pode ser restaurada (ciclo em par, ou pasta ausente)" >&2; return 1; }

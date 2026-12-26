@@ -212,6 +212,38 @@ jangada_delegacao() {
 # shellcheck disable=SC2034 # lida por quem carrega este arquivo
 JANGADA_AMBIENTE_UNICO='^JANGADA_(SESSAO|ISOLADO|ISOLAR_UNICO|ISOLAR_PROVEDORES|AGY_CONTA|(AUTOR|VALIDAR)_(MODELO|ESFORCO))='
 
+# Imprime 1 se a cópia protegida da sessão traz modo_unico, e nada se não traz ou
+# se não há cópia. Sai com 1 e o motivo quando a cópia não se lê, com as regras de
+# ler_copia em nucleo/modos.py. Não usa nenhum arquivo do Core: a sessão sem o
+# modo tem de abrir também numa instalação incompleta.
+jangada_copia_com_modo() { # SESSAO
+  python3 -I -c 'import json, os, stat, sys
+estado, sessao = sys.argv[1:]
+def objeto(pares):
+    if len(dict(pares)) != len(pares):
+        raise ValueError("chave repetida")
+    return dict(pares)
+def constante(valor):
+    raise ValueError("valor inválido: " + valor)
+try:
+    try:
+        pasta = os.open(os.path.realpath(estado) + "/revisoes", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.open(sessao + ".json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=pasta)
+    except FileNotFoundError:
+        sys.exit(0)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 1048576:
+        raise ValueError("precisa ser arquivo regular, com uma ligação e até 1 MiB")
+    with open(fd, encoding="utf-8") as arquivo:
+        copia = json.loads(arquivo.read(), object_pairs_hook=objeto, parse_constant=constante)
+    if type(copia) is not dict:
+        raise ValueError("não é objeto JSON")
+except (OSError, ValueError, RecursionError) as erro:
+    sys.exit(f"a cópia protegida da sessão {sessao} não serve: {erro}")
+if "modo_unico" in copia:
+    print(1)' "$JANGADA_ESTADO" "$1"
+}
+
 # Destino dos subagentes com o projeto num provedor só: o do próprio provedor
 # (Codex não tem) ou o modelo local. Sai com 1 quando VALOR pede outro e imprime,
 # do mesmo jeito, o destino que vale no lugar.

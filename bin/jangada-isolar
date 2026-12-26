@@ -157,7 +157,10 @@ unico=""
 if ((!p3)) && [[ "$perfil" == agente || "$perfil" == implementacao ]] && ! JANGADA_ISOLADO=1 ja_isolado; then
   # Nome inválido não tem cópia e é recusado adiante, com os registros.
   if [[ "${JANGADA_SESSAO:-}" =~ ^[A-Za-z0-9_.-]{1,255}$ && "$JANGADA_SESSAO" != . && "$JANGADA_SESSAO" != .. ]]; then
-    unico="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" congelado "$JANGADA_ESTADO" "$JANGADA_SESSAO")" \
+    { com_modo="$(jangada_copia_com_modo "$JANGADA_SESSAO")" \
+        && { [[ -z "$com_modo" ]] \
+          || { unico="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" congelado "$JANGADA_ESTADO" "$JANGADA_SESSAO")" \
+            && [[ -n "$unico" ]]; }; }; } \
       || { echo "jangada-isolar: sem registro protegido confiável da sessão $JANGADA_SESSAO. Nada foi aberto." >&2; exit 1; }
   fi
   case "${JANGADA_ISOLAR_UNICO:-}" in
