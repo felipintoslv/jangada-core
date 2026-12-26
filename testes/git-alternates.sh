@@ -141,7 +141,7 @@ rm -f "$c/outra"
 while IFS='|' read -r d comando; do
   refazer
   bash -c "$comando"
-  isolar_recusa "$d" "é link para"
+  isolar_recusa "$d" "sem seguir link"
   conferir "$d: recusa também sem a busca de links do isolamento" \
     bash -c 'source "$1/bin/jangada-config"; ! jangada_clone_alternates "$2" "$3" && [ -n "$JANGADA_GIT_MOTIVO" ]' _ "$repo_jangada" "$c" "$proj"
   rm -rf "$c/.git/objects/info"
@@ -227,6 +227,159 @@ fim "$s"; rc=$?
 rm "$tmp/ao-matar"
 conferir "troca antes do kill-session: encerramento bloqueado ($rc)" bash -c '[ "$1" = 1 ] && grep -q "encerramento bloqueado: a sessão parou" "$2"' _ "$rc" "$tmp/saida"
 conferir "troca antes do kill-session: clone e cópia mantidos" test -d "$c/.git" -a -e "$copia"
+
+echo "== FIFO adiante na cadeia"
+# O alternates é regular e leva, em um ou mais passos, a um FIFO: nenhum git pode
+# rodar na pasta antes da conferência. cadeia N ARQUIVO deixa o FIFO no nível N
+# (o próprio ARQUIVO é o nível 0) e mostra a primeira pasta citada.
+cadeia() {
+  local n="$1" arquivo="$2" base i
+  base="$(mktemp -d "$tmp/cadeia.XXXXXX")"
+  for ((i = 1; i <= n; i++)); do
+    mkdir -p "$base/$i/objects/info"
+    rm -f "$arquivo"; echo "$base/$i/objects" >"$arquivo"
+    arquivo="$base/$i/objects/info/alternates"
+  done
+  mkfifo "$arquivo"
+}
+# Roda COMANDO em segundo plano, a partir de PASTA. Vale a saída com o código
+# e o texto pedidos, em menos de 6 s dos 8 do prazo.
+lancados=0
+lancar() { # descrição, pasta, código, texto, comando...
+  local d="$1" pasta="$2" codigo="$3" texto="$4" n=$((++lancados)); shift 4
+  (
+    cd "$pasta" || exit 1
+    antes="${EPOCHREALTIME//[!0-9]/}"
+    timeout 8 "$@" <<<s >"$tmp/lancado.$n" 2>&1; rc=$?
+    ms=$(((${EPOCHREALTIME//[!0-9]/} - antes) / 1000))
+    if ((rc == codigo && ms < 6000)) && { [[ -z "$texto" ]] || grep -qF -- "$texto" "$tmp/lancado.$n"; }; then
+      echo "ok    $d ($rc)"
+    else
+      echo "FALHA $d ($rc em $ms ms): $(head -c 300 "$tmp/lancado.$n")"
+    fi
+  ) >"$tmp/resultado.$n" 2>&1 &
+}
+recolher() {
+  local n
+  wait
+  for ((n = 1; n <= lancados; n++)); do
+    cat "$tmp/resultado.$n"
+    grep -q '^ok ' "$tmp/resultado.$n" || falhas=$((falhas + 1))
+  done
+  lancados=0
+}
+b="$repo_jangada/bin"
+# Um clone ou repositório por comando: nenhum depende do que outro fez.
+comandos_do_clone() { # rótulo, nome, comando que põe o FIFO
+  local d="$1" n="$2" por="$3" texto="$4" comando
+  for comando in isolar mostrar validar validar-aqui atendido fim integrar restaurar reaproveitar projeto; do
+    clone_novo "$n-$comando"
+    "$por" "$alt"
+    case "$comando" in
+      isolar) lancar "$d: jangada-isolar" "$c" 1 "$texto" "$b/jangada-isolar" -- true ;;
+      mostrar) lancar "$d: jangada-isolar --mostrar" "$c" 1 "$texto" "$b/jangada-isolar" --mostrar -- true ;;
+      validar) lancar "$d: jangada-validar PASTA" / 1 "$texto" "$b/jangada-validar" --base main "$c" ;;
+      validar-aqui) lancar "$d: jangada-validar na pasta" "$c" 1 "$texto" "$b/jangada-validar" --base main ;;
+      atendido) lancar "$d: jangada-validar do atendente" / 1 "$texto" env JANGADA_SESSAO="$s" "$b/jangada-validar" --atendido "$cabeca" ;;
+      fim) lancar "$d: jangada-agente-fim" "$c" 1 "$texto" "$b/jangada-agente-fim" "$s" ;;
+      integrar) lancar "$d: jangada-agente-fim --integrar" "$c" 1 "$texto" "$b/jangada-agente-fim" --integrar "$s" ;;
+      restaurar) lancar "$d: jangada-agentes --restaurar" "$c" 1 "$texto" "$b/jangada-agentes" --restaurar "$s" ;;
+      reaproveitar)
+        rm "$estado/agentes/$s.json"
+        lancar "$d: jangada-agente reaproveita" "$c" 1 "$texto" "$b/jangada-agente" --agente claude --projeto "$proj" --nome "$n-$comando" ;;
+      projeto) lancar "$d: jangada-agente --projeto" "$c" 1 "$texto" "$b/jangada-agente" --agente claude --projeto "$c" --direto ;;
+    esac
+  done
+}
+nivel_1() { cadeia 1 "$1"; }
+nivel_2() { cadeia 2 "$1"; }
+nivel_6() { cadeia 6 "$1"; }
+rm -f "$tmp/tmux-aberto" "$tmp/chamados"
+comandos_do_clone "clone, FIFO no nível 1" n1 nivel_1 "não tem o conteúdo que a criação do clone gravou"
+recolher
+comandos_do_clone "clone, FIFO no nível 2" n2 nivel_2 "não tem o conteúdo que a criação do clone gravou"
+recolher
+# O jangada-config carregado e o encerramento de outra sessão não dependem da
+# pasta em que o usuário está.
+clone_novo preso; preso="$c"; cadeia 1 "$alt"
+lancar "pasta atual presa: jangada-config carrega" "$preso" 0 "" bash -c 'source "$1/jangada-config"' _ "$b"
+clone_novo solto
+# Numa sessão isolada o Core não arquiva: o encerramento chega até ele e para.
+encerra=0; encerrou="clone removido: $c"; direto_encerrou=""
+if sem_autoridade; then encerra=1; encerrou=AUTORIZACAO_RECUSADA; direto_encerrou=AUTORIZACAO_RECUSADA; fi
+lancar "pasta atual presa: outra sessão encerra" "$preso" "$encerra" "$encerrou" "$b/jangada-agente-fim" "$s"
+recolher
+
+for nivel in 1 2 6; do
+  d="direto, FIFO no nível $nivel"
+  for comando in isolar mostrar validar validar-aqui atendido restaurar projeto fim; do
+    r="$casa/projetos/d$nivel-$comando"; s="d$nivel-$comando"
+    repositorio "$r"; cabeca="$(git -C "$r" rev-parse HEAD)"
+    jq -n --arg s "$s" --arg r "$r" '{sessao: $s, raiz: $r, worktree: "", ramo: "main", base: "main", agente: "claude"}' >"$estado/revisoes/$s.json"
+    jq '.ramo = "" | .base = "" | . + {dir: .raiz, estado: "encerrado"}' "$estado/revisoes/$s.json" >"$estado/agentes/$s.json"
+    [[ "$comando" == atendido ]] || cp "$estado/agentes/$s.json" "$estado/revisoes/$s.json"
+    "nivel_$nivel" "$r/.git/objects/info/alternates"
+    texto="não é arquivo regular"
+    case "$comando" in
+      isolar) lancar "$d: jangada-isolar" "$r" 1 "$texto" "$b/jangada-isolar" -- true ;;
+      mostrar) lancar "$d: jangada-isolar --mostrar" "$r" 1 "$texto" "$b/jangada-isolar" --mostrar -- true ;;
+      validar) lancar "$d: jangada-validar PASTA" / 1 "$texto" "$b/jangada-validar" --base main "$r" ;;
+      validar-aqui) lancar "$d: jangada-validar na pasta" "$r" 1 "$texto" "$b/jangada-validar" --base main ;;
+      atendido) lancar "$d: jangada-validar do atendente" / 1 "$texto" env JANGADA_SESSAO="$s" "$b/jangada-validar" --atendido "$cabeca" ;;
+      restaurar) lancar "$d: jangada-agentes --restaurar" "$r" 1 "$texto" "$b/jangada-agentes" --restaurar "$s" ;;
+      projeto) lancar "$d: jangada-agente --projeto" "$r" 1 "$texto" "$b/jangada-agente" --agente claude --projeto "$r" --direto ;;
+      # Sem ramo nem pasta de sessão, o encerramento não roda git no repositório.
+      fim) lancar "$d: jangada-agente-fim encerra" "$r" "$encerra" "$direto_encerrou" "$b/jangada-agente-fim" "$s" ;;
+    esac
+  done
+  recolher
+done
+# A raiz é do dono, mas uma sessão direta nela também grava no .git.
+repositorio "$casa/projetos/raiz-presa"
+for n in isolar validar fim; do sessao "$n" "$casa/projetos/raiz-presa" 2>"$tmp/saida"; done
+nivel_2 "$casa/projetos/raiz-presa/.git/objects/info/alternates"
+r="$wts/raiz-presa"
+lancar "raiz com FIFO no nível 2: jangada-isolar" "$r/isolar" 1 "a raiz do clone" "$b/jangada-isolar" -- true
+lancar "raiz com FIFO no nível 2: jangada-validar" / 1 "a raiz do clone" "$b/jangada-validar" --base main "$r/validar"
+lancar "raiz com FIFO no nível 2: jangada-agente-fim" / 1 "não é arquivo regular" "$b/jangada-agente-fim" raiz-presa--fim
+recolher
+conferir "FIFO adiante na cadeia: nenhuma sessão aberta e nenhum revisor chamado" \
+  bash -c '[ ! -e "$1" ] && ! grep -qxE "claude|agy|codex" "$2" 2>/dev/null' _ "$tmp/tmux-aberto" "$tmp/chamados"
+
+echo "== caminhos por onde o git chega ao alternates"
+# Um caso por linha: 0 passa e 1 recusa, descrição e comando, em $r com o FIFO
+# em $f/info/alternates.
+while IFS='|' read -r esperado d comando; do
+  r="$(mktemp -d "$tmp/caminho.XXXXXX")/r"; f="${r%/r}/f/objects"
+  repositorio "$r"; mkdir -p "$f/info"; mkfifo "$f/info/alternates"
+  r="$r" f="$f" bash -c "a=\"\$r/.git/objects/info/alternates\"; $comando"
+  timeout 5 bash -c 'source "$1/jangada-config"; jangada_alternates_regular "$2" || { echo "$JANGADA_ALTERNATES_MOTIVO"; exit 1; }' _ "$b" "$r" >"$tmp/saida" 2>&1; rc=$?
+  conferir "$d ($rc)" test "$rc" = "$esperado"
+  # O git é a referência: trava onde se recusa e passa onde se aceita.
+  timeout 1 git -C "$r" rev-parse HEAD >/dev/null 2>&1; rc=$?
+  conferir "$d: o git confirma ($rc)" test "$((rc == 124))" = "$esperado"
+done <<'CASOS'
+0|sem alternates|:
+0|pasta que não existe|echo /nao/existe/objects >"$a"
+0|pasta sem alternates|mkdir -p "$r/x/objects"; echo "$r/x/objects" >"$a"
+0|FIFO só num comentário|echo "#$f" >"$a"
+0|cadeia em círculo|echo "$r/.git/objects" >"$a"
+1|relativo|echo "../../../f/objects" >"$a"
+1|entre aspas, com escape|printf '"%s"\n' "${f/objects/obj\\145cts}" >"$a"
+1|depois de aspas na mesma linha|printf '"/x"\n%s\n' "$f" >"$a"
+1|segunda linha, sem quebra no fim|printf '/x\n%s' "$f" >"$a"
+1|link para a pasta|ln -s "$f" "$r/objects"; echo "$r/objects" >"$a"
+1|.git arquivo|mv "$r/.git" "$r/g"; echo "gitdir: g" >"$r/.git"; echo "$f" >"$r/g/objects/info/alternates"
+1|commondir|mkdir "$r/.git/k"; mv "$r/.git/objects" "$r/.git/refs" "$r/.git/config" "$r/.git/k/"; echo k >"$r/.git/commondir"; echo "$f" >"$r/.git/k/objects/info/alternates"
+1|commondir que é FIFO|mkfifo "$r/.git/commondir"
+1|bare na própria pasta|cp -R "$r/.git/." "$r/"; rm "$r/.git/HEAD"; echo "$f" >"$r/objects/info/alternates"
+CASOS
+for n in 6 7; do
+  r="$(mktemp -d "$tmp/caminho.XXXXXX")/r"; repositorio "$r"; cadeia "$n" "$r/.git/objects/info/alternates"
+  timeout 1 git -C "$r" rev-parse HEAD >/dev/null 2>&1; rc=$?
+  bash -c 'source "$1/jangada-config"; jangada_alternates_regular "$2"' _ "$b" "$r"
+  conferir "nível $n: a conferência acompanha o git" test "$?" = "$((rc == 124))" -a "$((rc == 124))" = "$((n == 6))"
+done
 
 echo "== raiz que já empresta objetos"
 emprestada="$casa/projetos/emprestada"
