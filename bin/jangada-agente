@@ -460,18 +460,33 @@ ler_modo() { # REPO RAIZ
   modos ler "$JANGADA_CONFIG" "$1" "$2" 2>&1
 }
 
-# Lê o modo do projeto e recusa a pasta que é outra árvore de um projeto que o
-# tem ligado. Pasta que não passa na conferência fica para a recusa de sempre.
-carregar_modo() {
-  local ativos outra comum principal clone=""
-  # Sem a lista, "-" conta como registro inválido, e quem recusa é o ler.
-  ativos="$(modos ativos "$JANGADA_CONFIG")" || ativos=-
-  [[ -n "$ativos" ]] || return 0
-  escolher_projeto
-  [[ -d "$projeto" ]] || return 0
-  projeto="$(realpath "$projeto")"
-  localizar_projeto || return 0
-  clone="$JANGADA_CLONE_RAIZ"
+# Raízes com o modo ligado, e "-" por registro inválido. Sem a lista, "-" também:
+# quem recusa é o ler. Nada dentro do isolamento ou sem a pasta modos/.
+modos_ativos() {
+  local lista
+  [[ -z "${JANGADA_ISOLADO:-}" ]] || return 0
+  [[ -e "$JANGADA_CONFIG/modos" || -L "$JANGADA_CONFIG/modos" ]] || return 0
+  lista="$(modos ativos "$JANGADA_CONFIG")" || lista=-
+  printf '%s' "$lista"
+}
+
+# Decide o modo de $projeto: imprime o registro ativo, ou {}, e na linha seguinte
+# ":" e a recusa, se houver, inclusive a da pasta que é outra árvore de um projeto
+# com o modo ligado. Sai com 1 e o motivo quando a pasta não passa na conferência ou não
+# é mais da RAIZ dada. Roda em subshell para não mudar projeto, raiz nem repo.
+decidir_modo() ( # [RAIZ]
+  modo='{}'; modo_recusa=""
+  ativos="$(modos_ativos)"
+  if [[ -n "$ativos" ]]; then
+    localizar_projeto || { printf '%s' "$JANGADA_GIT_MOTIVO"; exit 1; }
+    [[ -z "${1:-}" || "$raiz" == "$1" ]] || { printf '%s' "$projeto não é mais do repositório $1"; exit 1; }
+    ler_decisao
+  fi
+  printf '%s\n:%s' "$modo" "$modo_recusa"
+)
+# Parte de decidir_modo, com as variáveis dele.
+ler_decisao() {
+  local outra comum principal="" clone="$JANGADA_CLONE_RAIZ"
   if ! modo="$(ler_modo "$repo" "$raiz")"; then
     modo_recusar "o modo de provedor único de $raiz está inválido (${modo#jangada-modo: }); $modo_dica"
     modo='{}'
@@ -487,8 +502,6 @@ carregar_modo() {
     principal="$clone"
   elif [[ "$JANGADA_GIT_DIR" != "$comum" && "$comum" == */.git ]]; then
     principal="${comum%/.git}"
-  else
-    principal=""
   fi
   while IFS= read -r outra; do
     [[ "$outra" != - && "$outra" != "$raiz" && -d "$outra" ]] || continue
@@ -503,6 +516,35 @@ carregar_modo() {
     ler_modo "$repo" "$principal" >/dev/null \
       || modo_recusar "$raiz é worktree ou clone de $principal, cujo modo de provedor único está inválido; $modo_dica"
   fi
+}
+
+# Primeira decisão. Pasta que não passa na conferência fica para a recusa de
+# sempre.
+carregar_modo() {
+  local decisao
+  [[ -n "$(modos_ativos)" ]] || return 0
+  escolher_projeto
+  [[ -d "$projeto" ]] || return 0
+  projeto="$(realpath "$projeto")"
+  decisao="$(decidir_modo)" || return 0
+  modo="${decisao%%$'\n'*}"
+  modo_recusa="${decisao#*$'\n':}"
+}
+
+# Refaz a decisão e recusa qualquer diferença da primeira: as perguntas e o
+# preparo esperam, e o modo pode mudar no meio. DESFECHO diz o que ficou no disco.
+conferir_modo() { # DESFECHO
+  local decisao motivo=""
+  if ! decisao="$(decidir_modo "$raiz")"; then
+    motivo="$decisao"
+  elif [[ -n "${decisao#*$'\n':}" ]]; then
+    motivo="${decisao#*$'\n':}"
+  elif [[ "${decisao%%$'\n'*}" != "$modo" ]]; then
+    motivo="o modo de provedor único de $raiz mudou durante a abertura; repita o comando"
+  fi
+  [[ -n "$motivo" ]] || return 0
+  echo "jangada-agente: $motivo. $1" >&2
+  return 1
 }
 
 # Escolhas da sessão no modo: o que a linha de comando pede de outro provedor ou
@@ -584,7 +626,7 @@ done
 args_modelos="$JANGADA_AGENTE_ARGS"
 [[ -z "$perfil" ]] || args_modelos="${PERFIL_ARGS:-}"
 modelos_tarefa='{}'
-[[ -n "${JANGADA_ISOLADO:-}" || ! ( -e "$JANGADA_CONFIG/modos" || -L "$JANGADA_CONFIG/modos" ) ]] || carregar_modo
+carregar_modo
 if [[ "$modo" != '{}' ]]; then
   aplicar_modo
 elif [[ -z "$modo_recusa" ]]; then
@@ -702,12 +744,7 @@ else
     echo 'política de projeto exige abertura pelo controlador fora do isolamento' >&2
     exit 1
   fi
-  # As perguntas acima esperam o dono, e o modo pode ter mudado no meio.
-  if [[ -z "${JANGADA_ISOLADO:-}" && ( "$modo" != '{}' || -e "$JANGADA_CONFIG/modos" ) ]] \
-     && [[ "$(ler_modo "$repo" "$raiz")" != "$modo" ]]; then
-    echo "jangada-agente: o modo de provedor único de $raiz mudou durante a abertura; repita o comando. Nada foi criado." >&2
-    exit 1
-  fi
+  conferir_modo "Nada foi criado." || exit 1
   for v in "${modo_avisos[@]}"; do echo "aviso: $v" >&2; done
 fi
 
@@ -1413,6 +1450,12 @@ if ((sessao_nova)); then
     fi
   }
   abertura_rc=0
+  # De novo, porque a escolha do ramo e a confiança do agy também perguntam, e o
+  # clone e o preparo demoram. Daqui à cópia protegida não há pergunta nem preparo.
+  if ! conferir_modo "O que esta abertura criou foi desfeito." 8<&-; then
+    desfazer_abertura
+    exit 1
+  fi
   # O mais tarde possível: antes daqui, nenhuma saída tem pasta a desfazer.
   if [[ -z "${JANGADA_ISOLADO:-}" ]] && ! pasta_criada="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" \
       --criar "$JANGADA_ESTADO" "$sessao" 8<&-)"; then

@@ -19,6 +19,7 @@ import itertools
 import json
 import os
 import pathlib
+import pty
 import re
 import shutil
 import subprocess
@@ -146,6 +147,28 @@ class Mundo:
 
     def abrir(self, *args, projeto=None, nome='t', **env):
         return self.rodar('jangada-agente', '--projeto', projeto or self.raiz, '--nome', nome, *args, **env)
+
+    def abrir_parando(self, pergunta, mudar, resposta, *args, projeto=None):
+        """Abre num terminal, espera a pergunta aparecer, chama mudar e responde."""
+        (self.tmp / 'tmux.json').unlink(missing_ok=True)
+        mestre, escravo = pty.openpty()
+        saida = b''
+        try:
+            p = subprocess.Popen([str(self.nucleo / 'bin/jangada-agente'), '--projeto', str(projeto or self.raiz), *args],
+                                 env=self.env, stdin=escravo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            while pergunta.encode() not in saida:
+                parte = os.read(p.stdout.fileno(), 65536)
+                if not parte:
+                    raise AssertionError('a pergunta não apareceu: ' + saida.decode())
+                saida += parte
+            mudar()
+            os.write(mestre, resposta.encode() + b'\n')
+            saida += p.communicate(timeout=120)[0]
+        finally:
+            os.close(mestre)
+            os.close(escravo)
+        self.saida = saida.decode()
+        return p.returncode
 
     def restaurar(self, nome='t', **env):
         return self.rodar('jangada-agentes', '--restaurar', f'app--{nome}', **env)
@@ -415,24 +438,105 @@ class Abertura(Teste):
                 self.assertNotIn('recusado', m.saida)
                 self.assertEqual(m.arquivo('copia').read_bytes(), copia)
 
-    def test_modo_que_muda_durante_a_abertura(self):
-        for antes, depois in (('agy', None), (None, 'agy')):
-            with self.subTest(antes=antes, depois=depois):
-                m = self.mundo()
-                m.modo('agy')
-                registro = m.config / 'modos/app.json'
-                guardado = m.tmp / 'guardado.json'
-                if not antes:
-                    registro.rename(guardado)
-                troca = f'mv {registro} {guardado}' if antes else f'mv {guardado} {registro}'
-                falso = m.tmp / 'bin/iconv'
-                falso.parent.mkdir()
-                # O nome da tarefa passa por aqui depois da leitura do modo.
-                falso.write_text(f'#!/bin/sh\nx=$(cat)\n[ "$x" != t ] || {troca}\necho "$x" | /usr/bin/iconv "$@"\n')
-                falso.chmod(0o755)
-                rc = m.abrir('--agente', 'agy', PATH=f"{falso.parent}:{m.env['PATH']}")
+    # Mudança no modo: situação antes, o que muda no meio e o trecho da recusa.
+    MUDANCAS = {
+        'ligado': (None, lambda m: m.modo('agy'), 'mudou durante a abertura'),
+        'ligado com modos/ já criada': ('vencido', lambda m: m.modo('agy'), 'mudou durante a abertura'),
+        'inválido': (None, lambda m: m.modo('gemini'), 'está inválido'),
+        'modos/ vira link': (None, lambda m: (m.config / 'modos').symlink_to(m.tmp), 'está inválido'),
+        'desligado': ('agy', lambda m: (m.config / 'modos/app.json').unlink(), 'mudou durante a abertura'),
+        'vencido': ('agy', lambda m: m.situacao('vencido'), 'mudou durante a abertura'),
+        'religado': ('agy', lambda m: m.modo('agy', ativacao='c' * 32), 'mudou durante a abertura'),
+        'outro provedor': ('agy', lambda m: m.modo('codex'), 'mudou durante a abertura'),
+        'fica inválido': ('agy', lambda m: m.modo('agy', versao=2), 'está inválido'),
+    }
+    NOME = ('nome da tarefa (vazio', 't')
+
+    def arvore(self, m, forma):
+        """Pasta a abrir: a principal, um worktree ou um clone de sessão dela."""
+        if forma == 'principal':
+            return m.raiz
+        if forma == 'clone':
+            self.assertEqual(m.abrir('--agente', 'agy', nome='outra'), 0, m.saida)
+            return m.clone.parent / 'outra'
+        git('-C', m.raiz, 'worktree', 'add', '-q', '-b', 'x', m.tmp / 'projetos/copia', env=m.env)
+        return m.tmp / 'projetos/copia'
+
+    def test_modo_que_muda_na_pergunta_do_nome(self):
+        def caso(mudanca):
+            antes, mudar, _ = self.MUDANCAS[mudanca]
+            m = self.mundo()
+            if antes:
+                m.situacao(antes)
+            return m, m.abrir_parando(self.NOME[0], lambda: mudar(m), self.NOME[1], '--agente', 'agy')
+        for (mudanca,), (m, rc) in em_paralelo(caso, [(n,) for n in self.MUDANCAS]):
+            with self.subTest(mudanca):
                 self.assertEqual(rc, 1, m.saida)
-                self.recusou(m, 'mudou durante a abertura')
+                self.recusou(m, self.MUDANCAS[mudanca][2], 'Nada foi criado')
+
+    def test_modo_da_principal_que_muda_na_abertura_por_outra_arvore(self):
+        def caso(forma, mudanca):
+            antes, mudar, _ = self.MUDANCAS[mudanca]
+            m = self.mundo()
+            pasta = self.arvore(m, forma)
+            if antes:
+                m.situacao(antes)
+            restos = m.restos()
+            rc = m.abrir_parando(self.NOME[0], lambda: mudar(m), self.NOME[1], '--agente', 'agy', projeto=pasta)
+            return m, rc, [r for r in m.restos() if r not in restos]
+        casos = itertools.product(('worktree', 'clone'), ('ligado', 'ligado com modos/ já criada', 'inválido'))
+        for (forma, mudanca), (m, rc, restos) in em_paralelo(caso, list(casos)):
+            with self.subTest(forma, mudanca=mudanca):
+                self.assertEqual((rc, restos), (1, []), m.saida)
+                self.assertIn(f'é worktree ou clone de {m.raiz}', m.saida)
+                self.assertIn('inválido' if mudanca == 'inválido' else f'--projeto {m.raiz}', m.saida)
+
+    def test_modo_que_muda_na_escolha_do_ramo(self):
+        """Pergunta feita depois da segunda conferência, com o clone ainda por criar."""
+        def caso(forma, mudanca, resposta):
+            antes, mudar, _ = self.MUDANCAS[mudanca]
+            m = self.mundo()
+            pasta = self.arvore(m, forma)
+            git('-C', m.raiz, 'branch', 'agente/t', env=m.env)
+            commit = git('-C', m.raiz, 'commit-tree', '-p', 'agente/t', '-m', 'pendente', 'agente/t^{tree}', env=m.env)
+            git('-C', m.raiz, 'update-ref', 'refs/heads/agente/t', commit.decode().strip(), env=m.env)
+            if forma == 'clone':
+                git('-C', pasta, 'fetch', '-q', m.raiz, 'agente/t:agente/t', env=m.env)
+            if antes:
+                m.situacao(antes)
+            restos = m.restos()
+            rc = m.abrir_parando('Escolha [1/2/3', lambda: mudar(m), resposta, '--agente', 'agy', '--nome', 't',
+                                 projeto=pasta)
+            ramos = git('-C', pasta, 'branch', '--list', 'agente/t*', env=m.env).decode().split()
+            return m, rc, [r for r in m.restos() if r not in restos], ramos
+        casos = [('principal', n, r) for n in self.MUDANCAS for r in '12']
+        casos += [(f, n, '2') for f in ('worktree', 'clone') for n in ('ligado', 'inválido')]
+        for (forma, mudanca, resposta), (m, rc, restos, ramos) in em_paralelo(caso, casos):
+            with self.subTest(forma, mudanca=mudanca, resposta=resposta):
+                self.assertEqual((rc, restos, ramos), (1, [], ['agente/t']), m.saida)
+                self.assertIn('foi desfeito', m.saida)
+                self.assertIn(self.MUDANCAS[mudanca][2] if forma == 'principal' else f'é worktree ou clone de {m.raiz}',
+                              m.saida)
+
+    def test_mudanca_que_nao_e_do_projeto_nao_recusa(self):
+        def caso(situacao, forma):
+            m = self.mundo()
+            pasta = self.arvore(m, forma)
+            if situacao:
+                m.situacao(situacao)
+
+            def mudar():
+                outro = m.tmp / 'projetos/outro'
+                git('init', '-q', outro, env=m.env)
+                m.modo('codex', nome='outro', raiz=str(outro))
+                m.modo('gemini', nome='quebrado')
+            return m, m.abrir_parando(self.NOME[0], mudar, self.NOME[1], '--agente', 'agy', projeto=pasta)
+        for (situacao, forma), (m, rc) in em_paralelo(caso, [(None, 'principal'), ('agy', 'principal'), (None, 'worktree')]):
+            with self.subTest(situacao, forma=forma):
+                self.assertEqual(rc, 0, m.saida)
+                self.assertIsNotNone(m.tmux)
+                if forma == 'principal':
+                    self.assertEqual('modo_unico' in m.ler('copia'), situacao == 'agy')
 
     def test_consultas_da_abertura_levam_o_provedor(self):
         m = self.mundo()

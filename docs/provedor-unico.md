@@ -53,12 +53,15 @@ sem o modo, segue como era. Com o modo ativo:
 | revisor, delegação, modelo ou esforço de outro | perfil, `jangada.conf`, ambiente ou padrão | troca pelos do modo, com aviso |
 | `--conta-agy` | linha de comando | recusa fora do modo `agy` |
 
-As recusas vêm antes de criar ramo, clone ou registro. Também são recusados:
+Salvo a última abaixo, as recusas vêm antes de criar ramo, clone ou registro.
+Também são recusados:
 
 - o modo inválido;
 - `--projeto` num worktree ou clone de um projeto com o modo ligado: informe a
   pasta principal;
-- o modo que muda enquanto o `jangada-agente` espera uma resposta.
+- o modo que muda durante a abertura, no projeto ou na pasta principal dele. O
+  `jangada-agente` confere de novo depois das perguntas e logo antes de gravar os
+  registros; nesse segundo ponto, desfaz o clone e o ramo que criou.
 
 Dentro do isolamento o modo não é consultado: ali só existe o login que a sessão
 de fora recebeu.
