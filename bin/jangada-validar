@@ -45,8 +45,12 @@
 # fica gravado em ~/.local/state/jangada/agentes/validacao-SESSAO-rN.md.
 # A revisão lê uma foto da entrega, tirada no início, e não a pasta do agente.
 # Aprovação dada pelo modelo do próprio autor sai como APROVADO_AUTORREVISAO.
+# Na sessão aberta com o projeto num provedor só (docs/provedor-unico.md), quem
+# revisa é o modelo forte do próprio provedor, sem reserva, e a aprovação sai
+# como APROVADO_PROVEDOR_UNICO, com marca e código próprios.
 # Código de saída: 0 aprovado, 3 revisar, 4 limite de rodadas, 5 pasta do
-# revisor somente leitura (proteção do Codex; nada é registrado), 1 erro.
+# revisor somente leitura (proteção do Codex; nada é registrado), 6 aprovado só
+# pelo próprio provedor, 1 erro.
 # Cada rodada acrescenta uma linha JSON a ~/.local/state/jangada/validar.jsonl.
 #
 # Fora do jangada-isolar (sem JANGADA_ISOLADO), pareceres, marca de aprovação
@@ -83,7 +87,7 @@ while (($#)); do
     --reverter-se-limite) reverter_se_limite=1; shift ;;
     --metricas) metricas=1; shift ;;
     --atendido) atendido="$2"; shift 2 ;;
-    -h|--ajuda|--help) sed -n '2,56s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--ajuda|--help) sed -n '2,60s/^# \{0,1\}//p' "$0"; exit 0 ;;
     --) shift; break ;;
     -*) echo "opção desconhecida: $1" >&2; exit 1 ;;
     *) break ;;
@@ -152,6 +156,54 @@ except (OSError, ValueError, KeyError, TypeError, AssertionError):
 sys.stdout.write(saida)
 sys.stderr.write(erros)
 sys.exit(codigo if 0 <= codigo <= 255 else 1)' "${JANGADA_VALIDAR_SOQUETE:-/tmp/.jangada-atendente/soquete}" "$cabeca_pedido" "$resposta"
+  fi
+fi
+
+# Sessão aberta com o projeto num provedor só: a decisão vem antes de qualquer
+# saída, inclusive a do parecer guardado, e o par vem dela, nunca do ambiente nem
+# do estado que o agente grava. Só a cópia protegida diz se a sessão é do modo;
+# sem o campo, o nucleo/modos.py não é chamado.
+unico=""; unico_provedor=""; unico_modelo=""; unico_esforco=""; unico_motivo=""
+ambiente_unico=()
+decidir_unico() {
+  python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" valer "$JANGADA_CONFIG" "$JANGADA_ESTADO" "$JANGADA_SESSAO"
+}
+# O modo ainda é o da decisão? Compara tudo o que a cópia fixou.
+unico_vale() {
+  local agora
+  [[ -n "$unico" ]] || return 0
+  if ! agora="$(decidir_unico 2>&1)"; then
+    unico_motivo="${agora#jangada-modo: }"
+    return 1
+  fi
+  [[ "$agora" == "$unico" ]] || { unico_motivo="a cópia protegida da sessão mudou durante a revisão"; return 1; }
+}
+exigir_unico() {
+  unico_vale || { echo "jangada-validar: revisão recusada: $unico_motivo" >&2; exit 1; }
+}
+unico_campo() { jq -er "$1 | strings" <<<"$unico"; }
+if ((!metricas)) && [[ "${JANGADA_SESSAO:-}" =~ ^[A-Za-z0-9_.-]{1,255}$ && "$JANGADA_SESSAO" != . && "$JANGADA_SESSAO" != .. ]]; then
+  com_modo="$(jangada_copia_com_modo "$JANGADA_SESSAO")" \
+    || { echo "jangada-validar: revisão recusada: sem registro protegido confiável da sessão $JANGADA_SESSAO" >&2; exit 1; }
+  if [[ -n "$com_modo" ]]; then
+    unico="$(decidir_unico)" && unico_provedor="$(unico_campo .provedor)" \
+      && unico_modelo="$(unico_campo .modelos_tarefa.revisor.modelo)" \
+      && unico_esforco="$(unico_campo .modelos_tarefa.revisor.esforco)" \
+      && unico_pasta="$(unico_campo .dir)" && unico_conta="$(unico_campo .conta_agy)" \
+      || { echo "jangada-validar: revisão recusada: a sessão $JANGADA_SESSAO é de um provedor só, e o modo dela não vale" >&2; exit 1; }
+    if ((revisor_dado)) && [[ "$revisor" != mesmo && "$revisor" != "$unico_provedor" ]]; then
+      echo "jangada-validar: a sessão está só com $unico_provedor; --revisor $revisor não vale" >&2; exit 1
+    fi
+    if ((modelo_dado)) && [[ "$modelo" != "$unico_modelo" ]]; then
+      echo "jangada-validar: a sessão está só com $unico_provedor, e o revisor é $unico_modelo; --modelo $modelo não vale" >&2; exit 1
+    fi
+    if ((esforco_dado)) && [[ "$esforco" != "$unico_esforco" ]]; then
+      echo "jangada-validar: a sessão está só com $unico_provedor, e o esforço do revisor é $unico_esforco; --esforco $esforco não vale" >&2; exit 1
+    fi
+    modelo="$unico_modelo"; esforco="$unico_esforco"
+    # O jangada-isolar só restringe por esta variável: nenhum outro login entra.
+    ambiente_unico=(JANGADA_ISOLAR_UNICO="$unico_provedor")
+    [[ -z "$unico_conta" ]] || ambiente_unico+=(JANGADA_AGY_CONTA="$unico_conta")
   fi
 fi
 
@@ -228,10 +280,14 @@ if ((metricas)); then
       + "\([$p[] | select(.etapa == "local")] | length) barrada(s) na verificação local, "
       + "\([$p[] | select(.resultado == "limite")] | length) no limite de rodadas, "
       + "\([$p[] | select(.resultado == "erro")] | length) falha(s) do revisor"
-      + (if any($p[]; .fora) then "; \([$ap[] | select(.fora)] | length) aprovada(s) fora do isolamento" else "" end),
+      + (if any($p[]; .fora) then "; \([$ap[] | select(.fora)] | length) aprovada(s) fora do isolamento" else "" end)
+      + ([$p[] | select(.resultado == "aprovado_provedor_unico")] | length
+         | if . > 0 then "; \(.) aprovada(s) só pelo próprio provedor, sem revisão independente" else "" end),
       ($p | map(select(.etapa == "revisor")) | group_by(.revisor)[]
        | "  \(.[0].revisor): \(length) revisão(ões), \(pct([.[] | select(.resultado == "aprovado")] | length; length)) aprovadas, "
-         + "\(map(.segundos) | media) s em média, \(map(select(.resultado == "revisar") | .itens) | media) apontamento(s) por REVISAR")
+         + "\(map(.segundos) | media) s em média, \(map(select(.resultado == "revisar") | .itens) | media) apontamento(s) por REVISAR"
+         + ([.[] | select(.resultado == "aprovado_provedor_unico")] | length
+            | if . > 0 then ", \(.) só do próprio provedor" else "" end))
   ' "${fontes[@]}"
   exit 0
 fi
@@ -239,10 +295,11 @@ fi
 # Uma linha por rodada. O jq pode gravar uma linha longa (com os subagentes)
 # em mais de um write; a linha é montada antes e gravada sob a trava da pasta,
 # para rodadas simultâneas não se intercalarem.
+com_parecer() { [[ "$1" == aprovado || "$1" == revisar || "$1" == aprovado_provedor_unico ]]; }
 registrar() {
   local itens=0 linha resumo resumo_erro resposta_json='' tokens_json=''
   [[ -f "${saida:-}" ]] && itens="$(grep -cE '^[[:space:]]*[0-9]+\.[[:space:]]' "$saida" || true)"
-  if [[ -n "$resposta" && "$2" == revisor && ( "$1" == aprovado || "$1" == revisar ) ]]; then
+  if [[ -n "$resposta" && "$2" == revisor ]] && com_parecer "$1"; then
     resposta_json="$(python3 -I - "$resposta" "$arq_metricas" "$rotulo" "$execucao" "$rodada" <<'PY'
 import json, re, sys
 texto, caminho, sessao, execucao, rodada = sys.argv[1:]
@@ -267,7 +324,7 @@ try:
             if not isinstance(d, dict): continue
             if (d.get('rotulo') == sessao and d.get('execucao') == (execucao or None)
                     and d.get('rodada') == int(rodada) - 1
-                    and d.get('etapa') == 'revisor' and d.get('resultado') in {'aprovado', 'revisar'}):
+                    and d.get('etapa') == 'revisor' and d.get('resultado') in {'aprovado', 'revisar', 'aprovado_provedor_unico'}):
                 anterior = d
 except OSError:
     pass
@@ -277,7 +334,7 @@ print(json.dumps(contagens, ensure_ascii=False, separators=(',', ':')))
 PY
  )" || resposta_json=''
   fi
-  [[ "$2" == revisor && ( "$1" == aprovado || "$1" == revisar ) ]] && tokens_json="$tokens_revisor"
+  [[ "$2" == revisor ]] && com_parecer "$1" && tokens_json="$tokens_revisor"
   resumo_subagentes
   linha="$(jq -nc --arg data "$(date -Iseconds)" --arg projeto "$projeto" --arg rotulo "$rotulo" \
     --argjson rodada "$rodada" --arg resultado "$1" --arg etapa "$2" --arg revisor "$revisor" \
@@ -317,7 +374,7 @@ resumo_subagentes() {
   resumo=""; resumo_erro=""
   [[ -n "${origem_dir:-}" ]] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
-  if [[ -f "${arq_aprovado:-}" ]]; then
+  if [[ -z "$unico" && -f "${arq_aprovado:-}" ]]; then
     desde="$(date -r "$arq_aprovado" -Iseconds)"
   elif [[ -n "${criada:-}" ]]; then
     desde="$criada"
@@ -350,6 +407,10 @@ jangada_git_seguro -C "$dir" rev-parse --show-toplevel >/dev/null 2>&1 \
   || { echo "jangada-validar: $dir não é um repositório git" >&2; exit 1; }
 dir="$(jangada_git_seguro -C "$dir" rev-parse --show-toplevel)"
 conferir_clone "$dir"
+if [[ -n "$unico" && "$dir" != "$(realpath -e -- "$unico_pasta" 2>/dev/null)" ]]; then
+  echo "jangada-validar: $dir não é a pasta da sessão $JANGADA_SESSAO, que está só com $unico_provedor: rode em $unico_pasta" >&2
+  exit 1
+fi
 # $dir passa a ser a foto da entrega (congelar); a pasta do agente fica aqui.
 origem_dir="$dir"
 # Da pasta do agente saem só o que existe nela e em mais lugar nenhum: onde fica
@@ -450,7 +511,10 @@ if ((fora)) && [[ -n "$sessao" && "$arq_meta" != "$revisoes_dir/$sessao.json" ]]
   autoria_confiavel=0
 fi
 auto_revisao=0
-if [[ "$revisor" == "mesmo" ]]; then
+if [[ -n "$unico" ]]; then
+  auto_revisao=1
+  revisor="$unico_provedor"
+elif [[ "$revisor" == "mesmo" ]]; then
   auto_revisao=1
   revisor="${autor:-claude}"
 elif [[ "$revisor" == "oposto" ]]; then
@@ -462,7 +526,7 @@ fi
 if [[ -z "$revisor" ]]; then
   revisor="$(jangada_revisor "$autor")"
 fi
-if [[ -n "$arq_meta" ]] && jq -e 'has("modelos_tarefa")' <<<"$metadados" >/dev/null; then
+if [[ -z "$unico" && -n "$arq_meta" ]] && jq -e 'has("modelos_tarefa")' <<<"$metadados" >/dev/null; then
   selecao="$(jq -c '.modelos_tarefa' <<<"$metadados" | python3 "$JANGADA_CORE_PATH/delegacao/modelos.py" conferir "$autor" "$revisor")" || exit 1
   if ((modelo_dado)) && [[ "$modelo" != "$(jq -r '.revisor.modelo' <<<"$selecao")" ]]; then
     echo 'modelo diverge do revisor forte selecionado na tarefa' >&2; exit 1
@@ -585,7 +649,8 @@ arq_aprovado="$pareceres_dir/validacao-$rotulo.aprovado"
 # Aprovação com alteração sem commit ("sujo") não prova que o commit sozinho
 # foi aprovado: as rodadas recomeçam, mas a revisão parte do ponto de antes.
 aprovado_commit=""; aprovado_num=0; aprovado_estado=""
-if ((fora)) && [[ -f "$arq_aprovado" ]]; then
+# No provedor único, nenhuma marca muda o ponto de partida nem as rodadas.
+if ((fora)) && [[ -z "$unico" && -f "$arq_aprovado" ]]; then
   # Só marcas protegidas podem encurtar a próxima revisão.
   # A marca é um objeto JSON; a de versões anteriores, "COMMIT N ESTADO".
   if jq -e 'type == "object" and .local_verified == true and .independent == true
@@ -606,6 +671,26 @@ if ((fora)) && [[ -f "$arq_aprovado" ]]; then
     aprovado_num=0
   fi
 fi
+
+# Marca da aprovação dada pelo próprio provedor. Só serve a que o validar grava
+# por inteiro nesta ativação do modo; outra é tratada como malformada.
+arq_unico="$pareceres_dir/validacao-$rotulo.unico"
+marca_unica() { # FILTRO [OPÇÕES DO JQ]
+  local filtro="$1"; shift
+  [[ -f "$arq_unico" && ! -L "$arq_unico" ]] || return 1
+  jq -se --argjson modo "$unico" --arg modelo "$unico_modelo" "$@" 'length == 1 and (.[0]
+    | type == "object" and (keys == ["ate", "ativacao", "author", "base", "base_sha", "cabeca", "candidate_sha",
+        "candidate_tree", "independent", "limpo", "local_verified", "model", "num", "ponto", "provedor", "reviewer"])
+    and .independent == false and .local_verified == true and (.limpo | type == "boolean")
+    and (.num | type == "number")
+    and ([.cabeca, .base, .base_sha, .ponto, .candidate_sha, .candidate_tree] | all(type == "string"))
+    and .provedor == $modo.provedor and .reviewer == $modo.provedor and .author == $modo.provedor
+    and .model == $modelo and .ativacao == $modo.ativacao and .ate == $modo.ate
+    and ('"$filtro"'))' "$arq_unico" >/dev/null 2>&1
+}
+avisar_unico() {
+  echo "jangada-validar: só o próprio provedor ($unico_provedor) aprovou; não houve revisão independente. Autor: pare aqui e avise o usuário." >&2
+}
 
 # A revisão não lê a pasta do agente, que ele altera enquanto o revisor
 # trabalha. A entrega vira um commit candidato (o HEAD, ou um commit sem ramo
@@ -703,7 +788,19 @@ if [[ -n "$atendido" ]]; then
     [[ -e "$f" && "${f#"$pareceres_dir/validacao-$rotulo-r"}" =~ ^[0-9]+\.md$ ]] && gravado+="$f"$'\n'
   done
   gravado="$(printf '%s' "$gravado" | sort -V | tail -n1)"
-  if [[ -f "$gravado" && ! -L "$gravado" ]] \
+  # No provedor único, o parecer que aprova só vale com a marca da mesma rodada;
+  # sem ela, a entrega volta ao revisor.
+  guardado_serve() {
+    local linha n
+    [[ -n "$unico" ]] || return 0
+    linha="$(grep -m1 -v '^[[:space:]]*$' "$gravado" || true)"
+    [[ ! "$linha" =~ ^[#[:space:]*]*STATUS:[[:space:]*]*REVISAR[[:space:]*]*$ ]] || return 0
+    n="${gravado##*-r}"
+    [[ "$linha" == "STATUS: APROVADO_PROVEDOR_UNICO" ]] \
+      && marca_unica '.candidate_sha == $c and .base_sha == $b and .num == $n' \
+        --arg c "$candidato" --arg b "$base_sha" --argjson n "${n%.md}"
+  }
+  if [[ -f "$gravado" && ! -L "$gravado" ]] && guardado_serve \
      && jq -e --arg c "$candidato" --arg b "$base_sha" '.candidate_sha == $c and .base_sha == $b' \
           "${gravado%.md}.contexto.json" >/dev/null 2>&1; then
     repetida=0
@@ -720,6 +817,7 @@ if [[ -n "$atendido" ]]; then
       ((repetida)) || contestacao=1
     fi
     if ((!contestacao)); then
+      exigir_unico
       cat "$gravado"
       echo >&2
       if ((repetida)); then
@@ -728,6 +826,11 @@ if [[ -n "$atendido" ]]; then
         echo "jangada-validar: $atendido já revisado; parecer gravado em $gravado, sem chamar o revisor" >&2
       fi
       primeira="$(grep -m1 -v '^[[:space:]]*$' "$gravado" || true)"
+      if [[ -n "$unico" ]]; then
+        [[ "$primeira" == "STATUS: APROVADO_PROVEDOR_UNICO" ]] || exit 3
+        avisar_unico
+        exit 6
+      fi
       [[ "$primeira" =~ ^[#[:space:]*]*STATUS:[[:space:]*]*APROVADO[[:space:]*]*$ ]] && exit 0
       exit 3
     fi
@@ -856,7 +959,11 @@ fi
 if [[ "$revisor" == codex && -n "$fora_do_pedido" ]]; then
   echo "jangada-validar: o Codex revisa sem ferramentas e não leria o que ficou fora do pedido:" >&2
   sed '/^$/d; s/^/  /' <<<"$fora_do_pedido" >&2
-  echo "Use --revisor claude ou agy, aumente JANGADA_VALIDAR_DIFF_MAX ($diff_max) ou divida a entrega." >&2
+  if [[ -n "$unico" ]]; then
+    echo "A sessão está só com codex: aumente JANGADA_VALIDAR_DIFF_MAX ($diff_max) ou divida a entrega." >&2
+  else
+    echo "Use --revisor claude ou agy, aumente JANGADA_VALIDAR_DIFF_MAX ($diff_max) ou divida a entrega." >&2
+  fi
   exit 1
 fi
 
@@ -906,7 +1013,9 @@ EOF
   if [[ -n "$atributos_mudaram" ]]; then
     printf '\nA entrega altera atributos do git, nos arquivos abaixo. O diff deste pedido usa\nos da base; os novos valem depois de integrados. Confira se escondem texto de\ndiffs futuros (-diff, binary, diff=); se esconderem sem motivo, reprove.\n%s\n' "$atributos_mudaram"
   fi
-  if ((auto_revisao)); then
+  if [[ -n "$unico" ]]; then
+    printf '\nO autor desta entrega é do mesmo provedor que você, e não haverá outra revisão\ndepois desta. Procure a falha, não confirme o trabalho. Na dúvida, responda\nREVISAR.\n'
+  elif ((auto_revisao)); then
     printf '\nEsta é uma revisão pelo mesmo modelo. Seja criterioso na conferência do código.\n'
   fi
   cat <<EOF
@@ -1025,6 +1134,9 @@ arq_verificacoes="${saida%.md}.verificacoes.tsv"
 if [[ -f "$arq_aprovado" ]] && { ! jq -e 'type == "object" and .local_verified == true and .independent == true' "$arq_aprovado" >/dev/null 2>&1 \
     || [[ "$(jq -r '.candidate_sha' "$arq_aprovado")" == "$candidato" ]]; }; then
   rm -f "$arq_aprovado"
+fi
+if [[ -n "$unico" && ( -e "$arq_unico" || -L "$arq_unico" ) ]] && ! marca_unica '.candidate_sha != $c' --arg c "$candidato"; then
+  rm -f "$arq_unico"
 fi
 registrar_verificacao() {
   if [[ "$2" == PASSED ]] && grep -q "^$1"$'\t' "$arq_verificacoes" 2>/dev/null; then
@@ -1390,6 +1502,7 @@ fi
 if ((!pular_local)) && [[ "${JANGADA_VALIDAR_TESTANDO:-0}" != "1" ]]; then
   erros_locais=""
   if ! erros_locais="$(verificar_local)"; then
+    exigir_unico
     echo "jangada-validar: verificação local determinística falhou; revisor externo poupado." >&2
     {
       echo "STATUS: REVISAR"
@@ -1413,6 +1526,7 @@ if ((!pular_local)) && [[ "${JANGADA_VALIDAR_TESTANDO:-0}" != "1" ]]; then
   local_verificado=true
 fi
 
+exigir_unico
 echo "jangada-validar: rodada $rodada de $rodadas_max, $nome_revisor${modelo:+ ($modelo)} revisando $(wc -l <<<"$arquivos") arquivo(s)..." >&2
 
 # Uso: conferir_visibilidade CODIGO PASTA COMANDO AMBIENTE..., depois da
@@ -1457,7 +1571,7 @@ informar_causa() {
 # dele marcaria a sessão como concluída.
 revisar_claude() {
   local rc=0 resposta
-  local -a args_esforco=() ambiente=(env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 JANGADA_ISOLAR_FOTO="$foto")
+  local -a args_esforco=() ambiente=(env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 JANGADA_ISOLAR_FOTO="$foto" "${ambiente_unico[@]}")
   [[ -z "$esforco" ]] || args_esforco+=(--effort "$esforco")
   # A saída protegida é escrita pelo controlador, não herdada pelo revisor.
   resposta="$(cd "$dir" && "${ambiente[@]}" "${com_prazo[@]}" "$JANGADA_CORE_PATH/bin/jangada-isolar" -- claude -p \
@@ -1478,7 +1592,7 @@ revisar_codex() {
   codex_cmd="$(command -v codex)" || return 1
   pasta_revisor="$(mktemp -d)" || return 1
   local -a args=(--output-last-message "$pasta_revisor/resposta")
-  local -a ambiente=(env JANGADA_SESSAO="revisao-codex-$rotulo" JANGADA_HOOK_DESLIGADO=1)
+  local -a ambiente=(env JANGADA_SESSAO="revisao-codex-$rotulo" JANGADA_HOOK_DESLIGADO=1 "${ambiente_unico[@]}")
   [[ -n "$modelo" ]] && args+=(--model "$modelo")
   [[ -z "$esforco" ]] || args+=(-c "model_reasoning_effort=\"$esforco\"")
   registro="$(cd "$pasta_revisor" && "${ambiente[@]}" \
@@ -1502,7 +1616,8 @@ revisar_codex() {
 # para um arquivo que o agy lê.
 revisar_agy() {
   local LC_ALL=C args saida_agy status_agy tentativa rc diff_a_ler log="$saida.log" log_temporario
-  local -a ambiente=(env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 JANGADA_ISOLAR_FOTO="$foto")
+  local -a ambiente=(env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 JANGADA_ISOLAR_FOTO="$foto" "${ambiente_unico[@]}")
+  local -a consulta=(env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 timeout 60) esforco_agy="${JANGADA_VALIDAR_ESFORCO:-high}"
   log_temporario="$(mktemp)" || return 1
   if (( ${#pedido} > 126000 )); then
     # O mktemp cria o arquivo e falha se o nome existe: a entrega não adivinha o
@@ -1516,8 +1631,13 @@ revisar_agy() {
   # revisor (agentes/agy/agents/revisor), só com ferramentas de leitura, e em
   # --sandbox. Com --agent de nome desconhecido o agy cairia no agente padrão,
   # com todas as ferramentas, então a falta do revisor para a validação.
+  # No provedor único, a consulta usa o login e a conta da revisão.
+  if [[ -n "$unico" ]]; then
+    esforco_agy="$esforco"
+    consulta=("${ambiente[@]}" timeout --kill-after=5 60 "$JANGADA_CORE_PATH/bin/jangada-isolar" --)
+  fi
   local agentes_disponiveis
-  if ! agentes_disponiveis="$(env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 timeout 60 agy agents </dev/null 2>/dev/null)" \
+  if ! agentes_disponiveis="$({ [[ -z "$unico" ]] || cd "$dir"; } && "${consulta[@]}" agy agents </dev/null 2>/dev/null)" \
        || ! grep -qx revisor <<<"$agentes_disponiveis"; then
     echo "jangada-validar: o agy não achou o agente revisor (rode ./install.sh 50)" >&2
     rm -f "$log_temporario"
@@ -1525,7 +1645,7 @@ revisar_agy() {
   fi
   args=(-p "$pedido" --agent revisor --sandbox --output-format json --add-dir "$dir")
   [[ -n "$modelo" ]] && args+=(--model "$modelo")
-  [[ -n "${JANGADA_VALIDAR_ESFORCO:-high}" ]] && args+=(--effort "${JANGADA_VALIDAR_ESFORCO:-high}")
+  [[ -n "$esforco_agy" ]] && args+=(--effort "$esforco_agy")
   # A saída vem por cano: o agy reabre o próprio descritor de saída, e com
   # redirecionamento para arquivo o JSON já chegou a ser escrito num arquivo
   # sem nome. A segunda tentativa cobre as respostas vazias com código 0, não
@@ -1563,7 +1683,7 @@ revisar_agy() {
 # espera à de quem chamou. Com autor agy, só entram claude e codex: o agy nunca
 # revisa a si mesmo, e sem outro revisor a rodada falha. Com seleção fechada de
 # modelos, o reserva mantém o revisor forte dela (opus ou gpt-6.1-sol) em vez
-# do modelo padrão.
+# do modelo padrão. No provedor único não há reserva: a revisão para.
 revisar() {
   local reserva falhou="$revisor" forte modelo_reserva esforco_reserva
   local -a ordem=() reservas=()
@@ -1572,6 +1692,7 @@ revisar() {
     || { echo "jangada-validar: o provedor $revisor não tem revisão implementada" >&2; return 1; }
   "revisar_$revisor" && return 0
   ((revisor_dado)) && return 1
+  [[ -z "$unico" ]] || return 1
   mapfile -t reservas < <(while read -r reserva; do
     jangada_provedor "$reserva" && [[ -n "$PROVEDOR_RESERVA" ]] && declare -F "revisar_$reserva" >/dev/null \
       && printf '%s %s\n' "$PROVEDOR_RESERVA" "$reserva"
@@ -1646,6 +1767,36 @@ mv "$saida.tmp" "$saida"
 zerar_erros
 medir_tokens_revisor
 
+# Põe o parecer recebido debaixo de um REVISAR com o motivo.
+cabecalho_revisar() {
+  { printf 'STATUS: REVISAR\n\n%s\n\nParecer recebido:\n' "$1"; cat "$saida"; } >"$saida.incompleto" \
+    && mv "$saida.incompleto" "$saida"
+}
+gravar_contexto() {
+  jq --arg revisor "$revisor" --arg modelo "$modelo" --arg status "$status" --arg unico "$unico" \
+    --argjson autoria "$autoria_confiavel" --argjson local_verificado "$local_verificado" \
+    '. + {revisor_executado:$revisor, modelo_executado:$modelo, resultado:$status,
+          autoria_confiavel:($autoria == 1), local_verified:$local_verificado}
+       + (if $unico != "" then {independente:false} else {} end)' \
+    "${saida%.md}.contexto.json" >"${saida%.md}.contexto.json.tmp" \
+    && mv "${saida%.md}.contexto.json.tmp" "${saida%.md}.contexto.json" \
+    || { echo "falha ao preservar decisão da revisão" >&2; exit 1; }
+}
+# A marca diz o que foi revisado, contra qual base e por quem: o
+# jangada-agente-fim --integrar só aceita a que bate com o que vai mesclar.
+# Com alteração sem commit, o candidato não é o commit do ramo e não integra.
+# Uso: gravar_marca ARQUIVO CAMPOS_A_MAIS. Sai com 2 se o objeto não foi montado.
+gravar_marca() {
+  jq -n --arg cabeca "$cabeca" --argjson num "$num" --arg limpo "$limpo" --arg base "$base" \
+    --arg base_sha "$base_sha" --arg ponto "$ponto" --arg candidato "$candidato" \
+    --arg arvore "$arvore_candidato" --arg revisor "$revisor" --arg modelo "$modelo" --arg autor "$autor" \
+    --argjson local_verificado "$local_verificado" --argjson independente "$((1 - auto_revisao))" --argjson mais "$2" \
+    '{cabeca: $cabeca, num: $num, limpo: ($limpo == "limpo"), base: $base, base_sha: $base_sha,
+      ponto: $ponto, candidate_sha: $candidato, candidate_tree: $arvore, reviewer: $revisor,
+      model: $modelo, author: $autor, local_verified: $local_verificado, independent: ($independente == 1)} + $mais' >"$1.tmp" || return 2
+  mv -f "$1.tmp" "$1"
+}
+
 status="REVISAR"
 # Só a primeira linha com texto vale: um apontamento pode citar do diff uma
 # linha "STATUS: APROVADO". Ela precisa ser o status e mais nada, salvo a
@@ -1656,6 +1807,8 @@ if [[ "$primeira" =~ ^[#[:space:]*]*STATUS:[[:space:]*]*(APROVADO|REVISAR)[[:spa
   status="${BASH_REMATCH[1]}"
 else
   echo "jangada-validar: a primeira linha do parecer não é \"STATUS: APROVADO\" nem \"STATUS: REVISAR\"; conta como REVISAR" >&2
+  # O texto do revisor não pode começar pelo nome da aprovação do provedor único.
+  [[ -z "$unico" ]] || cabecalho_revisar 'A primeira linha do parecer recebido não é o STATUS pedido.'
 fi
 if [[ "$status" == APROVADO && -n "$fora_do_pedido" ]]; then
   while IFS= read -r caminho; do
@@ -1671,7 +1824,31 @@ if [[ "$status" == APROVADO && -n "$fora_do_pedido" ]]; then
     fi
   done <<<"$fora_do_pedido"
 fi
-if [[ "$status" == APROVADO ]] && { [[ "$local_verificado" != true ]] || ((auto_revisao || !autoria_confiavel)); }; then
+if [[ -n "$unico" ]]; then
+  if [[ "$status" == APROVADO ]] && { [[ "$local_verificado" != true ]] || ((!autoria_confiavel)); }; then
+    status=REVISAR
+    cabecalho_revisar 'Validação local incompleta ou autoria sem cópia protegida.'
+  fi
+  # Última conferência do modo: daqui até a marca não há outra espera.
+  if ! unico_vale; then
+    status=REVISAR
+    cabecalho_revisar "O modo de provedor único deixou de valer durante a revisão, e este parecer não conta como aprovação: $unico_motivo"
+    gravar_contexto
+    echo "jangada-validar: o modo de provedor único deixou de valer durante a revisão; o parecer ficou em $saida, sem aprovar: $unico_motivo" >&2
+    saida='' registrar erro revisor
+    exit 1
+  fi
+  if [[ "$status" == APROVADO ]]; then
+    status=APROVADO_PROVEDOR_UNICO
+    { echo "STATUS: $status"; sed '0,/[^[:space:]]/d' "$saida"; } >"$saida.incompleto" && mv "$saida.incompleto" "$saida" \
+      || { echo "falha ao preservar o parecer da revisão" >&2; exit 1; }
+    gravar_contexto
+    gravar_marca "$arq_unico" "$(jq -c '{provedor, ativacao, ate}' <<<"$unico")" \
+      || { echo "jangada-validar: a marca da aprovação não foi gravada em $arq_unico" >&2; exit 1; }
+  else
+    gravar_contexto
+  fi
+elif [[ "$status" == APROVADO ]] && { [[ "$local_verificado" != true ]] || ((auto_revisao || !autoria_confiavel)); }; then
   status=REVISAR
   { printf 'STATUS: REVISAR\n\nValidação local incompleta ou revisão sem independência comprovada.\n\nParecer recebido:\n'; cat "$saida"; } >"$saida.incompleto"
   mv "$saida.incompleto" "$saida"
@@ -1680,13 +1857,7 @@ cat "$saida"
 # O mesmo modelo que escreveu tende a concordar consigo: a aprovação dele fica
 # registrada à parte e não vale como revisão independente no --integrar.
 veredito="$status"
-jq --arg revisor "$revisor" --arg modelo "$modelo" --arg status "$status" \
-  --argjson autoria "$autoria_confiavel" --argjson local_verificado "$local_verificado" \
-  '. + {revisor_executado:$revisor, modelo_executado:$modelo, resultado:$status,
-        autoria_confiavel:($autoria == 1), local_verified:$local_verificado}' \
-  "${saida%.md}.contexto.json" >"${saida%.md}.contexto.json.tmp" \
-  && mv "${saida%.md}.contexto.json.tmp" "${saida%.md}.contexto.json" \
-  || { echo "falha ao preservar decisão da revisão" >&2; exit 1; }
+[[ -n "$unico" ]] || gravar_contexto
 ((auto_revisao)) && [[ "$status" == APROVADO ]] && veredito=APROVADO_AUTORREVISAO
 if [[ -n "$arq_estado" ]]; then
   jangada_alterar_registro "$estado_dir" "$sessao" --arg v "r$rodada: $veredito ($revisor)" '.validacao = $v' || true
@@ -1696,17 +1867,11 @@ echo "jangada-validar: $veredito (parecer em $saida)" >&2
 registrar "${status,,}" revisor
 "$JANGADA_CORE_PATH/bin/jangada-gancho" pos-validar "$rotulo" "$status" || true
 if [[ "$status" == APROVADO ]]; then
-  # A marca diz o que foi revisado, contra qual base e por quem: o
-  # jangada-agente-fim --integrar só aceita a que bate com o que vai mesclar.
-  # Com alteração sem commit, o candidato não é o commit do ramo e não integra.
-  jq -n --arg cabeca "$cabeca" --argjson num "$num" --arg limpo "$limpo" --arg base "$base" \
-    --arg base_sha "$base_sha" --arg ponto "$ponto" --arg candidato "$candidato" \
-    --arg arvore "$arvore_candidato" --arg revisor "$revisor" --arg modelo "$modelo" --arg autor "$autor" \
-    --argjson local_verificado "$local_verificado" --argjson independente "$((1 - auto_revisao))" \
-    '{cabeca: $cabeca, num: $num, limpo: ($limpo == "limpo"), base: $base, base_sha: $base_sha,
-      ponto: $ponto, candidate_sha: $candidato, candidate_tree: $arvore, reviewer: $revisor,
-      model: $modelo, author: $autor, local_verified: $local_verificado, independent: ($independente == 1)}' >"$arq_aprovado.tmp" \
-    && mv -f "$arq_aprovado.tmp" "$arq_aprovado"
+  gravar_marca "$arq_aprovado" '{}' || (($? == 2))
   exit 0
+fi
+if [[ "$status" == APROVADO_PROVEDOR_UNICO ]]; then
+  avisar_unico
+  exit 6
 fi
 exit 3

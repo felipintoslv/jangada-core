@@ -356,6 +356,29 @@ class Gerador:
             codigos.append(feito.returncode)
         return codigos
 
+    def unico(self):
+        """A marca, o contexto e o parecer da revisão com um provedor só (seção 2b), na
+        mesma sessão, com a cópia protegida trocada durante a rodada."""
+        copia = self.estado / f'revisoes/{SESSAO}.json'
+        antes = copia.read_bytes()
+        modo = {'provedor': 'agy', 'ate': int(time.time()) + 3600, 'ativacao': 'a' * 32}
+        modos = self.tmp / 'config/jangada/modos'
+        modos.mkdir(mode=0o700)
+        registro = modos / f'{SESSAO.split("--")[0]}.json'
+        registro.write_text(json.dumps(dict(modo, versao=1, raiz=str(self.projeto), desde=int(time.time()))))
+        registro.chmod(0o600)
+        par = self.rodar(sys.executable, '-B', self.arvore / 'delegacao/modelos.py', 'unico', 'agy')
+        dados = {k: v for k, v in json.loads(antes).items() if k != 'conta_agy'}
+        copia.write_text(json.dumps(dict(dados, agente='agy', revisor='agy', delegar='nativo', modo_unico=modo,
+                                         modelos_tarefa=json.loads(par.stdout))))
+        try:
+            feito = self.rodar(self.comando('jangada-validar'), self.worktree, JANGADA_SESSAO=SESSAO,
+                               FALSO_RESPOSTA='STATUS: APROVADO')
+        finally:
+            copia.write_bytes(antes)
+            shutil.rmtree(modos)
+        return feito.returncode
+
     def delegar(self):
         """delegacoes.jsonl (seção 9): uma delegação ao agy atendida, outra recusada
         por cota e uma ao modelo local, que grava as medidas de cada chamada."""
@@ -477,7 +500,7 @@ class Gerador:
 
     def tudo(self):
         """Todos os registros, por nome da tabela: lista de (rótulo, registro)."""
-        registros = {nome: [] for nome in ('validar.jsonl', 'validacao-SESSAO.aprovado',
+        registros = {nome: [] for nome in ('validar.jsonl', 'validacao-SESSAO.aprovado', 'validacao-SESSAO.unico',
                                            'validacao-SESSAO-rN.contexto.json', 'SESSAO.json',
                                            'eventos-agentes.jsonl', 'delegacoes.jsonl')}
         pareceres = self.estado / 'revisoes'
@@ -491,6 +514,10 @@ class Gerador:
         marca = pareceres / f'validacao-{SESSAO}.aprovado'
         if marca.is_file():
             registros['validacao-SESSAO.aprovado'] = [('marca', json.loads(marca.read_text(encoding='utf-8')))]
+        self.codigo_unico = self.unico()
+        marca = pareceres / f'validacao-{SESSAO}.unico'
+        if marca.is_file():
+            registros['validacao-SESSAO.unico'] = [('marca', json.loads(marca.read_text(encoding='utf-8')))]
         self.pareceres = sorted(pareceres.glob(f'validacao-{SESSAO}-r*.md'))
         registros['validacao-SESSAO-rN.contexto.json'] = [
             (contexto.name, json.loads(contexto.read_text(encoding='utf-8')))
@@ -570,7 +597,7 @@ def main():
                  [(r.get('rodada'), r.get('resultado')) for _, r in registros['validar.jsonl']]
                  == [(1, 'revisar'), (2, 'aprovado')], controlador=True)
         conferir('cada rodada grava um parecer validacao-SESSAO-rN.md',
-                 [p.name for p in gerador.pareceres] == [f'validacao-{SESSAO}-r{n}.md' for n in (1, 2)], controlador=True)
+                 [p.name for p in gerador.pareceres] == [f'validacao-{SESSAO}-r{n}.md' for n in (1, 2, 3)], controlador=True)
         primeiras = [next((linha for linha in p.read_text(encoding='utf-8').splitlines() if linha.strip()), '')
                      for p in gerador.pareceres]
         conferir('a primeira linha com texto de cada parecer é o STATUS',
@@ -578,10 +605,13 @@ def main():
                  primeiras, controlador=True)
         conferir('o APROVADO grava a marca validacao-SESSAO.aprovado', bool(registros['validacao-SESSAO.aprovado']),
                  controlador=True)
+        conferir('com um provedor só, o jangada-validar sai com 6 e grava a marca validacao-SESSAO.unico',
+                 gerador.codigo_unico == 6 and bool(registros['validacao-SESSAO.unico']), [gerador.codigo_unico],
+                 controlador=True)
         conferir('o contexto de cada rodada leva resposta_sha256 só na rodada com --resposta',
                  [(rotulo, 'resposta_sha256' in contexto)
                   for rotulo, contexto in registros['validacao-SESSAO-rN.contexto.json']]
-                 == [(f'validacao-{SESSAO}-r{n}.contexto.json', n == 2) for n in (1, 2)]
+                 == [(f'validacao-{SESSAO}-r{n}.contexto.json', n == 2) for n in (1, 2, 3)]
                  and bool(re.fullmatch(r'[0-9a-f]{64}',
                                        registros['validacao-SESSAO-rN.contexto.json'][1][1]['resposta_sha256'])),
                  [r for r, _ in registros['validacao-SESSAO-rN.contexto.json']], controlador=True)
@@ -607,7 +637,7 @@ def main():
                               - set(tabela[nome].get('sem_exemplo', [])))
             conferir(f'{nome}: todo campo da tabela aparece em algum registro gerado, salvo os de "sem_exemplo"',
                      not ausentes, [f'ausentes: {ausentes}'],
-                     controlador=nome in ('validar.jsonl', 'validacao-SESSAO.aprovado',
+                     controlador=nome in ('validar.jsonl', 'validacao-SESSAO.aprovado', 'validacao-SESSAO.unico',
                                           'validacao-SESSAO-rN.contexto.json', 'SESSAO.json'))
 
         # O teste precisa falhar quando um campo muda de nome. Primeiro numa

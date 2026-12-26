@@ -172,9 +172,14 @@ monitoramento, incluindo reservas interativas, seguem o prazo anterior.
   - `rotulo`: nome da sessão (`JANGADA_SESSAO`); fora de sessão, nome da
     pasta. Caracteres fora de `[A-Za-z0-9_.-]` viram `-`. Não é único no
     tempo: uma sessão nova com o mesmo nome repete o rótulo.
-  - `rodada`: rodada da entrega atual. Recomeça em 1 depois de um APROVADO.
+  - `rodada`: rodada da entrega atual. Recomeça em 1 depois de um APROVADO, mas
+    não depois de um `aprovado_provedor_unico`.
     Não é o N do arquivo `validacao-*-rN.md`, que só cresce.
-  - `resultado`: `aprovado`, `revisar`, `erro` ou `limite`.
+  - `resultado`: `aprovado`, `revisar`, `erro`, `limite` ou
+    `aprovado_provedor_unico`, a aprovação dada só pelo próprio provedor
+    ([provedor único](provedor-unico.md#revisão)). Este conta como rodada e tem
+    tokens, `resposta` e `responde_a` como os outros pareceres, mas nunca como
+    aprovação independente.
   - `etapa`: `revisor`, `local` (barrado pela verificação determinística)
     ou vazio (no `limite`).
   - `revisor`: `claude`, `agy` ou `codex`.
@@ -185,7 +190,8 @@ monitoramento, incluindo reservas interativas, seguem o prazo anterior.
   - `autor`: primeira palavra de `.agente` do `SESSAO.json`. Vazio fora de
     sessão.
   - `independente`: falso na autorrevisão (revisor igual ao autor ou
-    `mesmo`) e quando a autoria não é confiável (autor vazio, ou revisão de
+    `mesmo`), em toda linha da sessão de provedor único e quando a autoria
+    não é confiável (autor vazio, ou revisão de
     fora do isolamento sem a cópia da sessão em `revisoes/`).
   - `execucao`: o `.execucao` do `SESSAO.json`; `null` sem vínculo.
   - `arquivos`, `mais`, `menos`: tamanho do diff (arquivo novo conta as
@@ -256,7 +262,8 @@ arquivos apagados. Em 26/09/2026 havia 41 arquivos.
 | `revisao-claude-*.md` | 1 | 22/09 | revisão feita à mão | ninguém |
 | `fim-SESSAO.log` | 2 | 22/09 e 25/09 | `em_separado` em `bin/jangada-agente-fim` (saída do encerramento pela própria sessão); desde 25/12/2026, arquivo novo com modo 0600, sem seguir link nem reaproveitar o que estava ali, na pasta dos registros da sessão | em `agentes/`, substituído no próximo fim da mesma sessão; em `sessoes/SESSAO`, vai com a pasta para `encerradas/` |
 
-- **Primeira linha:** `STATUS: APROVADO` ou `STATUS: REVISAR`. O
+- **Primeira linha:** `STATUS: APROVADO` ou `STATUS: REVISAR`; na sessão de
+  provedor único, a aprovação é gravada como `STATUS: APROVADO_PROVEDOR_UNICO`. O
   `jangada-validar` lê só a primeira linha não vazia, para um apontamento
   que cita o diff não aprovar a entrega, e aceita marcação de Markdown
   (`## STATUS:`, `**STATUS:**`) com a expressão da linha 756:
@@ -282,8 +289,10 @@ arquivos apagados. Em 26/09/2026 havia 41 arquivos.
   mandado ao revisor), `protegido` (verdadeiro na rodada feita fora do
   isolamento) e `execucao_revisao`; `resposta_sha256` só quando a rodada
   traz `--resposta`. Quando o revisor responde, ganha `revisor_executado`,
-  `modelo_executado`, `resultado` (`APROVADO` ou `REVISAR`),
-  `autoria_confiavel` e `local_verified`; na reprovação local e na falha do
+  `modelo_executado`, `resultado` (`APROVADO`, `REVISAR` ou
+  `APROVADO_PROVEDOR_UNICO`), `autoria_confiavel` e `local_verified`, e, só na
+  sessão de provedor único, `independente`, sempre falso; na reprovação local
+  e na falha do
   revisor esses campos faltam.
 - **O que dá para recuperar:**
   - sessão, do nome: `validacao-<rotulo>-rN.md` e `parecer-<sessao>-rN.md`;
@@ -320,11 +329,17 @@ O `jangada-isolar` a oculta, então o agente isolado não lê nem grava ali.
 | `SESSAO.json` | `bin/jangada-agente`, fora do isolamento, ao abrir a sessão: `sessao`, `raiz`, `worktree`, `ramo`, `base`, `agente`, `perfil`, `desde`, `tarefa`, `inicio`, `revisor`, `delegar`, `execucao`, `atividade`, `tarefa_id`, `modelos_tarefa`, `coordenador_sessao`, `conta_agy`, os ausentes omitidos; a partir de 14/12/2026 o `perfil` vale na restauração do autor agy | `bin/jangada-agente-fim`, ao encerrar |
 | `validacao-SESSAO-rN.md` | `bin/jangada-validar` rodado fora do isolamento: pelo atendente da sessão, a pedido do agente isolado (`--atendido`), ou pelo `--integrar` | `bin/jangada-agente-fim`, ao encerrar |
 | `validacao-SESSAO.aprovado` | idem, no APROVADO: `COMMIT N limpo` ou `COMMIT N sujo` | `bin/jangada-agente-fim`, ao encerrar |
+| `validacao-SESSAO.unico` | idem, na aprovação da sessão de provedor único, no lugar do `.aprovado` | `bin/jangada-validar`, quando está malformada ou uma revisão nova do mesmo commit não aprova; `bin/jangada-agente-fim`, ao encerrar, depois de arquivar |
 | `validar.jsonl` | idem, uma linha por rodada, no formato da seção 1 | ninguém |
 | `validacao-SESSAO.erros` | `bin/jangada-validar --atendido`, quando o revisor falha ou vence o prazo: um inteiro, os erros seguidos; no 3, recusa novos pedidos ([isolamento](isolamento.md#o-atendente-da-revisão)) | `bin/jangada-validar` fora, na rodada com parecer; `bin/jangada-agente-fim`, ao encerrar |
 | `execucoes-SESSAO.jsonl` | `nucleo/atendente.py`, a cada execução pedida pelo `jangada-rodar` (seção 14) | `bin/jangada-agente-fim`, ao encerrar, depois de arquivar |
 | `travas-rodar/SESSAO.lock` | `nucleo/atendente.py`, vazio, em sessão com regras de execução | ninguém |
 
+- **Conteúdo do `.unico`:** um objeto JSON com os campos do `.aprovado` (seção
+  2): `cabeca`, `num`, `limpo`, `base`, `base_sha`, `ponto`, `candidate_sha`,
+  `candidate_tree`, `reviewer`, `model`, `author`, `local_verified` e
+  `independent`, sempre falso. Tem mais três, do modo congelado na cópia:
+  `provedor`, `ativacao` e `ate`. O `--integrar` não a aceita.
 - O `jangada-validar --metricas` lê os dois `validar.jsonl` e diz quantas
   aprovações vieram de fora.
 - O painel marca a origem `revisoes` e forma entregas próprias
@@ -1044,7 +1059,8 @@ bordas para conferir assinaturas não entra nessas contagens.
   - `tokens_revisor` (desde 17/10/2026): soma, campo a campo, do
     `tokens_revisor` das rodadas da sessão em `revisoes/validar.jsonl`
     (seção 1). Entram as linhas com o mesmo `rotulo`
-    e `execucao`, etapa `revisor`, resultado `aprovado` ou `revisar` e, com
+    e `execucao`, etapa `revisor`, resultado `aprovado`, `revisar` ou
+    `aprovado_provedor_unico` e, com
     `inicio` conhecido, `data` a partir dele. Tem `entrada`, `saida`,
     `cache_lido` e `total`, cada um `null` quando nenhuma rodada mediu aquele
     campo, mais `rodadas_medidas` (rodadas com algum campo medido) e

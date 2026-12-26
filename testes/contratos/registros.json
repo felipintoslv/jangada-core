@@ -102,7 +102,7 @@
   },
   "validacao-SESSAO-rN.md": {
     "secao": "2",
-    "primeira_linha": "^[#\\s*]*STATUS:[\\s*]*(APROVADO|REVISAR)[\\s*]*$"
+    "primeira_linha": "^[#\\s*]*STATUS:[\\s*]*(APROVADO|APROVADO_PROVEDOR_UNICO|REVISAR)[\\s*]*$"
   },
   "validacao-SESSAO.aprovado": {
     "secao": "2",
@@ -120,6 +120,27 @@
       "author": {"tipo": ["texto"], "obrigatorio": true},
       "local_verified": {"tipo": ["booleano"], "obrigatorio": true},
       "independent": {"tipo": ["booleano"], "obrigatorio": true}
+    }
+  },
+  "validacao-SESSAO.unico": {
+    "secao": "2b",
+    "campos": {
+      "cabeca": {"tipo": ["texto"], "obrigatorio": true},
+      "num": {"tipo": ["inteiro"], "obrigatorio": true},
+      "limpo": {"tipo": ["booleano"], "obrigatorio": true},
+      "base": {"tipo": ["texto"], "obrigatorio": true},
+      "base_sha": {"tipo": ["texto"], "obrigatorio": true},
+      "ponto": {"tipo": ["texto"], "obrigatorio": true},
+      "candidate_sha": {"tipo": ["texto"], "obrigatorio": true},
+      "candidate_tree": {"tipo": ["texto"], "obrigatorio": true},
+      "reviewer": {"tipo": ["texto"], "obrigatorio": true},
+      "model": {"tipo": ["texto"], "obrigatorio": true},
+      "author": {"tipo": ["texto"], "obrigatorio": true},
+      "local_verified": {"tipo": ["booleano"], "obrigatorio": true},
+      "independent": {"tipo": ["booleano"], "obrigatorio": true},
+      "provedor": {"tipo": ["texto"], "obrigatorio": true},
+      "ativacao": {"tipo": ["texto"], "obrigatorio": true},
+      "ate": {"tipo": ["inteiro"], "obrigatorio": true}
     }
   },
   "validacao-SESSAO-rN.contexto.json": {
@@ -143,7 +164,8 @@
       "modelo_executado": {"tipo": ["texto"], "obrigatorio": false},
       "resultado": {"tipo": ["texto"], "obrigatorio": false},
       "autoria_confiavel": {"tipo": ["booleano"], "obrigatorio": false},
-      "local_verified": {"tipo": ["booleano"], "obrigatorio": false}
+      "local_verified": {"tipo": ["booleano"], "obrigatorio": false},
+      "independente": {"tipo": ["booleano"], "obrigatorio": false}
     }
   },
   "SESSAO.json": {

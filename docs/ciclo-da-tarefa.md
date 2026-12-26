@@ -461,6 +461,7 @@ flowchart TD
     L -- APROVADO --> P{verificação local completa<br>e revisão independente?}
     P -- sim --> M[grava .aprovado<br>registra, código 0]
     P -- não --> N
+    P -- sessão de provedor único --> U[grava .unico<br>registra, código 6]
     L -- REVISAR --> N[registra, código 3]
 ```
 
@@ -539,7 +540,8 @@ flowchart TD
   revisão pelo mesmo modelo no pedido. Cada falha vira uma linha `erro` no
   `validar.jsonl`, e o estado registra quem deu o parecer. O Codex fica fora
   da troca quando o diff não cabe no pedido. Com `--revisor`, vale só o
-  revisor pedido.
+  revisor pedido. Na sessão de [provedor único](provedor-unico.md#revisão),
+  revisor, modelo e esforço vêm da cópia protegida e não há troca.
   Cada chamada ao revisor tem prazo de `JANGADA_VALIDAR_PRAZO` segundos
   (540): vencido, o revisor e o que ele abriu são encerrados, e a rodada sai
   com código 1 e sem parecer, sem passar a outro modelo. Como as rodadas são contadas pelos pareceres,
@@ -562,13 +564,17 @@ flowchart TD
   exatamente `STATUS: APROVADO` ou `STATUS: REVISAR`, em maiúsculas. Outra
   forma conta como REVISAR. Parecer aprovado sem verificação local completa
   ou produzido pelo autor vira REVISAR e não gera marca de aprovação. Fora
-  do isolamento, autoria sem cópia protegida da sessão também não aprova.
+  do isolamento, autoria sem cópia protegida da sessão também não aprova. Na
+  sessão de provedor único, a aprovação é gravada como
+  `STATUS: APROVADO_PROVEDOR_UNICO`, com a marca `.unico`, que não encurta a
+  próxima revisão nem serve ao `--integrar`.
 
 | Código | Significado |
 |---|---|
 | 0 | APROVADO |
 | 3 | REVISAR (do revisor ou da verificação local) |
 | 4 | limite de rodadas |
+| 6 | APROVADO_PROVEDOR_UNICO: só o próprio provedor aprovou, sem revisão independente |
 | 1 | erro: sem diff, nenhum revisor respondeu, prazo vencido, opção desconhecida |
 
 ## Fim da sessão

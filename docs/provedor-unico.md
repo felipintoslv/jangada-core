@@ -2,9 +2,10 @@
 
 O `jangada-modo` registra que um projeto deve usar uma IA só, por prazo
 limitado. O `jangada-agente` e o `jangada-agentes --restaurar` obedecem: a sessão
-abre só com esse provedor e só recebe o login dele. **A revisão e a integração
-ainda não conhecem o modo:** por enquanto, a sessão abre e trabalha, mas não é
-aprovada nem integrada.
+abre só com esse provedor e só recebe o login dele. O `jangada-validar` também:
+quem revisa é o modelo forte do mesmo provedor, e a aprovação dele tem nome,
+marca e código próprios. **A integração ainda não conhece o modo:** o
+`--integrar` recusa a sessão que só tem essa marca.
 
 ## Uso
 
@@ -72,6 +73,34 @@ depois. Também não reabre se o modo foi ligado de novo, ainda que com o mesmo
 provedor. Nada é apagado, e a mensagem diz como encerrar: `jangada-agente-fim
 SESSAO` mantém os commits no ramo da sessão e pergunta antes de descartar o que
 não está em commit.
+
+## Revisão
+
+Na sessão do modo, o `jangada-validar` confere `valer` antes de qualquer saída e
+de novo logo antes de publicar o resultado. O par vem da cópia protegida:
+
+- **Revisor:** o da tabela acima, com esforço `high`, em processo novo, isolado e
+  só com o login do provedor. O agy usa a conta gravada na cópia, se houver.
+- **Opções:** `--revisor`, `--modelo` e `--esforco` diferentes do par são
+  recusados; `--revisor mesmo` e o nome do provedor valem. As variáveis
+  `JANGADA_VALIDAR_REVISOR`, `_MODELO` e `_ESFORCO` não mudam nada.
+- **Pasta:** só a da sessão.
+- **Falha, falta de cota ou prazo vencido:** a revisão para com código 1, sem
+  outro provedor nem outro modelo.
+- **Pedido:** o revisor lê que o autor é do mesmo provedor, que não haverá outra
+  revisão e que, na dúvida, deve responder REVISAR.
+
+A aprovação exige verificação local completa e sai como
+`STATUS: APROVADO_PROVEDOR_UNICO`, com código 6. Ela não é revisão independente:
+o autor para ali e avisa o usuário. A marca é
+`revisoes/validacao-SESSAO.unico` ([registros](registros.md)); o `.aprovado` não
+é criado. Nenhuma das duas encurta o diff nem recomeça as rodadas nessa sessão.
+Uma revisão nova do mesmo commit que não aprove retira a marca.
+
+| Situação | O que acontece |
+|---|---|
+| modo vencido, desligado, religado ou inválido, ou cópia malformada | nada roda e o parecer guardado não é mostrado: código 1 e o motivo |
+| modo que deixa de valer durante a revisão | o parecer fica guardado como REVISAR, sem marca: código 1 |
 
 ## Quando ligar é recusado
 
