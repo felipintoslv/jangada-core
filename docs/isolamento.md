@@ -534,6 +534,12 @@ nos sete níveis que o git 2.98 abre. Elo que não é arquivo regular, ou passa 
 um repositório de cima não atrapalha o de baixo, mas um `.git` que o git pula
 não o esconde.
 
+As variáveis que levariam o git a outro repositório, índice, refs ou objetos,
+como `GIT_DIR` e `GIT_OBJECT_DIRECTORY`, saem do ambiente quando um comando do
+Core carrega o `jangada-config`: vale o repositório da pasta, e o agente que o
+comando abre também não as recebe. `GIT_CEILING_DIRECTORIES` e
+`GIT_DISCOVERY_ACROSS_FILESYSTEM` continuam valendo, na conferência e no git.
+
 Limites:
 
 - Com o agente vivo, o arquivo pode ser trocado entre a conferência e a leitura.
