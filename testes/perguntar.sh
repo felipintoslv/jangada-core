@@ -484,7 +484,9 @@ modulo = repo / 'nucleo/atendente.py'
 spec = importlib.util.spec_from_file_location('atendente', modulo)
 at = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(at)
-politica, msg = at.politica_projeto, at.mensagens
+# O atendente só o importa com a mediação ligada; a pasta já está no caminho.
+import mensagens as msg
+politica = at.politica_projeto
 DONO = {'papel': 'dono'}
 
 

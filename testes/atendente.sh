@@ -462,6 +462,184 @@ mkdir "$tmp/importar"
 conferir "caso 14: importar nucleo/atendente.py não tem efeito" \
   python3 -I -B "$F/importar.py" "$repo_jangada/nucleo/atendente.py" "$tmp/importar"
 
+# Caso 16: a abertura interrompida entre criar os soquetes e servir. Com o cano
+# do "pronto" cheio, o atendente cria os soquetes e fica parado ali até o teste
+# mandar o sinal, matar o pai, fechar o cano ou esvaziá-lo.
+cat >"$F/janela.py" <<'EOF'
+import ctypes, fcntl, json, os, pathlib, shutil, signal, socket, subprocess, sys, time
+repo, tmp = map(pathlib.Path, sys.argv[1:])
+sys.path.append(str(repo / 'nucleo'))
+import politica as pol
+# O atendente órfão passa a ser filho deste processo, que assim o espera.
+assert ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0
+estado, raiz = tmp / 'estado/jangada', tmp / 'raiz'
+(estado / 'revisoes').mkdir(parents=True)
+(estado / 'agentes').mkdir()
+raiz.mkdir()
+ambiente = {'PATH': os.environ['PATH'], 'HOME': str(tmp), 'XDG_STATE_HOME': str(tmp / 'estado'),
+            'XDG_CONFIG_HOME': str(tmp / 'config'), 'XDG_RUNTIME_DIR': str(tmp)}
+SOQUETES = {'nada': ['soquete'], 'regras': ['rodar.sock', 'soquete'], 'mediacao': ['perguntar.sock', 'soquete'],
+            'tudo': ['perguntar.sock', 'rodar.sock', 'soquete']}
+for nome in SOQUETES:
+    r = {'sessao': nome, 'raiz': str(raiz), 'agente': 'claude', 'execucao': 'exe-0123456789abcdef'}
+    if nome != 'nada':
+        p = pol.conferir({'versao': 1, 'raiz': str(raiz), 'mediacao': nome != 'regras',
+                          'executar': [] if nome == 'mediacao' else [{'id': 'py', 'binario': 'python3'}]}, str(raiz))
+        r.update(politica_sessao=p, politica_sha256=pol.resumo(p))
+    (estado / 'revisoes' / f'{nome}.json').write_text(json.dumps(r))
+n = 0
+
+
+def conferir(nome, certo, detalhe=''):
+    print('ok' if certo else 'FALHA', nome, '' if certo else f'({detalhe})', flush=True)
+
+
+def nova_pasta():
+    global n
+    n += 1
+    pasta = tmp / f'atendente-{n}'
+    pasta.mkdir(0o700)
+    return pasta
+
+
+def comando(pasta, sessao, pai, nucleo=repo / 'nucleo'):
+    return [sys.executable, '-I', '-B', str(nucleo / 'atendente.py'), str(pasta), sessao, '/bin/false', str(pai), str(estado)]
+
+
+def abrir(pasta, sessao, saida, **opcoes):
+    return subprocess.Popen(comando(pasta, sessao, os.getpid(), **opcoes), stdin=subprocess.DEVNULL, stdout=saida,
+                            stderr=subprocess.DEVNULL, env=ambiente).pid
+
+
+def cano_cheio():
+    ler, escrever = os.pipe()
+    fcntl.fcntl(escrever, fcntl.F_SETPIPE_SZ, 4096)
+    os.set_blocking(escrever, False)
+    try:
+        while True:
+            os.write(escrever, b'x' * 4096)
+    except BlockingIOError:
+        os.set_blocking(escrever, True)
+    return ler, escrever
+
+
+def ate(condicao, prazo=15):
+    limite = time.monotonic() + prazo
+    while not condicao():
+        if time.monotonic() > limite:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def codigo(pid):
+    """Código de saída, ou None se ele não sai; aí é morto."""
+    achado = []
+    if ate(lambda: achado or achado.extend(filter(lambda r: r[0], [os.waitpid(pid, os.WNOHANG)]))):
+        return os.waitstatus_to_exitcode(achado[0][1])
+    os.kill(pid, signal.SIGKILL)
+    os.waitpid(pid, 0)
+
+
+def resto(pasta):
+    return sorted(p.name for p in pasta.iterdir()) if pasta.exists() else None
+
+
+for sessao, soquetes in SOQUETES.items():
+    pasta = nova_pasta()
+    ler, escrever = os.pipe()
+    os.close(ler)
+    pid = abrir(pasta, sessao, escrever)
+    os.close(escrever)
+    saiu = codigo(pid)
+    conferir(f'{sessao}: cano fechado antes do pronto não deixa nada', saiu == 1 and resto(pasta) is None, (saiu, resto(pasta)))
+
+    for nome, sinal, orfao, fecha in (('cano fechado', None, False, True), ('SIGTERM', signal.SIGTERM, False, False),
+                                      ('SIGHUP', signal.SIGHUP, False, False), ('SIGTERM e cano fechado', signal.SIGTERM, False, True),
+                                      ('pai morto', None, True, False), ('pai morto e cano fechado', None, True, True)):
+        pasta = nova_pasta()
+        ler, escrever = cano_cheio()
+        if orfao:
+            meio = subprocess.Popen([sys.executable, '-I', '-c', """import os, subprocess, sys, time
+argumentos = [a.replace('PAI', str(os.getpid())) for a in sys.argv[2:]]
+print(subprocess.Popen(argumentos, stdin=subprocess.DEVNULL, stdout=int(sys.argv[1]), stderr=subprocess.DEVNULL).pid, flush=True)
+time.sleep(60)""", str(escrever), *comando(pasta, sessao, 'PAI')], pass_fds=[escrever], stdout=subprocess.PIPE, env=ambiente)
+            pid = int(meio.stdout.readline())
+        else:
+            pid = abrir(pasta, sessao, escrever)
+        os.close(escrever)
+        criou = ate(lambda: resto(pasta) == soquetes)
+        if orfao:
+            meio.kill()
+            meio.wait()
+        if sinal:
+            os.kill(pid, sinal)
+        if not fecha:
+            while b'pronto' not in os.read(ler, 65536):
+                pass
+        os.close(ler)
+        saiu = codigo(pid)
+        conferir(f'{sessao}: {nome} depois de criar os soquetes não deixa nada',
+                 criou and saiu == int(fecha) and resto(pasta) is None, (criou, saiu, resto(pasta)))
+
+
+def recusado(pasta, sessao, **opcoes):
+    ler, escrever = os.pipe()
+    pid = abrir(pasta, sessao, escrever, **opcoes)
+    os.close(escrever)
+    with os.fdopen(ler) as saida:
+        return codigo(pid), saida.read()
+
+
+# O que já estava na pasta é de outro e fica, com a pasta.
+pasta = nova_pasta()
+(pasta / 'perguntar.sock').write_text('alheio')
+r = recusado(pasta, 'tudo')
+conferir('falha no terceiro soquete tira só os dois que criou',
+         r[0] == 1 and 'in use' in r[1] and resto(pasta) == ['perguntar.sock'] and (pasta / 'perguntar.sock').read_text() == 'alheio',
+         (r, resto(pasta)))
+pasta = nova_pasta()
+alheio = socket.socket(socket.AF_UNIX)
+alheio.bind(str(pasta / 'soquete'))
+r = recusado(pasta, 'nada')
+conferir('soquete de outro atendente fica', r[0] == 1 and resto(pasta) == ['soquete'], (r, resto(pasta)))
+
+# A mediação que falha depois de o registro de execuções abrir.
+(estado / 'revisoes/mensagens/tudo.jsonl').unlink()
+(estado / 'revisoes/mensagens/tudo.jsonl').symlink_to(tmp / 'alvo')
+pasta = nova_pasta()
+r = recusado(pasta, 'tudo')
+conferir('política que falha no meio diz o motivo e não deixa a pasta',
+         r[0] == 1 and r[1].strip() not in ('', 'pronto') and resto(pasta) is None, (r, resto(pasta)))
+
+# Sem mediação, o módulo das mensagens nem é importado.
+shutil.copytree(repo / 'nucleo', tmp / 'nucleo')
+(tmp / 'nucleo/mensagens.py').write_text("raise RuntimeError('importou mensagens')\n")
+for sessao in SOQUETES:
+    pasta = nova_pasta()
+    if sessao in ('mediacao', 'tudo'):
+        r = recusado(pasta, sessao, nucleo=tmp / 'nucleo')
+        conferir(f'{sessao}: módulo que não carrega diz o motivo e não deixa a pasta',
+                 r == (1, 'importou mensagens\n') and resto(pasta) is None, (r, resto(pasta)))
+        continue
+    ler, escrever = os.pipe()
+    pid = abrir(pasta, sessao, escrever, nucleo=tmp / 'nucleo')
+    os.close(escrever)
+    with os.fdopen(ler) as saida:
+        dito = saida.readline()
+    if dito == 'pronto\n':
+        os.kill(pid, signal.SIGTERM)
+    saiu = codigo(pid)
+    conferir(f'{sessao}: sem mediação não importa mensagens', dito == 'pronto\n' and saiu == 0 and resto(pasta) is None,
+             (dito, saiu, resto(pasta)))
+print('ok chegou ao fim', flush=True)
+EOF
+mkdir "$tmp/janela"
+python3 -I -B "$F/janela.py" "$repo_jangada" "$tmp/janela" >"$F/janela.out" 2>"$F/janela.err"
+while read -r resultado nome; do conferir "caso 16: $nome" [ "$resultado" = ok ]; done <"$F/janela.out"
+conferir "caso 16: todas as conferências rodaram" [ "$(tail -n1 "$F/janela.out")" = "ok chegou ao fim" ]
+[[ ! -s "$F/janela.err" ]] || sed 's/^/      /' "$F/janela.err"
+
 # Caso 15: numa cópia do Core sem o módulo, a sessão abre com o aviso e sem o
 # soquete, e a pasta dele é apagada.
 mkdir "$tmp/core"

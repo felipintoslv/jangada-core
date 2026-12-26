@@ -219,7 +219,8 @@ uma sessão de agente roda fora, pedida pelo soquete.
   para dentro: o agente define as variáveis de dentro.
 - **Fim:** o atendente sai quando o `jangada-isolar` acaba, mesmo morto por
   KILL (confere o pai a cada segundo), e encerra a revisão e a execução em
-  curso: SIGTERM nas duas, até 3 s, e SIGKILL.
+  curso: SIGTERM nas duas, até 3 s, e SIGKILL. Também apaga os soquetes que
+  criou e a pasta quando a abertura falha ou é interrompida antes de servir.
 - **Com política de projeto:** o atendente lê `revisoes/SESSAO.json` uma vez,
   na partida. Se o registro traz política e o atendente não abre, inclusive
   por política que não confere, o `jangada-isolar` sai com 1 e a sessão não

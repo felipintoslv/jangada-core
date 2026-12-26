@@ -18,8 +18,8 @@ jangada-perguntar: grava a pergunta em revisoes/mensagens/ e espera a resposta,
 que chega pelo jangada-agentes. A espera não toma a trava da revisão nem a do
 jangada-rodar.
 
-Sai quando o pai muda ou com SIGTERM ou SIGHUP, encerra o que estiver em curso
-e apaga os soquetes e a pasta.
+Sai quando o pai muda, com SIGTERM ou SIGHUP ou se a abertura falha, encerra o
+que estiver em curso e apaga os soquetes que criou e a pasta, se ficar vazia.
 """
 
 from datetime import datetime
@@ -41,8 +41,10 @@ import unicodedata
 # O -I tira a pasta do módulo do caminho de importação. Vai no fim: a
 # biblioteca padrão continua valendo primeiro.
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-import mensagens  # noqa: E402
 import politica as politica_projeto  # noqa: E402
+
+# O main o importa só com a mediação ligada: ele dobra o custo da partida.
+mensagens = None
 
 CONEXOES = 8
 TETO = 512 * 1024
@@ -243,9 +245,12 @@ def fechar_descritores():
                 pass
 
 
-def abrir_soquete(caminho):
+def abrir_soquete(caminho, criados):
+    """Anota em CRIADOS o que o encerramento apaga: o soquete que já estava ali
+    é de outro."""
     servidor = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     servidor.bind(caminho)
+    criados.append(caminho)
     servidor.listen(CONEXOES)
     servidor.setblocking(False)
     return servidor
@@ -753,27 +758,28 @@ def servir(servidores, acordar, pai, marcado):
                     vagas.release()
 
 
-def encerrar(pasta, executor, perguntas):
-    filhos.encerrar()
-    if executor is not None:
-        # Quem executa só larga a vaga depois da linha do fim; tomada aqui,
-        # ninguém começa outra. Sem prazo: a trava do registro cai com o
-        # processo, e sair antes liberaria um registro incompleto.
-        executor.ativa.acquire()
-    if perguntas is not None:
-        # As esperas caem com o processo; uma gravação em curso termina antes.
-        perguntas.registro.fila.acquire(timeout=mensagens.PRAZO_TRAVA + 1)
-    for apagar, alvo in ((os.unlink, os.path.join(pasta, 'soquete')),
-                         (os.unlink, os.path.join(pasta, 'rodar.sock')),
-                         (os.unlink, os.path.join(pasta, 'perguntar.sock')), (os.rmdir, pasta)):
-        try:
-            apagar(alvo)
-        except OSError:
-            pass
-    os._exit(0)
+def encerrar(pasta, criados, executor, perguntas, codigo):
+    try:
+        filhos.encerrar()
+        if executor is not None:
+            # Quem executa só larga a vaga depois da linha do fim; tomada aqui,
+            # ninguém começa outra. Sem prazo: a trava do registro cai com o
+            # processo, e sair antes liberaria um registro incompleto.
+            executor.ativa.acquire()
+        if perguntas is not None:
+            # As esperas caem com o processo; uma gravação em curso termina antes.
+            perguntas.registro.fila.acquire(timeout=mensagens.PRAZO_TRAVA + 1)
+    finally:
+        for apagar, alvo in (*((os.unlink, caminho) for caminho in criados), (os.rmdir, pasta)):
+            try:
+                apagar(alvo)
+            except OSError:
+                pass
+        os._exit(codigo)
 
 
 def main(argumentos):
+    global mensagens
     pasta, sessao, validar, pai, estado = argumentos[0], argumentos[1], argumentos[2], int(argumentos[3]), argumentos[4]
     fechar_descritores()
     # O tratador só marca. O encerramento toma travas que o código
@@ -786,32 +792,37 @@ def main(argumentos):
         signal.signal(sinal, lambda numero, _: marcado.append(numero))
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     executor = perguntas = None
+    criados, codigo = [], 1
+    # Tudo o que segue sai pelo encerrar. Com o jangada-isolar morto por KILL
+    # ninguém mais apaga a pasta, e escrever para ele também falha.
     try:
-        achado = carregar(estado, sessao)
-        if achado is not None:
-            politica, tarefa, execucao, provedor = achado
-            if politica['executar']:
-                executor = Executor(os.path.join(os.path.dirname(validar), 'jangada-isolar'), politica, tarefa,
-                                    Execucoes(estado, sessao, execucao))
-            if politica['mediacao']:
-                perguntas = Perguntas(estado, sessao, provedor,
-                                      mensagens.Registro(estado, sessao, execucao, criar=True))
-        servidores = [(abrir_soquete(os.path.join(pasta, 'soquete')), responder, sessao, validar)]
-        if executor is not None:
-            servidores.append((abrir_soquete(os.path.join(pasta, 'rodar.sock')), executor.responder))
+        try:
+            achado = carregar(estado, sessao)
+            if achado is not None:
+                politica, tarefa, execucao, provedor = achado
+                if politica['executar']:
+                    executor = Executor(os.path.join(os.path.dirname(validar), 'jangada-isolar'), politica, tarefa,
+                                        Execucoes(estado, sessao, execucao))
+                if politica['mediacao']:
+                    import mensagens
+                    perguntas = Perguntas(estado, sessao, provedor,
+                                          mensagens.Registro(estado, sessao, execucao, criar=True))
+            servidores = [(abrir_soquete(os.path.join(pasta, 'soquete'), criados), responder, sessao, validar)]
+            if executor is not None:
+                servidores.append((abrir_soquete(os.path.join(pasta, 'rodar.sock'), criados), executor.responder))
+            if perguntas is not None:
+                servidores.append((abrir_soquete(os.path.join(pasta, 'perguntar.sock'), criados), perguntas.responder))
+        except Exception as erro:
+            print(str(erro).replace('\n', ' '), flush=True)
+            return
+        print('pronto', flush=True)
+        sys.stdout.close()
+        codigo = 0
         if perguntas is not None:
-            servidores.append((abrir_soquete(os.path.join(pasta, 'perguntar.sock')), perguntas.responder))
-    except (OSError, ValueError, TypeError) as erro:
-        print(str(erro).replace('\n', ' '), flush=True)
-        sys.exit(1)
-    print('pronto', flush=True)
-    sys.stdout.close()
-    if perguntas is not None:
-        threading.Thread(target=perguntas.retomar, daemon=True).start()
-    try:
+            threading.Thread(target=perguntas.retomar, daemon=True).start()
         servir(servidores, acordar, pai, marcado)
     finally:
-        encerrar(pasta, executor, perguntas)
+        encerrar(pasta, criados, executor, perguntas, codigo)
 
 
 if __name__ == '__main__':
