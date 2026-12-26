@@ -1019,9 +1019,13 @@ jangada_clone_criar() {
       && git config --file "$destino/.git/config" "$chave" "$valor"
   done
   if [[ -s "$objetos/info/alternates" ]]; then
+    # O ramo é o HEAD do clone, e o git recusa fetch para ramo aberto: os commits
+    # chegam por refs temporárias.
     jangada_git_seguro -C "$destino" -c transfer.fsckObjects=true fetch -q --no-tags "$raiz" \
-      "$inicio:refs/heads/$ramo" ${ponta:+"$ponta:refs/jangada/ponta"} || return 1
-    jangada_git_seguro -C "$destino" update-ref -d refs/jangada/ponta 2>/dev/null || true
+      "$inicio:refs/jangada/inicio" ${ponta:+"$ponta:refs/jangada/ponta"} \
+      && jangada_git_seguro -C "$destino" update-ref "refs/heads/$ramo" "$inicio" \
+      && jangada_git_seguro -C "$destino" update-ref -d refs/jangada/inicio || return 1
+    [[ -z "$ponta" ]] || jangada_git_seguro -C "$destino" update-ref -d refs/jangada/ponta || return 1
     # Vazio, para o isolamento montá-lo somente leitura: o agente não cria um.
     mkdir -p "$destino/.git/objects/info" && : >"$destino/.git/objects/info/alternates" || return 1
   else
