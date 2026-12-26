@@ -75,7 +75,8 @@ sys.exit(4 if modo == 'cota' else 0)
 def processo_vivo(pid):
     try:
         return pathlib.Path(f'/proc/{pid}/stat').read_text().split(') ', 1)[1][0] != 'Z'
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # O segundo vem quando o processo some entre abrir e ler.
         return False
 
 
