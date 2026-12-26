@@ -1,6 +1,7 @@
 """Execução delimitada: cópia de fontes, arquivos exatos e aceite por hash."""
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -566,9 +567,22 @@ def texto_fontes(fontes):
     return texto
 
 
+def pasta_da_chamada(caminho, esperado):
+    """Pasta de agentes/ criada por fora para esta chamada: vazia, do mesmo dono e sem link."""
+    if caminho.parent != esperado or esperado.resolve() != esperado:
+        raise ValueError("pasta da chamada fora do estado")
+    fd = os.open(caminho, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if os.fstat(fd).st_uid != os.geteuid() or os.listdir(fd):
+            raise ValueError("pasta da chamada de outro dono ou já usada")
+    finally:
+        os.close(fd)
+
+
 def pesquisa(argumentos):
     parser = argparse.ArgumentParser(description="Apoio com fontes e autorização por chamada")
     parser.add_argument("--registro", required=True)
+    parser.add_argument("--runtime")
     parser.add_argument("--papel", choices=["pesquisador", "leitor", "redator", "arquiteto"], default="pesquisador")
     parser.add_argument("--url", action="append", default=[])
     parser.add_argument("--fonte", action="append", default=[])
@@ -602,7 +616,10 @@ def pesquisa(argumentos):
     raiz = Path.cwd().resolve()
     registro = Path(args.registro)
     esperado = Path(os.environ["JANGADA_ESTADO"]) / "agentes"
-    if (registro.parent != esperado or esperado.resolve() != esperado
+    if args.runtime:
+        for pasta in (registro, Path(args.runtime)):
+            pasta_da_chamada(pasta, esperado)
+    elif (registro.parent != esperado or esperado.resolve() != esperado
             or registro.exists() or registro.is_symlink()):
         raise ValueError("registro da pesquisa fora do estado ou já existente")
     casa = Path.home()
@@ -615,9 +632,12 @@ def pesquisa(argumentos):
         raise ValueError("pesquisa exige confiança existente na pasta")
     permissoes = {"allow": ["read_url(" + d + ")" for d in dominios],
                   "deny": settings.get("permissions", {}).get("deny", [])}
-    registro.mkdir(mode=0o700)
-    # As fontes das montagens somente leitura ficam fora da pasta gravável.
-    with tempfile.TemporaryDirectory(prefix="apoio-runtime-", dir=esperado) as temporaria:
+    if not args.runtime:
+        registro.mkdir(mode=0o700)
+    # As fontes das montagens somente leitura ficam fora da pasta gravável. A
+    # pasta dada por fora é ponto de montagem: quem a criou é que a apaga.
+    with (contextlib.nullcontext(args.runtime) if args.runtime
+          else tempfile.TemporaryDirectory(prefix="apoio-runtime-", dir=esperado)) as temporaria:
         runtime = Path(temporaria)
         gravar(runtime, "settings.json", codificar({"trustedWorkspaces": [str(raiz)],
                "permissions": permissoes}), novo=True)

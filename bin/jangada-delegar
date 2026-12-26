@@ -56,6 +56,7 @@
 # jogo aberto, erro ou tempo esgotado). Não chama Claude nem escolhe Codex premium automaticamente.
 set -euo pipefail
 agente_sessao="${JANGADA_AGENTE:-}"
+pasta_registros=""
 # shellcheck source=bin/jangada-config
 source "$(dirname "${BASH_SOURCE[0]}")/jangada-config"
 if [[ -n "${JANGADA_SESSAO:-}" ]]; then
@@ -1122,7 +1123,16 @@ pid_chamada="$(mktemp)"
 # Cada chamada isolada do agy grava conversa e log numa pasta própria em
 # provedores/ (dados por sessão do jangada-isolar), lida aqui e apagada no fim.
 dados_delegacao=()
-trap 'rm -f "$marca" "$saida" "$resposta_agy" "$pid_chamada"; ((${#dados_delegacao[@]} == 0)) || rm -rf -- "${dados_delegacao[@]}"' EXIT
+# A pasta de execução do apoio só serve à chamada, e a de registro que ficou
+# vazia não registra nada.
+runtime_apoio=""
+pasta_apoio="${pasta_registros:-$JANGADA_ESTADO/agentes}"
+limpar_apoio() {
+  [[ -z "$runtime_apoio" ]] || rm -rf -- "$runtime_apoio"
+  runtime_apoio=""
+  [[ -z "$registro_ferramentas" ]] || rmdir -- "$registro_ferramentas" 2>/dev/null || true
+}
+trap 'limpar_apoio; rm -f "$marca" "$saida" "$resposta_agy" "$pid_chamada"; ((${#dados_delegacao[@]} == 0)) || rm -rf -- "${dados_delegacao[@]}"' EXIT
 # O timeout da chamada roda em grupo de processos próprio, fora do alcance do
 # SIGHUP que o tmux manda ao fechar a janela do pai. Sem repassar o sinal, o
 # agy seguia órfão até o prazo, gastando cota sem ninguém ler a resposta.
@@ -1227,9 +1237,18 @@ while :; do
   perfil_execucao=agente
   [[ "$papel" == implementador ]] && perfil_execucao=implementacao
   executor_agy=(agy)
+  registros_chamada=""
   if ((apoio_privado)); then
-    registro_ferramentas="$JANGADA_ESTADO/agentes/pesquisa-$delegacao_id-$chamadas_executor"
-    executor_agy=("${apoio_agy[@]}" --registro "$registro_ferramentas" -- agy)
+    # O isolamento desta chamada, sem sessão, não vê agentes/: as duas pastas
+    # nascem aqui, na da sessão que chamou, e lá dentro aparecem em agentes/.
+    nome_apoio="$delegacao_id-$chamadas_executor"
+    registro_ferramentas="$pasta_apoio/pesquisa-$nome_apoio"
+    runtime_apoio="$pasta_apoio/apoio-runtime-$nome_apoio"
+    mkdir -m 0700 -- "$registro_ferramentas" "$runtime_apoio" \
+      || recusar "não foi possível criar as pastas da chamada em $pasta_apoio" erro_execucao
+    registros_chamada="$registro_ferramentas:$runtime_apoio"
+    executor_agy=("${apoio_agy[@]}" --registro "$JANGADA_ESTADO/agentes/${registro_ferramentas##*/}"
+      --runtime "$JANGADA_ESTADO/agentes/${runtime_apoio##*/}" -- agy)
   fi
   chave_dados="delegacao-$$-$delegacao_id-$chamadas_executor"
   pasta_dados="$JANGADA_ESTADO/provedores/agy-$CONTA_AGY_NOME/$chave_dados"
@@ -1240,7 +1259,7 @@ while :; do
   # --kill-after evita trava presa por um agy que ignore o TERM.
   chamada_agy=(timeout "${limite_agy[@]}" --kill-after=10 "$((tempo + 30))"
     "$BASH" -c "exec $agy_fd<&-; exec \"\$@\"" fechar-trava env -u JANGADA_SESSAO JANGADA_HOOK_DESLIGADO=1 JANGADA_AGY_PAPEL="$papel"
-    JANGADA_ISOLAR_DADOS="$chave_dados" \
+    JANGADA_ISOLAR_DADOS="$chave_dados" JANGADA_ISOLAR_REGISTROS="$registros_chamada" \
     JANGADA_ISOLAR_PERFIL="$perfil_execucao" JANGADA_IMPLEMENTACAO_MANIFESTO="$executor_contrato" \
     "$JANGADA_CORE_PATH/bin/jangada-isolar" --provedor agy -- "${executor_agy[@]}" -p "$pedido" --agent "$papel" --model "$modelo" --sandbox \
     --output-format json --print-timeout "${tempo}s")
@@ -1273,6 +1292,7 @@ while :; do
   wait "$!" || codigo=$?
   exec {resposta_fd}>&-
   wait "$pid_resposta" || true
+  limpar_apoio
   resposta="$(cat -- "$resposta_agy")"
   if ((apoio_privado && codigo == 65)) && grep -q '^entrada do apoio recusada:' "$saida"; then
     chamadas_executor=$((chamadas_executor - 1))

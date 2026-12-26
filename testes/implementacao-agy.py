@@ -599,6 +599,7 @@ pasta=Path(next(c["pasta"] for c in contas if c["nome"]=="conta2"))
         arvore = self.tmp / "montagem"
         (arvore / "bin").mkdir(parents=True)
         (arvore / "orquestracao").mkdir()
+        (arvore / "nucleo").symlink_to(REPO / "nucleo")
         for nome in ("jangada-isolar", "jangada-config"):
             texto = fontes[nome] if fontes else (REPO / "bin" / nome).read_text()
             (arvore / "bin" / nome).write_text(texto)
@@ -644,7 +645,13 @@ pasta=Path(next(c["pasta"] for c in contas if c["nome"]=="conta2"))
         # Registros das outras sessões, ocultos em todo isolamento (25/12/2026).
         sessoes = "${TMP}/estado/jangada/sessoes"
         painel = "--tmpfs\n${TMP}/estado/jangada/painel-chave\n"
-        trocas.append((painel, f"--tmpfs\n{sessoes}\n--remount-ro\n{sessoes}\n" + painel))
+        encerradas = "${TMP}/estado/jangada/encerradas"
+        trocas.append((painel, "".join(f"--tmpfs\n{p}\n--remount-ro\n{p}\n" for p in (sessoes, encerradas)) + painel))
+        # Sessão sem registro no estado: agentes/ vazia, em memória.
+        agentes = "${TMP}/estado/jangada/agentes"
+        trocas.append((f"--bind\n{agentes}\n{agentes}\n", ""))
+        marca = "--ro-bind\n/dev/null\n/tmp/.jangada-sem-autoridade\n"
+        trocas.append((marca, f"--tmpfs\n{agentes}\n" + marca))
         # O jangada-isolar só cobre /run/user e os sockets do laço de /run onde
         # eles existem: o esperado depende da máquina que roda o teste.
         trocas.append((trecho_de_run(RUN_DO_CONTRATO), trecho_de_run(run)))
