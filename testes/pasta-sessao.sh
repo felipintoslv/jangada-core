@@ -418,6 +418,24 @@ conferir "encerrada, a pasta vai para encerradas/ ($rc)" igual "$rc $(ls "$sesso
 git -C "$proj" branch -D agente/t >/dev/null 2>&1; abrir_t
 conferir "o nome fica livre para outra sessão ($rc)" igual "$rc $(ls "$sessoes") $(guardada proj--t | wc -l)" "0 proj--t 1"
 limpar_t() { rm -rf "${wts:?}/proj/t"; git -C "$proj" branch -D agente/t >/dev/null 2>&1; novo_estado; }
+# O agente pode apagar o próprio registro: a cópia protegida ainda diz qual clone sai.
+limpar_t; abrir_t; rm "$sessoes/proj--t/proj--t.json"
+rodar jangada-agente-fim proj--t
+conferir "sem o registro, o encerramento ainda remove o clone ($rc)" \
+  igual "$rc $(ls "$sessoes") $(guardada proj--t | wc -l) $(ls -d "$wts/proj/t" 2>/dev/null)" "0  1 "
+# Enquanto a pergunta espera, o nome é encerrado e reaberto por outra chamada.
+limpar_t; abrir_t; echo pendente >"$wts/proj/t/novo.txt"
+echo proj--t >"$tmp/vivas"; rm -f "$tmp/resposta"; mkfifo "$tmp/resposta"
+timeout 20 "$nucleo_teste/bin/jangada-agente-fim" proj--t <"$tmp/resposta" >"$tmp/saida" 2>&1 &
+pid=$!
+exec 7>"$tmp/resposta"
+for ((i = 0; i < 100; i++)); do grep -q novo.txt "$tmp/saida" && break; sleep 0.1; done
+jq '.desde = "2001-01-01T00:00:00-03:00"' "$sessoes/proj--t/proj--t.json" >"$tmp/outra.json"
+cp "$tmp/outra.json" "$sessoes/proj--t/proj--t.json"
+echo s >&7; exec 7>&-; wait "$pid"; rc=$?
+conferir "nome reaberto durante a pergunta: a sessão nova fica inteira ($rc)" \
+  igual "$rc $(cat "$tmp/vivas") $(cat "$wts/proj/t/novo.txt") $(ls "$sessoes" "$estado/revisoes/proj--t.json" | wc -l)" "1 proj--t pendente 4"
+conferir "e o encerramento diz que o registro mudou" grep -q 'mudou durante o encerramento' "$tmp/saida"
 limpar_t; gravar "$agentes" proj--t ANTIGA; antes="$(retrato_t)"; abrir_t
 conferir "registro em agentes/ com o mesmo nome: recusa sem mudar nada" igual "$rc $(retrato_t)" "1 $antes"
 conferir "a recusa diz o que fazer" grep -q 'jangada-agentes --restaurar proj--t' "$tmp/saida"

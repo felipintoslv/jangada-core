@@ -126,7 +126,15 @@ except FALHAS:
     exit 1
   fi
   copia_protegida=1
-  ((tem_registro)) || return 0
+  if ((!tem_registro)); then
+    # O agente apagou o registro da pasta própria: a cópia ainda diz qual é o
+    # clone, que sem isso ficaria no disco sem registro nenhum.
+    _jangada_pasta_propria "$pasta_registros" "$s" || return 0
+    for c in worktree ramo raiz base; do
+      printf -v "$c" %s "$(campo "$c" "$texto")"
+      [[ "${!c}" != *[[:cntrl:]]* ]] || recusar "campo $c com caractere de controle na cópia protegida $copia"
+    done
+  fi
   for c in worktree ramo raiz base; do
     valor="$(campo "$c" "$texto")" || recusar "campo $c ilegível na cópia protegida $copia"
     [[ "${!c}" == "$valor" ]] \
@@ -627,6 +635,17 @@ limpar() {
   local trava_revisoes
   exec {trava_revisoes}<"$JANGADA_ESTADO/revisoes/travas/$s"
   flock -w 15 "$trava_revisoes" || { echo "revisão ocupada; encerramento adiado" >&2; return 1; }
+  # Enquanto o usuário respondia, esta sessão pode ter sido encerrada por outra
+  # chamada e o nome, reaberto: o que vem a seguir atingiria a sessão nova.
+  local lido=""
+  if jangada_registro_existe "$pasta_registros" "$s"; then
+    lido="$(jangada_ler_da_sessao "$pasta_registros" "$s" "$s.json" | identidade_registro)" || lido=ilegível
+  fi
+  if [[ "$(jangada_pasta_sessao "$s" || true)" != "$pasta_registros" || ( -n "$lido" && "$lido" != "$identidade" ) ]]; then
+    echo "o registro de $s mudou durante o encerramento; nada foi feito, confira e repita jangada-agente-fim $s" >&2
+    exec {trava_revisoes}<&-
+    return 1
+  fi
   # Parar o agente não apaga os documentos nem o trabalho produzido.
   "${JANGADA_TMUX[@]}" kill-session -t "=$s" 2>/dev/null || true
   # O atendente de uma sessão com regras de execução segura esta trava até

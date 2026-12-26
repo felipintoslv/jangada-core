@@ -64,7 +64,9 @@ confere que as duas dão a mesma resposta.
   confere. Exige a trava de abertura, a sessão do tmux terminada e nenhum
   processo com a pasta montada; espera 15 s. Se algo falha, avisa, sai com
   código 1 e nada é apagado: as marcas de `revisoes/` só saem depois do
-  movimento, e o comando pode ser repetido.
+  movimento, e o comando pode ser repetido. Sem o registro, que o agente pode
+  apagar, o clone a remover sai da cópia protegida `revisoes/X.json`. Registro
+  que mudou enquanto o usuário respondia para tudo antes de fechar o tmux.
 - **`encerradas/`:** criada com 0700 e oculta em todo isolamento. Nenhuma
   consulta lista o que está ali; só a limpeza da seção 13 apaga.
 - **Nos dois lugares:** vale `sessoes/X`, uma vez na lista. Se ela existe sem
