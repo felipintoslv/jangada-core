@@ -68,7 +68,9 @@ fi
 # Máquina com os projetos em outra pasta: a cópia instalada foi clonada da de
 # trabalho, então o origin dela, quando é uma pasta local, é a cópia de trabalho.
 if [[ -z "$JANGADA_REPO" && -f "$JANGADA_CORE_PATH/.git/config" ]]; then
-  _origem="$(git config -f "$JANGADA_CORE_PATH/.git/config" remote.origin.url 2>/dev/null || true)"
+  # Fora da pasta atual: até o "git config -f" abre o repositório dela, e o
+  # agente pode ter deixado ali um FIFO que o prende.
+  _origem="$(cd / && git config -f "$JANGADA_CORE_PATH/.git/config" remote.origin.url 2>/dev/null || true)"
   [[ "$_origem" == /* && -d "$_origem/.git" ]] && JANGADA_REPO="$_origem"
   unset _origem
 fi
@@ -541,6 +543,21 @@ jangada_git_seguro() {
   git "${args[@]}" "$@"
 }
 
+# Falha se o alternates do repositório de PASTA existe e não é arquivo regular.
+# Todo comando do git o abre, até o rev-parse, e um FIFO ali o prende para
+# sempre: a conferência vem antes do primeiro git. Um .git que é arquivo fica de
+# fora, porque só o git diz para onde ele leva.
+jangada_alternates_regular() {
+  local d arquivo
+  d="$(realpath -e -- "$1" 2>/dev/null)" || return 0
+  while [[ ! -e "${d%/}/.git" && ! -L "${d%/}/.git" ]]; do
+    [[ "$d" != / ]] || return 0
+    d="${d%/*}"; d="${d:-/}"
+  done
+  arquivo="${d%/}/.git/objects/info/alternates"
+  [[ ! -e "$arquivo" || -f "$arquivo" ]]
+}
+
 # Diz se o git achado a partir de PASTA pertence a ela. O .git de uma pasta
 # que o agente grava pode ser um arquivo forjado com o gitdir de outro
 # repositório; por isso a prova é procurada no destino, que ele não grava.
@@ -550,7 +567,8 @@ jangada_git_seguro() {
 # JANGADA_GIT_RAMO (refs/heads/...). Sem git, ou com um .git que o git não lê,
 # devolve 0 com tudo vazio. Devolve 1 com o porquê em JANGADA_GIT_MOTIVO. Quem
 # monta ou grava usa esses caminhos, sem perguntar de novo ao git. A raiz não
-# vem do --show-toplevel, que segue o core.worktree do destino.
+# vem do --show-toplevel, que segue o core.worktree do destino. Com "sem-varredura"
+# no segundo argumento, confere só o dono e não procura links.
 # shellcheck disable=SC2034 # as JANGADA_GIT_* são lidas por quem carrega este arquivo
 jangada_git_da_pasta() {
   local pasta raiz ponto saida gitdir comum alvo pai destino ramo="" dono=0 arvores
@@ -566,6 +584,10 @@ jangada_git_da_pasta() {
     return 1
   elif [[ ! -d "$ponto" && ! -f "$ponto" ]]; then
     _jangada_git_recusa "$pasta" "$ponto não é pasta nem arquivo regular"
+    return 1
+  fi
+  if ! jangada_alternates_regular "$pasta"; then
+    _jangada_git_recusa "$pasta" "$ponto/objects/info/alternates não é arquivo regular"
     return 1
   fi
   saida="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
@@ -609,7 +631,8 @@ jangada_git_da_pasta() {
   # sai apenas se a busca leu tudo; pasta sem leitura recusa.
   arvores=("$comum")
   [[ "$gitdir" == "$comum" || "$gitdir" == "$comum"/* ]] || arvores+=("$gitdir")
-  while IFS= read -r -d '' alvo && [[ "$alvo" != fim ]]; do
+  alvo=fim
+  [[ "${2:-}" == sem-varredura ]] || while IFS= read -r -d '' alvo && [[ "$alvo" != fim ]]; do
     pai="${alvo%/*}"
     case "$alvo" in
       "$comum"/hooks/*) continue ;;
@@ -823,20 +846,158 @@ _jangada_agy_worktree_da_raiz() {
 
 # Clone de sessão: a pasta de um agente aberta desde 30/10/2026. Tem .git
 # próprio (refs, index e objetos novos) e lê os objetos da raiz pelo
-# alternates, que o jangada-isolar monta somente leitura; um agente não move
-# ramo nem grava objeto de outra sessão ou da base. A raiz fica em
-# jangada.raiz no config do clone, somente leitura no isolamento.
+# alternates; um agente não move ramo nem grava objeto de outra sessão ou da
+# base. O alternates entra somente leitura no isolamento, mas as pastas acima
+# dele são graváveis, e o agente as troca: quem lê objetos do clone fora do
+# isolamento passa antes por jangada_clone_conferir ou jangada_clone_alternates.
 #
 # Diz se WORKTREE (resolvido) é clone de sessão da raiz RAIZ (resolvida):
-# pasta em JANGADA_WORKTREES, .git como pasta e jangada.raiz igual a RAIZ.
+# JANGADA_WORKTREES/REPO/NOME, .git como pasta e jangada.raiz igual a RAIZ. O
+# jangada.raiz só confirma a RAIZ de quem chama; nunca é a origem dela.
 jangada_clone_da_raiz() {
-  local raiz="$1" worktree="$2" wts dito
-  wts="$(realpath -m -- "$JANGADA_WORKTREES")"
-  [[ "$worktree" == "$wts"/*/* ]] || return 1
+  local raiz="$1" worktree="$2" dito
+  _jangada_pasta_de_clone "$worktree" || return 1
   [[ -d "$worktree/.git" && ! -L "$worktree/.git" ]] || return 1
   dito="$(git config --file "$worktree/.git/config" --get jangada.raiz 2>/dev/null)" || return 1
   [[ "$(realpath -e -- "$dito" 2>/dev/null)" == "$raiz" ]] || return 1
   [[ "$(realpath -e -- "$(jangada_git_seguro -C "$worktree" rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null)" == "$worktree" ]]
+}
+
+# Diz se PASTA (resolvida) é JANGADA_WORKTREES/REPO/NOME, nem acima nem abaixo:
+# uma subpasta do clone é do agente, que cria nela o .git que quiser.
+_jangada_pasta_de_clone() {
+  local wts resto
+  wts="$(realpath -m -- "$JANGADA_WORKTREES")"
+  resto="${1#"$wts"/}"
+  [[ "$1" == "$wts"/* && "$resto" == */* && "$resto" != */*/* ]]
+}
+
+# Pasta de objetos do repositório RAIZ, resolvida: objects dentro do .git comum
+# da raiz, que pode estar fora dela (worktree, submódulo) se o destino a
+# registra. A mesma conta vale na criação do clone e em cada abertura.
+jangada_objetos_da_raiz() (
+  raiz="$(realpath -e -- "$1" 2>/dev/null)" && jangada_git_da_pasta "$raiz" sem-varredura || exit 1
+  objetos="$JANGADA_GIT_COMUM/objects"
+  [[ -n "$JANGADA_GIT_COMUM" && "$JANGADA_GIT_RAIZ" == "$raiz" && -d "$objetos" \
+     && "$(realpath -e -- "$objetos" 2>/dev/null)" == "$objetos" ]] || exit 1
+  printf '%s\n' "$objetos"
+)
+
+# Confere o alternates do clone de sessão WORKTREE da raiz RAIZ: arquivo
+# regular, com uma ligação, vazio ou com a linha exata que a criação grava.
+# Deixa em JANGADA_CLONE_OBJETOS a pasta de objetos da raiz, calculada por ela,
+# ou vazio se o clone tem cópia própria. Devolve 1 com JANGADA_GIT_MOTIVO.
+# Vale para o momento da leitura: um agente vivo troca o arquivo depois dela.
+# shellcheck disable=SC2034 # JANGADA_CLONE_OBJETOS é lida por quem carrega este arquivo
+jangada_clone_alternates() {
+  local worktree="$1" raiz="$2" objetos dito rc=0 arquivo="$1/.git/objects/info/alternates"
+  JANGADA_CLONE_OBJETOS=""
+  objetos="$(jangada_objetos_da_raiz "$raiz")" || {
+    JANGADA_GIT_MOTIVO="não foi possível conferir a pasta de objetos de $raiz, a raiz do clone $worktree"
+    JANGADA_GIT_MOTIVO="${JANGADA_GIT_MOTIVO//[[:cntrl:]]/?}"
+    return 1
+  }
+  dito="$(python3 -I -c 'import os, stat, sys
+pasta = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+linha = os.fsencode(sys.argv[2]) + b"\n"
+try:
+    fd = os.open(sys.argv[1], pasta)
+    for nome in ("objects", "info"):
+        fd = os.open(nome, pasta, dir_fd=fd)
+    fd = os.open("alternates", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        sys.exit("não é arquivo regular")
+    if info.st_nlink != 1:
+        sys.exit("tem mais de uma ligação")
+    dados = os.read(fd, len(linha) + 1)
+except OSError as erro:
+    sys.exit("não abre sem seguir link: " + (erro.strerror or ""))
+if dados not in (b"", linha):
+    sys.exit("não tem o conteúdo que a criação do clone gravou")
+print("linha" if dados else "vazio")' "$worktree/.git" "$objetos" 2>&1)" || rc=1
+  if ((rc)); then
+    JANGADA_GIT_MOTIVO="$arquivo $dito. O agente da sessão pode ter trocado esse arquivo ou uma pasta acima dele. Confira $worktree/.git/objects, que não deve ter links, e deixe no arquivo só esta linha: $objetos"
+    JANGADA_GIT_MOTIVO="${JANGADA_GIT_MOTIVO//[[:cntrl:]]/?}"
+    return 1
+  fi
+  [[ "$dito" != linha ]] || JANGADA_CLONE_OBJETOS="$objetos"
+}
+
+# Confere PASTA (resolvida) como clone de sessão e deixa a raiz dela em
+# JANGADA_CLONE_RAIZ, com o JANGADA_CLONE_OBJETOS de jangada_clone_alternates.
+# A raiz vem da cópia protegida de SESSAO ou, sem ela, da sessão REPO--NOME, a
+# que o caminho do clone dá nome; se nenhuma existe, vale RAIZ, a que o comando
+# de fora já conhece. Devolve 2 se PASTA não é clone de sessão, 3 se a cópia
+# não serve ou falta, sem RAIZ que a supra, e 1 se o clone não passa; em 1 e 3,
+# com JANGADA_GIT_MOTIVO.
+# Uso: jangada_clone_conferir PASTA [SESSAO] [RAIZ]
+# shellcheck disable=SC2034 # JANGADA_CLONE_* são lidas por quem carrega este arquivo
+jangada_clone_conferir() {
+  local pasta="$1" sessao="${2:-}" conhecida="${3:-}" clone=0 nome="" s copia rc worktree raiz=""
+  JANGADA_CLONE_RAIZ=""; JANGADA_CLONE_OBJETOS=""
+  [[ -d "$pasta/.git" && ! -L "$pasta/.git" ]] || return 2
+  if _jangada_pasta_de_clone "$pasta"; then
+    clone=1
+    nome="${pasta%/*}"
+    nome="${nome##*/}--${pasta##*/}"
+  fi
+  JANGADA_GIT_MOTIVO=""
+  for s in "$sessao" "$nome"; do
+    [[ "$s" =~ ^[A-Za-z0-9_.-]+$ ]] || continue
+    rc=0
+    copia="$(_jangada_copia_ler "$s")" || rc=$?
+    ((rc != 3)) || continue
+    if ((rc)); then
+      ((clone)) || return 2
+      JANGADA_GIT_MOTIVO="a cópia protegida $JANGADA_ESTADO/revisoes/$s.json é link, está ilegível ou é de outra sessão; o clone $pasta não pode ser conferido"
+      return 3
+    fi
+    worktree="$(jq -r '.worktree // ""' <<<"$copia")"
+    raiz="$(jq -r '.raiz' <<<"$copia")"
+    if [[ -n "$worktree" && "$(realpath -m -- "$worktree")" == "$pasta" ]]; then break; fi
+    # Sessão direta, ou aberta em outra pasta.
+    ((clone)) && [[ -n "$worktree" || "$(realpath -m -- "$raiz")" != "$pasta" ]] || return 2
+    JANGADA_GIT_MOTIVO="a cópia protegida da sessão $s é de outra pasta (${worktree:-$raiz}), não de $pasta"
+    JANGADA_GIT_MOTIVO="${JANGADA_GIT_MOTIVO//[[:cntrl:]]/?}"
+    return 3
+  done
+  if [[ -z "$raiz" ]]; then
+    ((clone)) || return 2
+    raiz="$conhecida"
+    [[ -n "$raiz" ]] || { JANGADA_GIT_MOTIVO="o clone $pasta não tem cópia protegida em $JANGADA_ESTADO/revisoes, e sem ela não se sabe de que raiz ele é"; return 3; }
+  elif [[ -n "$conhecida" && "$(realpath -m -- "$raiz")" != "$(realpath -m -- "$conhecida")" ]]; then
+    JANGADA_GIT_MOTIVO="o clone $pasta é da raiz $raiz, não de $conhecida"
+    JANGADA_GIT_MOTIVO="${JANGADA_GIT_MOTIVO//[[:cntrl:]]/?}"
+    return 1
+  fi
+  jangada_clone_alternates "$pasta" "$raiz" || return 1
+  JANGADA_CLONE_RAIZ="$(realpath -e -- "$raiz")"
+}
+
+# Imprime a cópia protegida da sessão; 3 se ela não existe e 1 se é link, está
+# ilegível, é de outra sessão ou não traz raiz e worktree como texto.
+_jangada_copia_ler() {
+  python3 -I -B -c 'import json, os, sys
+sys.path.append(sys.argv[1])
+from pasta_sessao import FALHAS, objeto, pasta_leitura
+sessao = sys.argv[3]
+try:
+    with pasta_leitura(os.path.join(sys.argv[2], "revisoes")) as fd:
+        if fd is None:
+            sys.exit(3)
+        try:
+            dados = objeto(fd, sessao + ".json")
+        except FileNotFoundError:
+            sys.exit(3)
+    if dados.get("sessao") not in (None, "", sessao):
+        sys.exit(1)
+    raiz, worktree = dados.get("raiz"), dados.get("worktree") or ""
+    if not isinstance(raiz, str) or not raiz.startswith("/") or not isinstance(worktree, str):
+        sys.exit(1)
+    print(json.dumps({"raiz": raiz, "worktree": worktree}))
+except FALHAS:
+    sys.exit(1)' "$JANGADA_CORE_PY/nucleo" "$JANGADA_ESTADO" "$1" 2>/dev/null
 }
 
 # Cria em DESTINO o clone de sessão da raiz RAIZ, com RAMO em INICIO e, se
@@ -847,9 +1008,7 @@ jangada_clone_da_raiz() {
 # de montar a corrente. Roda fora do isolamento.
 jangada_clone_criar() {
   local raiz="$1" destino="$2" ramo="$3" inicio="$4" base="${5:-}" ponta="${6:-}" objetos chave valor
-  objetos="$(jangada_git_seguro -C "$raiz" rev-parse --path-format=absolute --git-path objects 2>/dev/null)" \
-    && objetos="$(realpath -e -- "$objetos")" || return 1
-  [[ "$objetos" != *[[:cntrl:]]* ]] || return 1
+  objetos="$(jangada_objetos_da_raiz "$raiz")" || { echo "jangada: a pasta de objetos de $raiz não pôde ser conferida" >&2; return 1; }
   [[ ! -e "$destino" ]] || { echo "jangada: $destino já existe" >&2; return 1; }
   mkdir -p "${destino%/*}" || return 1
   jangada_git_seguro init -q --template= -b "$ramo" "$destino" || return 1

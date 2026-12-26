@@ -804,6 +804,9 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
     echo "reaproveitando worktree existente: $worktree"
     # Worktree de antes de 30/10/2026: divide objetos e refs com a raiz e
     # segue assim até ser encerrado; não é convertido por baixo da sessão.
+    clone_rc=0
+    jangada_clone_conferir "$(realpath -e -- "$worktree")" "" "$raiz" || clone_rc=$?
+    ((clone_rc == 0 || clone_rc == 2)) || { echo "jangada-agente: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
     [[ ! -f "$worktree/.git" ]] \
       || echo "aviso: $worktree é worktree antigo, que divide os objetos e as refs com $raiz; encerre-o com jangada-agente-fim para a próxima sessão vir em clone próprio" >&2
   elif git -C "$raiz" show-ref --verify --quiet "refs/heads/$ramo"; then
@@ -982,10 +985,11 @@ if ((sessao_nova)); then
     fi
   fi
   # Depende da conta escolhida acima, que depende da confiança da pasta. O
-  # agy roda isolado: a pasta reaproveitada é gravável pelo agente.
+  # agy roda isolado: a pasta reaproveitada é gravável pelo agente. A cópia
+  # protegida ainda não existe, e a raiz do clone é a desta abertura.
   if [[ "$base_agente" == agy ]]; then
     modelo_agy="$(jq -r .autor.modelo <<<"$modelos_tarefa")"
-    if ! jangada_agy_no_catalogo "$dir" "$modelo_agy" \
+    if ! JANGADA_ISOLAR_RAIZ="${worktree:+$raiz}" jangada_agy_no_catalogo "$dir" "$modelo_agy" \
         "$JANGADA_CORE_PATH/bin/jangada-isolar" ${conta_agy:+--conta "$conta_agy"} -- 8<&-; then
       echo "jangada-agente: $modelo_agy ausente do catálogo do agy${conta_agy:+ na conta $conta_agy} ou catálogo indisponível; nenhuma sessão criada, sem trocar de modelo nem de conta" >&2
       desfazer_abertura

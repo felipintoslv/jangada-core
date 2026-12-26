@@ -255,9 +255,23 @@ fi
 pasta="$(pwd -P)"
 # Um .git que leva a outro repositório é recusado antes de qualquer escrita ou
 # montagem. O --p3 e o implementador não montam o git de fora.
+# No clone de sessão, a pasta de objetos a montar é calculada pela raiz da cópia
+# protegida, e o alternates só é comparado com ela. Antes de a cópia existir, o
+# jangada-agente diz a raiz em JANGADA_ISOLAR_RAIZ, só na consulta do catálogo.
+clone_sessao=0
 if ((!p3)) && [[ "$perfil" != implementacao ]]; then
   jangada_git_da_pasta "$pasta" || { echo "jangada-isolar: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
+  if [[ -n "$JANGADA_GIT_DIR" && "$JANGADA_GIT_DIR" == "$JANGADA_GIT_COMUM" ]]; then
+    clone_rc=0
+    jangada_clone_conferir "$JANGADA_GIT_RAIZ" "${JANGADA_SESSAO:-}" "${JANGADA_ISOLAR_RAIZ:-}" || clone_rc=$?
+    case "$clone_rc" in
+      0) clone_sessao=1 ;;
+      2) ;;
+      *) echo "jangada-isolar: $JANGADA_GIT_MOTIVO. Nada foi aberto." >&2; exit 1 ;;
+    esac
+  fi
 fi
+unset JANGADA_ISOLAR_RAIZ
 # Registros das sessões. Com sessoes/SESSAO no disco, só essa pasta aparece, no
 # caminho de agentes/; a sessão antiga, com registro em agentes/, vê agentes/
 # inteira; qualquer outra chamada vê agentes/ vazia, em memória. O que não dá
@@ -403,8 +417,15 @@ agy_ausente_esconder() {
     pasta_em_memoria "$HOME" .gemini
   fi
 }
+casa_ler=()
+IFS=: read -ra extras <<<"${JANGADA_ISOLAR_CASA_LER:-}"
+for p in "${extras[@]}"; do
+  [[ -n "$p" ]] && casa_ler+=("$(realpath -m "${p/#\~/$HOME}")")
+done
 if [[ "$perfil" != implementacao && "$casa_modo" == inteira ]]; then
   echo "jangada-isolar: JANGADA_ISOLAR_CASA=inteira: o agente lê toda a pasta pessoal fora da lista de ocultos" >&2
+  # A casa já aparece; a lista ainda vale para o que está fora dela, como o /tmp.
+  for p in "${casa_ler[@]}"; do somente_leitura "$p"; done
   agy_ausente_esconder 1 1
 fi
 if [[ "$perfil" != implementacao && "$casa_modo" == minima ]]; then
@@ -422,10 +443,7 @@ if [[ "$perfil" != implementacao && "$casa_modo" == minima ]]; then
   concedido claude && visiveis+=("$HOME/.claude.json")
   concedido agy && visiveis+=("$HOME/.gemini")
   concedido codex && visiveis+=("${CODEX_HOME:-$HOME/.codex}")
-  IFS=: read -ra extras <<<"${JANGADA_ISOLAR_CASA_LER:-}"
-  for p in "${extras[@]}"; do
-    [[ -n "$p" ]] && visiveis+=("$(realpath -m "${p/#\~/$HOME}")")
-  done
+  visiveis+=("${casa_ler[@]}")
   casa_aparece=0
   gemini_aparece=0
   casa_real="$(realpath -m -- "$HOME")"
@@ -1337,17 +1355,14 @@ if [[ -n "$JANGADA_GIT_DIR" ]]; then
     for f in config hooks commondir config.worktree worktrees modules objects/info/alternates; do
       somente_leitura "$comum/$f"
     done
-    # O clone lê os objetos da raiz pelo alternates, que o jangada-agente
-    # grava. Cada pasta de objetos citada ali aparece somente leitura, por
-    # cima da casa mínima; o agente não grava objeto da base nem de outra
-    # sessão. Linha que não é pasta de objetos existente fica de fora, e os
-    # ocultos abaixo prevalecem.
-    if [[ -f "$comum/objects/info/alternates" ]]; then
-      while IFS= read -r alvo || [[ -n "$alvo" ]]; do
-        [[ "$alvo" == /*/objects && "$alvo" != *[[:cntrl:]]* ]] || continue
-        alvo="$(realpath -e -- "$alvo" 2>/dev/null)" && [[ -d "$alvo" ]] || continue
-        args+=(--ro-bind "$alvo" "$alvo")
-      done <"$comum/objects/info/alternates"
+    # O clone lê os objetos da raiz pela pasta que a jangada_clone_conferir
+    # calculou, e nunca pelo caminho escrito no alternates: o arquivo está
+    # somente leitura, mas o agente renomeia objects/ ou objects/info e põe
+    # outro no lugar. Entra somente leitura, por cima da casa mínima, e os
+    # ocultos abaixo prevalecem. Fora do clone de sessão nada é montado, e a
+    # conferir_alternates_direto diz o que falta declarar.
+    if ((clone_sessao)) && [[ -n "$JANGADA_CLONE_OBJETOS" ]]; then
+      args+=(--ro-bind "$JANGADA_CLONE_OBJETOS" "$JANGADA_CLONE_OBJETOS")
     fi
   fi
   # Num repositório nu (proj/.git aponta para proj/.bare), o arquivo .git segue
@@ -1416,6 +1431,81 @@ elif ((registros_vazios)); then
   done
 else
   somente_leitura "$JANGADA_ESTADO/agentes/projetos"
+fi
+# Repositório que não é clone de sessão: o alternates é do dono ou do agente, e
+# daqui não se sabe de quem. Nenhuma montagem sai dele. Cada alvo, resolvido,
+# tem de aparecer pelas montagens já feitas, no mesmo caminho; o que não aparece
+# recusa a abertura, para o git de dentro não falhar sem explicação. Alvo que
+# não é pasta o git ignora. A foto da revisão fica de fora: quem gravou o
+# alternates dela foi o jangada-validar, e o alvo é oculto de propósito.
+conferir_alternates_direto() {
+  python3 -I -c 'import os, stat, sys
+comum, n = sys.argv[1], int(sys.argv[2])
+declarados, args = sys.argv[3:3 + n], sys.argv[3 + n:]
+arquivo = comum + "/objects/info/alternates"
+
+def recusar(texto):
+    texto = "".join(c if c.isprintable() else "?" for c in texto)
+    sys.exit(f"jangada-isolar: {texto}. Nada foi aberto.")
+
+def cobre(pasta, alvo):
+    return any(alvo == p or alvo.startswith(p.rstrip("/") + "/") for p in {pasta, os.path.realpath(pasta)})
+
+def aparece(alvo):
+    visto, origem, i = False, "", 0
+    while i < len(args) and args[i] != "--":
+        op = args[i]
+        if op in ("--bind", "--ro-bind", "--symlink", "--setenv"):
+            if op.endswith("bind"):
+                if cobre(args[i + 2], alvo):
+                    visto = os.path.realpath(args[i + 1]) == os.path.realpath(args[i + 2])
+            i += 3
+        elif op == "--overlay-src":
+            origem = os.path.realpath(args[i + 1])
+            i += 2
+        elif op in ("--tmpfs", "--dev", "--proc", "--tmp-overlay"):
+            if cobre(args[i + 1], alvo):
+                visto = op == "--tmp-overlay" and origem == os.path.realpath(args[i + 1])
+            i += 2
+        elif op in ("--unshare-pid", "--unshare-net", "--die-with-parent", "--clearenv"):
+            i += 1
+        else:
+            i += 2
+    return visto
+
+try:
+    fd = os.open(arquivo, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+except FileNotFoundError:
+    sys.exit(0)
+except OSError as erro:
+    recusar(f"{arquivo} não abre: {erro.strerror}")
+if not stat.S_ISREG(os.fstat(fd).st_mode):
+    recusar(f"{arquivo} não é arquivo regular")
+dados = os.read(fd, 65537)
+if len(dados) > 65536:
+    recusar(f"{arquivo} passa de 64 KiB")
+for linha in dados.split(b"\n"):
+    if not linha or linha.startswith(b"#"):
+        continue
+    if linha.startswith(b"\"") or b"\0" in linha:
+        recusar(f"{arquivo} tem caminho entre aspas ou inválido; escreva-o sem aspas")
+    escrito = os.path.join(comum, "objects", os.fsdecode(linha))
+    alvo = os.path.realpath(escrito)
+    if not os.path.isdir(alvo):
+        continue
+    if aparece(alvo):
+        if aparece(os.path.normpath(escrito)):
+            continue
+        recusar(f"{arquivo} chega a {alvo} por um link que o isolamento não mostra; escreva na linha o caminho real")
+    if any(cobre(p, alvo) for p in declarados):
+        recusar(f"{arquivo} aponta para {alvo}, que está em JANGADA_ISOLAR_CASA_LER mas é coberto por uma pasta que o isolamento oculta")
+    recusar(f"{arquivo} aponta para {alvo}, que o isolamento não mostra. Se foi você que gravou essa linha, declare a pasta no jangada.conf: "
+            f"JANGADA_ISOLAR_CASA_LER={alvo} (com mais de uma, separe por dois-pontos). Se não foi, apague a linha")' \
+    "$1" "${#casa_ler[@]}" "${casa_ler[@]}" "${args[@]}"
+}
+if [[ -n "$JANGADA_GIT_DIR" && "$JANGADA_GIT_DIR" == "$JANGADA_GIT_COMUM" ]] && ((!clone_sessao)) \
+   && [[ "$JANGADA_GIT_RAIZ" != "$(realpath -m -- "$JANGADA_ESTADO")/fotos"/* ]]; then
+  conferir_alternates_direto "$JANGADA_GIT_COMUM" || exit 1
 fi
 # Só a foto congelada é reexposta ao revisor, nunca recibos ou metadados.
 if [[ -n "${JANGADA_ISOLAR_FOTO:-}" ]]; then

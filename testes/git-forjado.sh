@@ -374,6 +374,9 @@ if ! bwrap --ro-bind / / --dev /dev --proc /proc true 2>/dev/null; then
 else
   export JANGADA_MARCA_ISOLADO="/tmp/.jangada-isolado-git-forjado.$$"
   for pasta in repo repo/sub clone wt wt-relativo super/sm super-esparso/sm nu/wt; do
+    # Os objetos do clone estão no /tmp, que o isolamento não mostra: o dono os
+    # declara (testes/git-alternates.sh cobre as recusas).
+    if [[ "$pasta" == clone ]]; then export JANGADA_ISOLAR_CASA_LER="$l/repo/.git/objects"; else unset JANGADA_ISOLAR_CASA_LER; fi
     isolar "$l/$pasta" -- git -c user.name=t -c user.email=t@t commit -q --allow-empty -m "de dentro"
     conferir "$pasta: abre e aceita commit" test "$(git -C "$l/$pasta" log -1 --format=%s 2>/dev/null)" = "de dentro"
   done
