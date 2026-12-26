@@ -25,7 +25,7 @@ import time
 
 sys.dont_write_bytecode = True
 
-from pasta_sessao import pastas
+from pasta_sessao import abrir_liberada, pastas
 from sessoes import nome_valido
 
 MARCA = '/tmp/.jangada-sem-autoridade'
@@ -40,6 +40,8 @@ SUFIXOS = ('.md', '.md.log', '.md.tmp', '.md.cobertura', '.md.incompleto',
 SUFIXO = '(?:' + '|'.join(re.escape(s) for s in SUFIXOS) + ')'
 RODADA = re.compile(r'validacao-(.+)-r[0-9]{1,9}' + SUFIXO)
 FIM_LOG = re.compile(r'fim-(.+)\.log')
+# Pasta de registros que o encerramento tirou de sessoes/: SESSAO.DATA-HORA-PID.
+ENCERRADA = re.compile(r'(.+)\.[0-9]{8}-[0-9]{6}-[0-9]+')
 ARQUIVO = re.compile(r'[0-9a-f]{64}\.json')
 # Respostas do tmux 3.x sem servidor no socket: connect() com ECONNREFUSED (socket
 # sem ouvinte ou que não é socket) ou ENOENT (socket ausente). Outro erro, como
@@ -513,6 +515,9 @@ class Estado:
                 return True
         if self.existe(('agentes',), f'fim-{sessao}.log') or self.existe(('revisoes', 'inicios'), sessao):
             return True
+        encerradas = self.nomes(('encerradas',))
+        if encerradas is None or any(self.dono_encerrada(n) == [(sessao, None)] for n in encerradas):
+            return True
         provedores = self.nomes(('provedores',))
         return provedores is None or any(self.existe(('provedores', p), sessao) for p in provedores)
 
@@ -566,7 +571,8 @@ class Estado:
                 + [(('revisoes', 'inicios'), 'inicios', True, proprio, True),
                    (('agentes',), 'rodadas em agentes', False, self.dono_rodada, True),
                    (('revisoes',), 'rodadas em revisoes', False, self.dono_rodada, True),
-                   (('agentes',), 'registro do fim', False, self.dono_fim, True)])
+                   (('agentes',), 'registro do fim', False, self.dono_fim, True),
+                   (('encerradas',), 'registros da sessão', True, self.dono_encerrada, True)])
 
     def provedores_presentes(self):
         fd = abrir_pasta(self.fd, ('provedores',))
@@ -603,6 +609,11 @@ class Estado:
     @staticmethod
     def dono_fim(nome):
         achado = FIM_LOG.fullmatch(nome)
+        return [(achado[1], None)] if achado and nome_valido(achado[1]) else []
+
+    @staticmethod
+    def dono_encerrada(nome):
+        achado = ENCERRADA.fullmatch(nome)
         return [(achado[1], None)] if achado and nome_valido(achado[1]) else []
 
     def unidades(self, sessoes=None):
@@ -662,7 +673,7 @@ class Estado:
         # Entrada que não se mede deixa as sessões donas sem a conferência de alteração.
         unidade = dict(partes=partes, nome=nome, donos=tuple(s for s, _ in donos))
         try:
-            unidade['bytes'], maior = medir(fd, base, nome, espera_pasta, pontos)
+            unidade['bytes'], maior = medir(fd, base, nome, espera_pasta, pontos, partes == ('encerradas',))
         except FileNotFoundError:
             unidade['motivo'] = 'sumiu'
             return unidade
@@ -680,8 +691,11 @@ class Estado:
         return unidade
 
 
-def medir(fd, base, nome, espera_pasta, pontos):
-    """(bytes ocupados, maior mtime em ns) sem seguir link nem atravessar montagem."""
+def medir(fd, base, nome, espera_pasta, pontos, fechadas=False):
+    """(bytes ocupados, maior mtime em ns) sem seguir link nem atravessar montagem.
+
+    Com fechadas, a subpasta que não abre por falta de permissão conta só por
+    ela mesma: a listagem não muda nada, e o agente não prende a pasta assim."""
     caminho = os.path.join(base, nome)
     info = os.stat(nome, dir_fd=fd, follow_symlinks=False)
     if os.path.realpath(caminho) != caminho or os.path.dirname(caminho) != base:
@@ -694,7 +708,7 @@ def medir(fd, base, nome, espera_pasta, pontos):
         filho = os.open(nome, PASTA, dir_fd=fd)
         try:
             conferir_mesma(filho, info)
-            total, maior = percorrer(filho, info.st_dev, 0)
+            total, maior = percorrer(filho, info.st_dev, 0, fechadas)
         finally:
             os.close(filho)
         return total + info.st_blocks * 512, max(maior, info.st_mtime_ns)
@@ -709,7 +723,7 @@ def conferir_mesma(fd, info):
         raise Recusa('entrada trocada durante a leitura')
 
 
-def percorrer(fd, dispositivo, profundidade):
+def percorrer(fd, dispositivo, profundidade, fechadas=False):
     if profundidade > PROFUNDIDADE:
         raise Recusa('profundidade excedida')
     total = maior = 0
@@ -721,10 +735,12 @@ def percorrer(fd, dispositivo, profundidade):
             if stat.S_ISDIR(info.st_mode):
                 if info.st_dev != dispositivo:
                     raise Recusa('ponto de montagem')
+                if fechadas and info.st_mode & 0o500 != 0o500:
+                    continue
                 filho = os.open(entrada.name, PASTA, dir_fd=fd)
                 try:
                     conferir_mesma(filho, info)
-                    parcial, mtime = percorrer(filho, dispositivo, profundidade + 1)
+                    parcial, mtime = percorrer(filho, dispositivo, profundidade + 1, fechadas)
                 finally:
                     os.close(filho)
                 total += parcial
@@ -732,7 +748,11 @@ def percorrer(fd, dispositivo, profundidade):
     return total, maior
 
 
-def apagar_arvore(fd, dispositivo, profundidade, feitas):
+def abrir_filha(fd, nome):
+    return os.open(nome, PASTA, dir_fd=fd)
+
+
+def apagar_arvore(fd, dispositivo, profundidade, feitas, abrir=abrir_filha):
     """Descendente que some no meio já foi removido por outro: segue sem erro."""
     if profundidade > PROFUNDIDADE:
         raise Recusa('profundidade excedida')
@@ -748,10 +768,10 @@ def apagar_arvore(fd, dispositivo, profundidade, feitas):
             if stat.S_ISDIR(info.st_mode):
                 if info.st_dev != dispositivo:
                     raise Recusa('ponto de montagem')
-                filho = os.open(nome, PASTA, dir_fd=fd)
+                filho = abrir(fd, nome)
                 try:
                     conferir_mesma(filho, info)
-                    apagar_arvore(filho, dispositivo, profundidade + 1, feitas)
+                    apagar_arvore(filho, dispositivo, profundidade + 1, feitas, abrir)
                 finally:
                     os.close(filho)
                 os.rmdir(nome, dir_fd=fd)
@@ -791,13 +811,15 @@ def apagar(estado, partes, nome, feitas):
             return
         if cruza_montagem(caminho, pontos):
             raise Recusa('ponto de montagem')
+        # Só em encerradas/ a permissão é devolvida: o agente gravou ali.
+        abrir = abrir_liberada if partes == ('encerradas',) else abrir_filha
         try:
-            filho = os.open(nome, PASTA, dir_fd=fd)
+            filho = abrir(fd, nome)
         except FileNotFoundError:
             raise Ausente(nome) from None
         try:
             conferir_mesma(filho, info)
-            apagar_arvore(filho, info.st_dev, 0, feitas)
+            apagar_arvore(filho, info.st_dev, 0, feitas, abrir)
         finally:
             os.close(filho)
         try:

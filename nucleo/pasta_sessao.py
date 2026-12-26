@@ -1,21 +1,35 @@
 """Onde estão os registros de uma sessão: sessoes/SESSAO/ ou, sem ela, agentes/.
 
-Só leitura: nada aqui cria, grava ou apaga. A raiz do estado é a âncora; abaixo
-dela cada componente é aberto por descritor, sem seguir link. O agente X grava
-em sessoes/X, então ali só X.json vale, e só como registro da sessão X.
+A raiz do estado é a âncora; abaixo dela cada componente é aberto por
+descritor, sem seguir link. O agente X grava em sessoes/X, então ali só X.json
+vale, e só como registro da sessão X. Quem consulta só lê; criar, desfazer e
+encerrar mudam a pasta inteira, e só fora do isolamento.
 
-Uso pelos comandos de bin/: pasta_sessao.py ESTADO SESSAO NOME, que imprime o
-arquivo NOME de sessoes/SESSAO. A regra da pasta, para eles, é
-jangada_pasta_sessao em bin/jangada-config.
+Uso pelos comandos de bin/:
+  pasta_sessao.py ESTADO SESSAO NOME
+      imprime o arquivo NOME de sessoes/SESSAO
+  pasta_sessao.py --criar ESTADO SESSAO
+      cria sessoes/SESSAO e imprime a identidade dela
+  pasta_sessao.py --desfazer ESTADO SESSAO IDENTIDADE
+      apaga a pasta que --criar criou
+  pasta_sessao.py --encerrar ESTADO SESSAO PRAZO CONFERENCIA -- TMUX...
+      move sessoes/SESSAO para encerradas/ e imprime o caminho novo
+  pasta_sessao.py --montada CAMINHO PRAZO
+      espera até PRAZO segundos que nenhum processo tenha CAMINHO montado
+A regra da pasta, para eles, é jangada_pasta_sessao em bin/jangada-config.
 """
 
 import contextlib
 import errno
+import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import stat
+import subprocess
 import sys
+import time
 from typing import NamedTuple
 
 sys.dont_write_bytecode = True
@@ -24,6 +38,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sessoes import LIMITE, eh_sessao, nome_valido  # noqa: E402
 
 FALHAS = (OSError, ValueError, RecursionError)
+# Campos que dizem de qual abertura é o registro; o hook não os muda.
+IDENTIDADE = ('worktree', 'ramo', 'base', 'raiz', 'execucao', 'desde')
+ESPERA_TRAVA = 30
+
+
+class Ocupada(Exception):
+    """Outro processo segura uma das travas da sessão."""
+
+
+class Mudou(Exception):
+    """O registro não é mais o que quem chamou conferiu."""
 
 
 class Pasta(NamedTuple):
@@ -216,8 +241,277 @@ def texto_proprio(raiz, sessao, nome):
         return texto
 
 
-if __name__ == '__main__':
+def conferir_autoridade():
+    if os.environ.get('JANGADA_ISOLADO'):
+        raise ValueError('a pasta da sessão só muda fora do isolamento')
+
+
+def abrir_privada(raiz_fd, nome):
+    """Pasta do Core na raiz do estado, criada com 0700 se falta."""
     try:
-        sys.stdout.buffer.write(texto_proprio(*sys.argv[1:]).encode('utf-8'))
+        os.mkdir(nome, 0o700, dir_fd=raiz_fd)
+    except FileExistsError:
+        pass
+    fd = os.open(nome, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=raiz_fd)
+    if os.fstat(fd).st_uid != os.geteuid():
+        os.close(fd)
+        raise ValueError(nome + '/ é de outro dono.')
+    return fd
+
+
+@contextlib.contextmanager
+def privada(raiz_fd, nome):
+    fd = abrir_privada(raiz_fd, nome)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def abrir_estado(raiz):
+    with pasta_leitura(Path(raiz).resolve()) as fd:
+        if fd is None:
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(raiz))
+        yield fd
+
+
+def identidade(info):
+    return f'{info.st_dev}:{info.st_ino}'
+
+
+def criar(raiz, sessao):
+    """sessoes/SESSAO nova. Quem chama segura a trava de abertura da sessão."""
+    conferir_autoridade()
+    if not nome_valido(sessao):
+        raise ValueError('Nome de sessão inválido.')
+    with abrir_estado(raiz) as estado, privada(estado, 'sessoes') as sessoes:
+        os.mkdir(sessao, 0o700, dir_fd=sessoes)
+        return identidade(os.stat(sessao, dir_fd=sessoes, follow_symlinks=False))
+
+
+def abrir_liberada(fd, nome):
+    """Abre a subpasta NOME, sem seguir link, com a permissão do dono devolvida.
+
+    O chmod vai pelo descritor: pelo nome, seguiria um link posto no lugar."""
+    marca = os.open(nome, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    try:
+        modo = stat.S_IMODE(os.fstat(marca).st_mode)
+        if modo & 0o700 != 0o700:
+            os.chmod(f'/proc/self/fd/{marca}', modo | 0o700)
+        return os.open('.', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=marca)
+    finally:
+        os.close(marca)
+
+
+def desfazer(raiz, sessao, esperada):
+    """Apaga a pasta que criar() devolveu; outra com o mesmo nome fica."""
+    from retencao import Recusa, apagar_arvore
+    conferir_autoridade()
+    if not nome_valido(sessao):
+        raise ValueError('Nome de sessão inválido.')
+    with abrir_estado(raiz) as estado, pasta_leitura('sessoes', estado) as sessoes:
+        if sessoes is None:
+            return
+        try:
+            info = os.stat(sessao, dir_fd=sessoes, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        if identidade(info) != esperada or not stat.S_ISDIR(info.st_mode):
+            raise ValueError('sessoes/' + sessao + ' não é mais a pasta desta abertura.')
+        pid = montada(Path(raiz).resolve() / 'sessoes' / sessao, 5)
+        if pid is not None:
+            raise ValueError(f'o processo {pid} ainda tem sessoes/{sessao} montada')
+        pasta = abrir_liberada(sessoes, sessao)
+        try:
+            if identidade(os.fstat(pasta)) != esperada:
+                raise ValueError('sessoes/' + sessao + ' não é mais a pasta desta abertura.')
+            apagar_arvore(pasta, info.st_dev, 0, [0], abrir=abrir_liberada)
+        except Recusa as falha:
+            raise ValueError(str(falha)) from None
+        finally:
+            os.close(pasta)
+        os.rmdir(sessao, dir_fd=sessoes)
+
+
+def linhas_montagem(pid):
+    with open(f'/proc/{pid}/mountinfo', encoding='utf-8', errors='surrogateescape') as arquivo:
+        for linha in arquivo:
+            campos = linha.split(' ')
+            yield campos[2], *(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), c) for c in campos[3:5])
+
+
+def montada(alvo, prazo):
+    """PID de um processo que ainda tem ALVO ou parte dele montado, ou None.
+
+    A comparação usa dispositivo e caminho dentro do sistema de arquivos, lidos
+    do mountinfo dos dois lados, que o processo não controla; st_dev não serve,
+    porque no btrfs difere do dispositivo do mountinfo. Processo que sumiu ou
+    zumbi (EINVAL) não monta nada; qualquer outra falha de leitura sobe."""
+    alvo, limite = str(alvo), time.monotonic() + prazo
+    melhor = None
+    for dispositivo, raiz, ponto in linhas_montagem('self'):
+        if (alvo == ponto or alvo.startswith(ponto.rstrip('/') + '/')) \
+                and (melhor is None or len(ponto) >= len(melhor[2])):
+            melhor = (dispositivo, raiz, ponto)
+    if melhor is None:
+        raise ValueError('mountinfo sem a montagem de ' + alvo)
+    dispositivo, raiz, ponto = melhor
+    caminho = raiz.rstrip('/') + alvo[len(ponto.rstrip('/')):]
+    while True:
+        usado = quem_monta(dispositivo, caminho)
+        if usado is None or time.monotonic() >= limite:
+            return usado
+        time.sleep(0.1)
+
+
+def quem_monta(dispositivo, caminho):
+    vistos = set()
+    for nome in os.listdir('/proc'):
+        if not nome.isdigit() or int(nome) == os.getpid():
+            continue
+        try:
+            espaco = os.readlink(f'/proc/{nome}/ns/mnt')
+        except OSError:
+            espaco = None
+        if espaco and espaco in vistos:
+            continue
+        try:
+            if any(d == dispositivo and (r == caminho or r.startswith(caminho + '/'))
+                   for d, r, _ in linhas_montagem(nome)):
+                return nome
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        except OSError as erro:
+            if erro.errno != errno.EINVAL:
+                raise
+            continue
+        if espaco:
+            vistos.add(espaco)
+    return None
+
+
+def travar(fd, prazo, motivo):
+    limite = time.monotonic() + prazo
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= limite:
+                raise Ocupada(motivo) from None
+            time.sleep(0.1)
+
+
+@contextlib.contextmanager
+def trava_abertura(estado, sessao, prazo):
+    """revisoes/.travas/SESSAO.lock, a mesma do jangada-agente e do --restaurar."""
+    motivo = 'a sessão ' + sessao + ' está sendo aberta ou restaurada'
+    with privada(estado, 'revisoes') as revisoes, privada(revisoes, '.travas') as travas:
+        # Sem o flock no PATH, quem abre usa esta pasta como trava.
+        if os.path.lexists(f'/proc/self/fd/{travas}/{sessao}.lock.d'):
+            raise Ocupada(motivo)
+        fd = os.open(sessao + '.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=travas)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+                raise ValueError('trava de abertura inválida.')
+            travar(fd, prazo, motivo)
+            yield
+        finally:
+            os.close(fd)
+
+
+def sessao_viva(tmux, sessao):
+    resposta = subprocess.run([*tmux, 'has-session', '-t', '=' + sessao], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False)
+    return resposta.returncode == 0
+
+
+def conferir_registro(pasta, sessao, conferencia):
+    """CONFERENCIA, em JSON, é o que quem chamou leu: a lista de valores de
+    IDENTIDADE ou um objeto com os campos. Sem registro na pasta, vale."""
+    try:
+        dados = registro(Pasta(pasta, True), sessao)
+    except FileNotFoundError:
+        return
     except FALHAS as falha:
-        sys.exit('pasta_sessao: ' + str(falha))
+        raise Mudou(str(falha)) from None
+    lidos = json.loads(conferencia)
+    if isinstance(lidos, list):
+        lidos = dict(zip(IDENTIDADE, lidos, strict=True))
+    if any(dados.get(campo) != valor for campo, valor in lidos.items()):
+        raise Mudou('outra abertura ou outro estado')
+
+
+def encerrar(raiz, sessao, prazo, conferencia, tmux):
+    """Move sessoes/SESSAO inteira para encerradas/, só pelo nome.
+
+    Sob a trava de abertura e, depois dela, a da pasta: a ordem de quem abre.
+    Nada é lido além do registro da conferência, nem copiado ou apagado."""
+    conferir_autoridade()
+    if not nome_valido(sessao):
+        raise ValueError('Nome de sessão inválido.')
+    with abrir_estado(raiz) as estado, trava_abertura(estado, sessao, min(prazo, ESPERA_TRAVA)):
+        if sessao_viva(tmux, sessao):
+            raise ValueError('a sessão ' + sessao + ' ainda está aberta no tmux')
+        pid = montada(Path(raiz).resolve() / 'sessoes' / sessao, prazo)
+        if pid is not None:
+            raise ValueError(f'o processo {pid} ainda tem sessoes/{sessao} montada')
+        with pasta_leitura('sessoes', estado) as sessoes, privada(estado, 'encerradas') as encerradas:
+            if sessoes is None:
+                raise ValueError('sessoes/ não existe.')
+            pasta = os.open(sessao, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=sessoes)
+            try:
+                info = os.fstat(pasta)
+                if info.st_uid != os.geteuid():
+                    raise ValueError('sessoes/' + sessao + ' é de outro dono.')
+                travar(pasta, 5, 'os registros de ' + sessao + ' estão em uso')
+                if conferencia:
+                    conferir_registro(pasta, sessao, conferencia)
+                # Trocar uma pasta de lugar exige permissão de escrita nela.
+                if info.st_mode & 0o700 != 0o700:
+                    os.fchmod(pasta, stat.S_IMODE(info.st_mode) | 0o700)
+                nome = f'{sessao}.{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+                if identidade(os.stat(sessao, dir_fd=sessoes, follow_symlinks=False)) != identidade(info) \
+                        or os.path.lexists(f'/proc/self/fd/{encerradas}/{nome}'):
+                    raise ValueError('sessoes/' + sessao + ' mudou durante o encerramento.')
+                os.rename(sessao, nome, src_dir_fd=sessoes, dst_dir_fd=encerradas)
+            finally:
+                os.close(pasta)
+    return str(Path(raiz).resolve() / 'encerradas' / nome)
+
+
+def comando(argumentos):
+    """Código de saída: 0 feito; 1 trava ocupada, ou montada no --montada; 3 o registro mudou; 2 outra falha."""
+    try:
+        match argumentos:
+            case ['--criar', raiz, sessao]:
+                print(criar(raiz, sessao))
+            case ['--desfazer', raiz, sessao, esperada]:
+                desfazer(raiz, sessao, esperada)
+            case ['--encerrar', raiz, sessao, prazo, conferencia, '--', *tmux] if tmux:
+                print(encerrar(raiz, sessao, float(prazo), conferencia, tmux))
+            case ['--montada', caminho, prazo]:
+                pid = montada(caminho, float(prazo))
+                if pid is not None:
+                    print(pid)
+                    return 1
+            case [raiz, sessao, nome] if not raiz.startswith('--'):
+                sys.stdout.buffer.write(texto_proprio(raiz, sessao, nome).encode('utf-8'))
+            case _:
+                raise ValueError('uso inválido')
+    except Ocupada as falha:
+        print('pasta_sessao: ' + str(falha), file=sys.stderr)
+        return 1
+    except Mudou as falha:
+        print('pasta_sessao: o registro mudou: ' + str(falha), file=sys.stderr)
+        return 3
+    except (*FALHAS, subprocess.SubprocessError) as falha:
+        print('pasta_sessao: ' + str(falha), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(comando(sys.argv[1:]))
