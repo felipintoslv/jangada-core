@@ -2,8 +2,8 @@
 # Testa o que o jangada-isolar mostra dos registros das sessões, com bwrap real:
 # a sessão com sessoes/SESSAO vê só a própria pasta, no caminho de agentes/, e as
 # duas travas comuns; a antiga, com registro em agentes/, vê agentes/ inteira; sem
-# sessão, agentes/ é vazia. Aqui as pastas são montadas à mão; o ciclo com sessões
-# abertas pelo jangada-agente está em testes/ciclo-sessao.sh.
+# sessão, agentes/ é vazia. As pastas são montadas à mão, menos no ciclo do fim,
+# em que o jangada-agente abre as sessões num servidor tmux próprio.
 #
 # Os comandos rodam de uma cópia do Core em que só a conferência do isolamento
 # responde "fora": assim o teste vale também dentro de uma sessão de agente.
@@ -18,6 +18,8 @@ source "$(dirname "$0")/ambiente.sh"
 cd "$(dirname "$0")/.." || exit 1
 repo="$PWD"
 base_anterior=8621d2c
+# A última versão que abre sessão em agentes/, já com sessoes/ oculta.
+base_antiga=a484d83
 falhas=0
 ok()    { printf 'ok    %s\n' "$*"; }
 falha() { printf 'FALHA %s\n' "$*"; falhas=$((falhas + 1)); }
@@ -424,6 +426,141 @@ nao abriu isolar - -- touch abriu >/dev/null 2>&1 1<"$estado"; rc=$?
 conferir "saída padrão aberta numa pasta: não abre" igual "$rc" 0
 nao abriu isolar - -- touch abriu >/dev/null 2<"$estado"; rc=$?
 conferir "saída de erro aberta numa pasta: não abre" igual "$rc" 0
+
+echo "== ciclo completo, com tmux próprio"
+# O autor falso executa o que aparecer em ordem/, dentro do isolamento; o
+# revisor falso aprova. O tmux troca o servidor jangada por um deste teste.
+ciclo="$tmp/ciclo"
+mkdir -p "$ciclo/bin" "$ciclo/tmux" "$ciclo/ordens" "$tmp/projetos"
+tmux_real="$(PATH="${PATH#"$tmp/bin:"}" command -v tmux || true)"
+cat >"$ciclo/bin/tmux" <<FIM
+#!/usr/bin/env bash
+[[ "\${1:-} \${2:-}" != "-L jangada" ]] || shift 2
+[[ " \$* " != *" attach "* ]] || exit 0
+exec env -u TMUX TMUX_TMPDIR="$ciclo/tmux" "$tmux_real" -L teste-$$ "\$@"
+FIM
+cat >"$ciclo/bin/codex" <<'FIM'
+#!/usr/bin/env bash
+for ((i = 0; i < 1200; i++)); do
+  if [[ -f "$CICLO/$JANGADA_SESSAO.sh" ]]; then
+    bash "$CICLO/$JANGADA_SESSAO.sh" >"$CICLO/$JANGADA_SESSAO.saida" 2>&1
+    echo "$?" >"$CICLO/$JANGADA_SESSAO.novo"; rm "$CICLO/$JANGADA_SESSAO.sh"
+    mv "$CICLO/$JANGADA_SESSAO.novo" "$CICLO/$JANGADA_SESSAO.rc"
+  fi
+  sleep 0.1
+done
+FIM
+cat >"$ciclo/bin/claude" <<'FIM'
+#!/bin/sh
+cat >/dev/null
+printf 'STATUS: APROVADO\nnada a apontar\n'
+FIM
+chmod +x "$ciclo/bin/"*
+tmux_do_teste() { "$ciclo/bin/tmux" "$@"; }
+if [[ -z "$tmux_real" ]]; then
+  pular "ciclo completo: sem tmux"
+else
+trap 'tmux_do_teste kill-server >/dev/null 2>&1; wait; chmod -R u+rwx "${tmp:?}" 2>/dev/null; rm -rf "${tmp:?}"' EXIT
+printf 'JANGADA_PROJETOS=%s\n' "$tmp/projetos" >"$XDG_CONFIG_HOME/jangada/jangada.conf"
+git init -q -b main "$tmp/projetos/proj"
+git -C "$tmp/projetos/proj" commit -q --allow-empty -m inicio
+proj="$tmp/projetos/proj"
+fora() { # COMANDO...: um comando do Core, de fora, com o tmux do teste
+  (cd "$proj" && timeout 120 env PATH="$ciclo/bin:$PATH" CICLO="$ciclo/ordens" \
+    JANGADA_ISOLAR_ESCRITA="$ciclo/ordens" JANGADA_ISOLAR_AMBIENTE_MANTER=CICLO JANGADA_AGENTE_ESCOLHER=0 \
+    JANGADA_VALIDAR_SEM_GITLEAKS=1 XDG_RUNTIME_DIR="$ciclo/run" "$nucleo_teste/bin/$1" "${@:2}") <<<"${RESPOSTA:-}" >"$tmp/saida" 2>&1
+}
+mkdir -m 700 "$ciclo/run"
+abrir() { fora jangada-agente --projeto "$proj" --agente codex --revisor claude --nome "$1" --prompt "pedido de $1"; }
+na_sessao() { # NOME SCRIPT: roda no isolamento da sessão já aberta e espera
+  local base="$ciclo/ordens/proj--$1" i
+  rm -f "$base.rc"; printf '%s\n' "$2" >"$base.tmp"; mv "$base.tmp" "$base.sh"
+  for ((i = 0; i < 600; i++)); do [[ -e "$base.rc" ]] && return "$(cat "$base.rc")"; sleep 0.1; done
+  return 124
+}
+saida_de() { cat "$ciclo/ordens/proj--$1.saida"; }
+encerrada_de() { find "$encerradas" -mindepth 1 -maxdepth 1 -name "proj--$1.*" 2>/dev/null; }
+etapa() { # DESCRIÇÃO CODIGO [SAÍDA]
+  conferir "$1" test "$2" = 0
+  [[ "$2" = 0 ]] || tail -n 15 "${3:-$tmp/saida}"
+}
+so_a_dela='cd "$XDG_STATE_HOME/jangada" && [ -f "agentes/$JANGADA_SESSAO.json" ] && [ -z "$(ls -A sessoes encerradas | grep -v ":$" | grep .)" ] \
+  && ! ls -A agentes | grep "proj--" | grep -v "$JANGADA_SESSAO"'
+trabalho='set -e
+printf "%s" "{\"cwd\": \"$PWD\"}" | "$JANGADA_CORE_PATH/bin/jangada-hook-codex" concluido
+echo "texto de $JANGADA_SESSAO" >doc.txt; git add doc.txt; git -c user.name=t -c user.email=t@t commit -qm "feat: entrega de $JANGADA_SESSAO"
+JANGADA_LOCAL_IGNORAR_VRAM=1 JANGADA_LOCAL_VRAM_MIN=0 JANGADA_DELEGAR_PALAVRAS=3 "$JANGADA_CORE_PATH/bin/jangada-delegar" leitor leia --destino local --arquivos doc.txt
+"$JANGADA_CORE_PATH/bin/jangada-validar"'
+percorrer() { # NOME PASTA: hook, delegação, validação e integração, com os registros em PASTA
+  local s="proj--$1" rc=0
+  na_sessao "$1" "$trabalho" || rc=$?
+  etapa "$1: hook, delegação e validação de dentro" "$rc" "$ciclo/ordens/$s.saida"
+  conferir "$1: o hook gravou na pasta dela" jq -e '.estado == "concluido"' "$2/$s.json"
+  conferir "$1: o relatório da delegação está ali" bash -c 'ls "$1"/delegacao-*-leitor-*.md' _ "$2"
+  fora jangada-agentes --lista-json
+  conferir "$1: a lista de fora mostra o estado da sessão" \
+    jq -e --arg s "$s" '.sessoes[] | select(.nome == $s) | .estado == "concluido"' "$tmp/saida"
+  conferir "$1: o parecer fica em revisoes/, fora do alcance dela" grep -q APROVADO "$estado/revisoes/validacao-$s-r1.md"
+  rc=0; RESPOSTA=s fora jangada-agente-fim --integrar "$s" || rc=$?
+  etapa "$1: integra" "$rc"
+  conferir "$1: a entrega está na base" bash -c 'git -C "$1" log --format=%s main | grep -qx "feat: entrega de $2"' _ "$proj" "$s"
+  rc=0; fora jangada-agente-fim "$s" || rc=$?
+  etapa "$1: encerra, com o isolamento dela ainda saindo" "$rc"
+  conferir "$1: o tmux dela terminou" nao tmux_do_teste has-session -t "=$s"
+}
+novo_estado; rm -rf "${agentes:?}" "${sessoes:?}" "${encerradas:?}"
+rc=0; abrir a || rc=$?; etapa "a: abre" "$rc"
+rc=0; abrir b || rc=$?; etapa "b: abre" "$rc"
+conferir "as duas nascem em sessoes/" igual "$(ls "$sessoes" | paste -sd' ')" "proj--a proj--b"
+for s in a b; do
+  rc=0; na_sessao "$s" "$so_a_dela" || rc=$?
+  etapa "$s só vê a própria pasta" "$rc" "$ciclo/ordens/proj--$s.saida"
+done
+percorrer a "$sessoes/proj--a"
+conferir "a: a pasta foi inteira para encerradas/" bash -c '[ -f "$1/proj--a.json" ] && ls "$1"/delegacao-*-leitor-*.md && [ ! -e "$2" ]' _ "$(encerrada_de a)" "$sessoes/proj--a"
+rc=0; na_sessao b "$so_a_dela" || rc=$?
+etapa "b, aberta desde antes, não vê a encerrada" "$rc" "$ciclo/ordens/proj--b.saida"
+rc=0; abrir a || rc=$?; etapa "a: reabre com o mesmo nome" "$rc"
+rc=0; na_sessao a "$so_a_dela"' && ! ls agentes/delegacao-* 2>/dev/null' || rc=$?
+etapa "a: a nova começa sem os registros da anterior" "$rc" "$ciclo/ordens/proj--a.saida"
+fora jangada-agente-fim proj--a >/dev/null
+conferir "a: as duas encerradas ficam separadas" igual "$(encerrada_de a | wc -l)" 2
+# Encerrada de dentro do ambiente dela, por processo separado.
+rc=0; JANGADA_SESSAO=proj--b fora jangada-agente-fim proj--b || rc=$?
+etapa "b: encerramento em processo separado" "$rc"
+for ((i = 0; i < 200; i++)); do grep -qs '^sessão encerrada' "$(encerrada_de b)/fim-proj--b.log" && break; sleep 0.1; done
+conferir "b: o log chega ao fim dentro de encerradas/" grep -q '^sessão encerrada' "$(encerrada_de b)/fim-proj--b.log"
+
+if git -C "$repo" cat-file -e "$base_antiga:bin/jangada-isolar" 2>/dev/null; then
+  # A sessão antiga é aberta pela versão que gravava em agentes/; os arquivos do
+  # Core são trocados com ela aberta, como faz o jangada-update.
+  versao() { # COMMIT ou "": põe no Core do teste aquela versão, ou a desta árvore
+    if [[ -n "$1" ]]; then git -C "$repo" archive "$1" agentes bin delegacao nucleo orquestracao provedores testes validacao | tar -x -C "$nucleo_teste"
+    else cp -R --remove-destination agentes bin delegacao nucleo orquestracao provedores testes validacao "$nucleo_teste/"; fi
+    sed -i '/^def isolado():$/a\    return False' "$nucleo_teste/orquestracao/confianca.py"
+  }
+  versao "$base_antiga"
+  rc=0; abrir velha || rc=$?; etapa "velha: a versão anterior a abre" "$rc"
+  versao ""
+  conferir "velha: aberta em agentes/" test -f "$agentes/proj--velha.json"
+  rc=0; abrir nova || rc=$?; etapa "nova: abre ao lado da antiga" "$rc"
+  rc=0; na_sessao nova "$so_a_dela" || rc=$?
+  etapa "nova não vê a antiga" "$rc" "$ciclo/ordens/proj--nova.saida"
+  rc=0; na_sessao velha 'ls "$XDG_STATE_HOME/jangada"/agentes "$XDG_STATE_HOME/jangada"/sessoes | grep proj--nova && exit 1; exit 0' || rc=$?
+  etapa "a antiga não vê a nova" "$rc" "$ciclo/ordens/proj--velha.saida"
+  rc=0; abrir velha || rc=$?
+  conferir "velha: chamar de novo só anexa" bash -c '[ "$1" = 0 ] && grep -q "já existe" "$2" && [ ! -e "$3" ]' _ "$rc" "$tmp/saida" "$sessoes/proj--velha"
+  tmux_do_teste kill-session -t =proj--velha
+  rc=0; fora jangada-agentes --restaurar proj--velha || rc=$?; etapa "velha: restaura" "$rc"
+  conferir "velha: segue em agentes/" bash -c '[ -f "$1" ] && [ ! -e "$2" ]' _ "$agentes/proj--velha.json" "$sessoes/proj--velha"
+  percorrer velha "$agentes"
+  conferir "velha: o encerramento apaga o registro, como antes" bash -c '[ ! -e "$1" ] && [ -z "$2" ]' _ "$agentes/proj--velha.json" "$(encerrada_de velha)"
+  rc=0; abrir velha || rc=$?; etapa "velha: reabre com o mesmo nome" "$rc"
+  conferir "velha: reaberta, nasce em sessoes/" test -f "$sessoes/proj--velha/proj--velha.json"
+else
+  pular "ciclo da sessão antiga: commit $base_antiga ausente deste clone"
+fi
+fi
 
 echo
 if ((falhas)); then echo "$falhas falha(s)"; exit 1; fi
