@@ -50,13 +50,20 @@ identidade_registro() {
   jq -c '[.worktree, .ramo, .base, .raiz, .execucao, .desde]' 2>/dev/null
 }
 
-worktree=""; ramo=""; base=""; raiz=""; registro="{}"; ilegivel=0
+# Campo NOME do objeto JSON; ausente e nulo saem como vazio. Uso: NOME JSON
+campo() {
+  jq -r --arg c "$1" '.[$c] // "" | tostring' <<<"$2" 2>/dev/null
+}
+
+worktree=""; ramo=""; base=""; raiz=""; execucao_sessao=""; registro="{}"; ilegivel=0; tem_registro=0
 if jangada_registro_existe "$pasta_registros" "$s"; then
+  tem_registro=1
   registro="$(jangada_ler_da_sessao "$pasta_registros" "$s" "$s.json")" || ilegivel=1
-  worktree="$(jq -r '.worktree // "" | tostring' <<<"$registro" 2>/dev/null)" || worktree=$'\n'
-  ramo="$(jq -r '.ramo // "" | tostring' <<<"$registro" 2>/dev/null)" || ramo=$'\n'
-  base="$(jq -r '.base // "" | tostring' <<<"$registro" 2>/dev/null)" || base=$'\n'
-  raiz="$(jq -r '.raiz // "" | tostring' <<<"$registro" 2>/dev/null)" || raiz=$'\n'
+  worktree="$(campo worktree "$registro")" || worktree=$'\n'
+  ramo="$(campo ramo "$registro")" || ramo=$'\n'
+  base="$(campo base "$registro")" || base=$'\n'
+  raiz="$(campo raiz "$registro")" || raiz=$'\n'
+  execucao_sessao="$(campo execucao "$registro")" || execucao_sessao=""
 fi
 identidade="$(identidade_registro <<<"$registro")" || identidade=""
 
@@ -66,8 +73,10 @@ identidade="$(identidade_registro <<<"$registro")" || identidade=""
 # conferência, e estado que não passa é recusado sem alterar nada:
 # - o pid não é lido: nenhum script grava mais, e matar um número vindo do
 #   estado encerraria qualquer processo do usuário;
+# - com cópia protegida em revisoes/, os campos são iguais aos dela;
 # - ramo e worktree vêm juntos, no formato que o jangada-agente cria:
-#   agente/NOME e $JANGADA_WORKTREES/REPO/NOME, sem link simbólico no caminho;
+#   agente/NOME e $JANGADA_WORKTREES/REPO/NOME, sem link simbólico no caminho,
+#   e a sessão é REPO--NOME: outro worktree do jangada é de outra sessão;
 # - com a pasta no disco, ela precisa ser clone de sessão da raiz
 #   (jangada_clone_da_raiz) ou worktree registrado no repositório da raiz,
 #   com o mesmo diretório git comum; sem ela, a raiz precisa ser a raiz de um
@@ -78,6 +87,49 @@ recusar() {
   echo "estado inválido em $arq: $1" >&2
   echo "nada foi feito; confira o arquivo (ele é gravável pelo agente isolado)" >&2
   exit 1
+}
+
+# A cópia que o jangada-agente gravou em revisoes/ ao abrir a sessão, onde o
+# agente isolado não grava. Existindo, ela manda: worktree, ramo, raiz e base do
+# registro têm de ser os dela, e a execução sai dela. Ausente em sessão de antes
+# de 28/09/2026 e dentro do isolamento, que oculta a pasta. Cópia sem o campo
+# sessao vale pelo nome do arquivo.
+copia="$JANGADA_ESTADO/revisoes/$s.json"
+copia_protegida=0
+conferir_copia() {
+  local texto c valor rc=0
+  texto="$(python3 -I -B -c 'import json, os, sys
+sys.path.append(sys.argv[1])
+from pasta_sessao import FALHAS, objeto, pasta_leitura
+sessao = sys.argv[3]
+try:
+    with pasta_leitura(os.path.join(sys.argv[2], "revisoes")) as fd:
+        if fd is None:
+            sys.exit(3)
+        try:
+            dados = objeto(fd, sessao + ".json")
+        except FileNotFoundError:
+            sys.exit(3)
+    if dados.get("sessao") not in (None, "", sessao):
+        raise ValueError("cópia de outra sessão")
+    print(json.dumps(dados))
+except FALHAS:
+    sys.exit(1)
+' "$(dirname "${BASH_SOURCE[0]}")/../nucleo" "$JANGADA_ESTADO" "$s")" || rc=$?
+  ((rc != 3)) || return 0
+  if ((rc)); then
+    echo "cópia protegida recusada: $copia é link, está ilegível ou é de outra sessão, ou revisoes/ não é pasta" >&2
+    echo "nada foi feito; confira $JANGADA_ESTADO/revisoes" >&2
+    exit 1
+  fi
+  copia_protegida=1
+  ((tem_registro)) || return 0
+  for c in worktree ramo raiz base; do
+    valor="$(campo "$c" "$texto")" || recusar "campo $c ilegível na cópia protegida $copia"
+    [[ "${!c}" == "$valor" ]] \
+      || recusar "o campo $c ($(printf '%q' "${!c}")) difere da cópia protegida $copia ($(printf '%q' "$valor"))"
+  done
+  execucao_sessao="$(campo execucao "$texto")" || execucao_sessao=""
 }
 
 # O mesmo slug do jangada-agente, que dá o nome da pasta do repositório.
@@ -105,6 +157,7 @@ conferir_estado() {
   for c in "$worktree" "$ramo" "$base" "$raiz"; do
     [[ "$c" != *[[:cntrl:]]* ]] || recusar "campo com caractere de controle"
   done
+  conferir_copia
   [[ -z "$raiz" || "$raiz" == /* ]] || recusar "raiz não é caminho absoluto: $raiz"
   if [[ -z "$ramo" && -z "$worktree" ]]; then
     # Sessão direto no repositório: sem ramo, a base não serve para nada.
@@ -119,6 +172,7 @@ conferir_estado() {
   [[ "$resto" != "$worktree" && "$resto" =~ ^([a-z0-9_-]*)/([a-z0-9_-]+)$ && "${BASH_REMATCH[2]}" == "$nome" ]] \
     || recusar "worktree fora de $JANGADA_WORKTREES/REPO/${nome}: $worktree"
   repo="${BASH_REMATCH[1]}"
+  [[ "$s" == "$repo--$nome" ]] || recusar "o campo worktree é da sessão $repo--$nome, não de $s: $worktree"
   wts="$(realpath -m -- "$JANGADA_WORKTREES")"
   real="$(realpath -m -- "$worktree")"
   [[ "$real" == "$wts/$repo/$nome" ]] || recusar "o caminho do worktree passa por link simbólico: $worktree"
@@ -158,6 +212,17 @@ conferir_estado() {
   fi
 }
 conferir_estado
+
+if ((tem_registro && !copia_protegida)); then
+  if [[ -n "$worktree" ]]; then
+    aviso_copia="worktree e ramo conferidos só pelo nome da sessão"
+  else
+    # A raiz é a que o agente gravou, e nada aqui a confere.
+    execucao_sessao=""
+    aviso_copia="a raiz do registro não foi conferida, e o encerramento não vai para o cadastro do projeto"
+  fi
+  echo "aviso: a sessão $s não tem cópia protegida em $copia; $aviso_copia" >&2
+fi
 
 confirmar() {
   local r
@@ -440,12 +505,7 @@ if ((integrar)); then
     || negar "a sessão $s não tem ramo próprio (trabalho direto no repositório); nada a integrar"
   ((!sem_revisao)) || negar "--sem-revisao não libera a integração"
   [[ -z "${JANGADA_ISOLADO:-}" ]] || negar "dentro do isolamento não há parecer que valha; rode o --integrar fora dele"
-  # Ramo, base, raiz e worktree vêm do estado, que o agente grava. Têm de ser
-  # os que o jangada-agente copiou para revisoes/ ao abrir a sessão.
-  jq -e --arg r "$raiz" --arg w "$worktree" --arg m "$ramo" --arg b "$base" \
-    '.raiz == $r and .worktree == $w and .ramo == $m and .base == $b' \
-    "$JANGADA_ESTADO/revisoes/$s.json" >/dev/null 2>&1 \
-    || negar "ramo, base, raiz ou worktree do estado diferem da cópia protegida em $JANGADA_ESTADO/revisoes/$s.json"
+  ((copia_protegida)) || negar "sem a cópia protegida $copia não há com que conferir ramo, base, raiz e worktree do registro"
   # Antes de qualquer git status, que também roda o filtro.
   ! filtro_local || negar "a cópia principal ($raiz) tem filtro do git configurado, que rodaria comando no avanço"
   if [[ -n "$worktree" && -d "$worktree" && -n "$(jangada_git_seguro -C "$worktree" status --porcelain --ignore-submodules=all)" ]]; then
@@ -611,8 +671,7 @@ limpar() {
   elif [[ -n "$ramo" && -n "$worktree" ]]; then
     echo "ramo mantido: $ramo (apague com: git -C $raiz branch -d $ramo)"
   fi
-  if jangada_ler_da_sessao "$pasta_registros" "$s" "$s.json" \
-    | jq -e '.execucao | strings | test("^exe-[0-9a-f]{16}$")' >/dev/null 2>&1; then
+  if [[ "$execucao_sessao" =~ ^exe-[0-9a-f]{16}$ ]]; then
     local resultado_sessao=()
     ((integrado)) && resultado_sessao+=(--integrada)
     "$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-encerrar "$s" "${resultado_sessao[@]}" >/dev/null \
@@ -765,7 +824,7 @@ if [[ "${JANGADA_SESSAO:-}" == "$s" ]]; then
     echo "!! a integração ficou sem assinatura; rode jangada-assinar num terminal comum antes do push" >&2
     assinar=0
   fi
-  export s worktree ramo raiz arq pasta_registros identidade forcar apagar_ramo integrado assinar modo_clone fonte
+  export s worktree ramo raiz arq pasta_registros identidade execucao_sessao forcar apagar_ramo integrado assinar modo_clone fonte
   export -f limpar registrar_consumo_tarefa apagar_registros identidade_registro
   # shellcheck disable=SC2016
   if ! em_separado "fim-$s.log" bash -c 'sleep 0.5; source "$1"; limpar' _ "$JANGADA_CORE_PATH/bin/jangada-config"; then

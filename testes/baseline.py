@@ -184,10 +184,10 @@ class Baseline(unittest.TestCase):
         conflito = subprocess.run(['git', '-C', str(self.projeto), 'merge', '--no-ff',
                                    'agente/bloqueada'], env=self.env, capture_output=True)
         self.assertNotEqual(conflito.returncode, 0)
-        arquivo_estado = self.estado / 'agentes/bloqueada.json'
+        arquivo_estado = self.estado / 'agentes/projeto--bloqueada.json'
         arquivo_estado.write_text(json.dumps(dict(raiz=str(self.projeto), worktree=str(worktree),
                                                   ramo='agente/bloqueada', base='main')))
-        comando = [str(REPO / 'bin/jangada-agente-fim'), '--integrar', 'bloqueada']
+        comando = [str(REPO / 'bin/jangada-agente-fim'), '--integrar', 'projeto--bloqueada']
         antes = (self.projeto / 'original.txt').read_bytes()
         ponta = self.git('rev-parse', 'HEAD')
         for _ in range(2):

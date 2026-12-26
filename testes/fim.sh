@@ -83,9 +83,9 @@ fim() { executar "$tmp" "$repo_jangada/bin/jangada-agente-fim" "$@" </dev/null >
 novo_worktree() { # repositório, nome
   git -C "$1" worktree add --quiet -b "agente/$2" "$wts/$(basename "$1")/$2" main
 }
-recusado() { # descrição, sessão
+recusado() { # descrição, sessão, trecho do motivo
   conferir "$1: recusado ($rc)" test "$rc" -ne 0
-  conferir "$1: explica" grep -q 'estado inválido' "$tmp/saida"
+  conferir "$1: explica" grep -q "estado inválido.*$3" "$tmp/saida"
   conferir "$1: estado mantido" test -f "$estado/$2.json"
   conferir "$1: tmux intocado" test ! -s "$tmp/mortas"
 }
@@ -101,98 +101,96 @@ kill "$vitima" 2>/dev/null; wait "$vitima" 2>/dev/null; vitima=""
 
 echo "== ramo inválido"
 novo_worktree "$proj" r1
-gravar r1 "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/r1\", \"ramo\": \"main\", \"base\": \"main\"}"
-fim r1
-recusado "ramo main" r1
+gravar proj--r1 "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/r1\", \"ramo\": \"main\", \"base\": \"main\"}"
+fim proj--r1
+recusado "ramo main" proj--r1 'ramo fora do padrão'
 conferir "ramo main: worktree mantido" test -d "$wts/proj/r1"
 
 echo "== worktree fora de JANGADA_WORKTREES"
 git -C "$proj" worktree add --quiet -b agente/f "$tmp/fora/proj/f" main
-gravar f "{\"raiz\": \"$proj\", \"worktree\": \"$tmp/fora/proj/f\", \"ramo\": \"agente/f\", \"base\": \"main\"}"
-fim f
-recusado "worktree fora" f
+gravar proj--f "{\"raiz\": \"$proj\", \"worktree\": \"$tmp/fora/proj/f\", \"ramo\": \"agente/f\", \"base\": \"main\"}"
+fim proj--f
+recusado "worktree fora" proj--f 'worktree fora de'
 conferir "worktree fora: mantido" test -d "$tmp/fora/proj/f"
 
-gravar d "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/../../x/r1\", \"ramo\": \"agente/r1\", \"base\": \"main\"}"
-fim d
-recusado "worktree com .." d
+gravar proj--r1 "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/../../x/r1\", \"ramo\": \"agente/r1\", \"base\": \"main\"}"
+fim proj--r1
+recusado "worktree com .." proj--r1 'worktree fora de'
 
 echo "== worktree por link simbólico"
 mkdir -p "$tmp/alvo"
 git -C "$outro" worktree add --quiet -b agente/l "$tmp/alvo/l" main
 ln -s "$tmp/alvo" "$wts/outro"
-gravar l "{\"raiz\": \"$outro\", \"worktree\": \"$wts/outro/l\", \"ramo\": \"agente/l\", \"base\": \"main\"}"
-fim l
-recusado "link simbólico" l
+gravar outro--l "{\"raiz\": \"$outro\", \"worktree\": \"$wts/outro/l\", \"ramo\": \"agente/l\", \"base\": \"main\"}"
+fim outro--l
+recusado "link simbólico" outro--l 'link simbólico'
 conferir "link simbólico: worktree mantido" test -d "$tmp/alvo/l"
 rm "$wts/outro"
 
 echo "== raiz de outro repositório"
 novo_worktree "$proj" x
-gravar x "{\"raiz\": \"$outro\", \"worktree\": \"$wts/proj/x\", \"ramo\": \"agente/x\", \"base\": \"main\"}"
-fim x
-recusado "raiz trocada" x
+gravar proj--x "{\"raiz\": \"$outro\", \"worktree\": \"$wts/proj/x\", \"ramo\": \"agente/x\", \"base\": \"main\"}"
+fim proj--x
+recusado "raiz trocada" proj--x 'repositórios diferentes'
 conferir "raiz trocada: ramo do outro repositório mantido" git -C "$outro" show-ref --quiet --verify refs/heads/agente/x
-fim --integrar x
+fim --integrar proj--x
 conferir "raiz trocada com --integrar: recusado ($rc)" test "$rc" -ne 0
 
 # Worktree já removido: a raiz precisa ter o nome da pasta do repositório.
-gravar y "{\"raiz\": \"$outro\", \"worktree\": \"$wts/proj/x-sumiu\", \"ramo\": \"agente/x-sumiu\", \"base\": \"main\"}"
-fim y
-recusado "raiz trocada sem worktree" y
+gravar proj--x-sumiu "{\"raiz\": \"$outro\", \"worktree\": \"$wts/proj/x-sumiu\", \"ramo\": \"agente/x-sumiu\", \"base\": \"main\"}"
+fim proj--x-sumiu
+recusado "raiz trocada sem worktree" proj--x-sumiu 'não é o repositório do worktree'
 
 echo "== pasta que não é worktree registrado"
 mkdir -p "$wts/proj/solto"
 git init --quiet "$wts/proj/solto"
-gravar s1 "{\"raiz\": \"$wts/proj/solto\", \"worktree\": \"$wts/proj/solto\", \"ramo\": \"agente/solto\", \"base\": \"main\"}"
-fim s1
-recusado "worktree igual à raiz" s1
-gravar s2 "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/solto\", \"ramo\": \"agente/solto\", \"base\": \"main\"}"
-fim s2
-recusado "pasta de outro repositório" s2
+gravar proj--solto "{\"raiz\": \"$wts/proj/solto\", \"worktree\": \"$wts/proj/solto\", \"ramo\": \"agente/solto\", \"base\": \"main\"}"
+fim proj--solto
+recusado "worktree igual à raiz" proj--solto 'são a mesma pasta'
+gravar proj--solto "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/solto\", \"ramo\": \"agente/solto\", \"base\": \"main\"}"
+fim proj--solto
+recusado "pasta de outro repositório" proj--solto 'não é clone de sessão'
 # Pasta cujo .git aponta para o registro de outro worktree do projeto: mesmo
 # diretório comum, mas não é ela que o repositório registra.
 mkdir -p "$wts/proj/copia"
 printf 'gitdir: %s\n' "$proj/.git/worktrees/r1" >"$wts/proj/copia/.git"
-gravar s3 "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/copia\", \"ramo\": \"agente/copia\", \"base\": \"main\"}"
-fim s3
-recusado "pasta sem registro" s3
-conferir "pasta sem registro: motivo" grep -q 'não é worktree registrado' "$tmp/saida"
+gravar proj--copia "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/copia\", \"ramo\": \"agente/copia\", \"base\": \"main\"}"
+fim proj--copia
+recusado "pasta sem registro" proj--copia 'não é worktree registrado'
 
 echo "== base que vira opção do git"
-gravar b "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/x\", \"ramo\": \"agente/x\", \"base\": \"--output=$tmp/escrito\"}"
-fim b
-recusado "base --output" b
+gravar proj--x "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/x\", \"ramo\": \"agente/x\", \"base\": \"--output=$tmp/escrito\"}"
+fim proj--x
+recusado "base --output" proj--x 'base não é nome de ramo'
 conferir "base --output: nada gravado" test ! -e "$tmp/escrito"
 
 echo "== estado válido"
 mkdir -p "$XDG_STATE_HOME/jangada"
-printf '%s\n' '{"sessao":"x","execucao":null,"autor":"antigo","inicio":"2026-04-02T00:00:00Z"}' \
+printf '%s\n' '{"sessao":"proj--x","execucao":null,"autor":"antigo","inicio":"2026-04-02T00:00:00Z"}' \
   >"$XDG_STATE_HOME/jangada/consumo-tarefas.jsonl"
 printf '[]\n{"truncado":\n' >>"$XDG_STATE_HOME/jangada/consumo-tarefas.jsonl"
-ln -s "$proj" "$tmp/proj-alias"
-gravar x "{\"raiz\": \"$tmp/proj-alias\", \"worktree\": \"$wts/proj/x\", \"ramo\": \"agente/x\", \"base\": \"main\", \"estado\": \"concluido\", \"execucao\": \"forjada\", \"agente\": \"/usr/bin/claude --flag\", \"desde\": \"2026-04-02T00:00:00Z\"}"
+gravar proj--x "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/x\", \"ramo\": \"agente/x\", \"base\": \"main\", \"estado\": \"concluido\", \"execucao\": \"forjada\", \"agente\": \"/usr/bin/claude --flag\", \"desde\": \"2026-04-02T00:00:00Z\"}"
 mkdir -p "$XDG_STATE_HOME/jangada/revisoes"
 jq -n --arg raiz "$proj" --arg wt "$wts/proj/x" \
-  '{sessao:"x", raiz:$raiz, worktree:$wt, execucao:"exe-1111111111111111", agente:"codex", desde:"2026-04-01T12:00:00Z"}' \
-  >"$XDG_STATE_HOME/jangada/revisoes/x.json"
-# Pareceres da sessão x e da vizinha x-rotas, com o mesmo prefixo.
-printf 'STATUS: APROVADO\n' >"$estado/validacao-x-r1.md"
-printf 'STATUS: APROVADO\n' >"$estado/validacao-x-rotas-r1.md"
-fim x
-conferir "pareceres da sessão apagados" test ! -e "$estado/validacao-x-r1.md"
-conferir "parecer da sessão vizinha mantido" test -f "$estado/validacao-x-rotas-r1.md"
+  '{sessao:"proj--x", raiz:$raiz, worktree:$wt, ramo:"agente/x", base:"main", execucao:"exe-1111111111111111", agente:"codex", desde:"2026-04-01T12:00:00Z"}' \
+  >"$XDG_STATE_HOME/jangada/revisoes/proj--x.json"
+# Pareceres da sessão proj--x e da vizinha proj--x-rotas, com o mesmo prefixo.
+printf 'STATUS: APROVADO\n' >"$estado/validacao-proj--x-r1.md"
+printf 'STATUS: APROVADO\n' >"$estado/validacao-proj--x-rotas-r1.md"
+fim proj--x
+conferir "pareceres da sessão apagados" test ! -e "$estado/validacao-proj--x-r1.md"
+conferir "parecer da sessão vizinha mantido" test -f "$estado/validacao-proj--x-rotas-r1.md"
 conferir "encerra ($rc)" test "$rc" -eq 0
 conferir "worktree removido" test ! -d "$wts/proj/x"
-conferir "estado apagado" test ! -f "$estado/x.json"
+conferir "estado apagado" test ! -f "$estado/proj--x.json"
 conferir "estado divergente não controla a duplicidade nem o projeto" \
-  jq -Rne '[inputs | fromjson? | objects] | map(select(.sessao == "x")) | length == 2 and any(.[]; .sessao == "x" and .inicio == "2026-04-01T12:00:00Z" and .execucao == "exe-1111111111111111" and .autor == "codex" and .projeto == "proj")' \
+  jq -Rne '[inputs | fromjson? | objects] | map(select(.sessao == "proj--x")) | length == 2 and any(.[]; .sessao == "proj--x" and .inicio == "2026-04-01T12:00:00Z" and .execucao == "exe-1111111111111111" and .autor == "codex" and .projeto == "proj")' \
   "$XDG_STATE_HOME/jangada/consumo-tarefas.jsonl"
 conferir "ramo mantido" git -C "$proj" show-ref --quiet --verify refs/heads/agente/x
-rm -f "$estado/validacao-x-rotas-r1.md"
+rm -f "$estado/validacao-proj--x-rotas-r1.md"
 
 echo "== cópia protegida controla duplicidade com JSONL danificado"
-gravar dup "{\"raiz\": \"$outro\", \"estado\": \"concluido\", \"execucao\": \"forjada\"}"
+gravar dup "{\"raiz\": \"$proj\", \"estado\": \"concluido\", \"execucao\": \"forjada\"}"
 jq -n --arg raiz "$proj" \
   '{sessao:"dup", raiz:$raiz, worktree:"", execucao:"exe-2222222222222222", agente:"codex", desde:"2026-04-03T00:00:00Z"}' \
   >"$XDG_STATE_HOME/jangada/revisoes/dup.json"
@@ -252,7 +250,7 @@ conferir "tokens do revisor: soma campo a campo de revisoes/, nulo onde nenhuma 
   jq -Rne '[inputs | fromjson? | objects | select(.sessao == "rev")] | length == 1 and .[0].tokens_revisor
     == {entrada:300, saida:40, cache_lido:200, total:1560, rodadas_medidas:2, rodadas:3}' "$consumo"
 conferir "tokens do revisor: linha antiga continua sem o campo" \
-  jq -Rne '[inputs | fromjson? | objects | select(.sessao == "x" and .autor == "antigo")] | length == 1 and (.[0] | has("tokens_revisor") | not)' "$consumo"
+  jq -Rne '[inputs | fromjson? | objects | select(.sessao == "proj--x" and .autor == "antigo")] | length == 1 and (.[0] | has("tokens_revisor") | not)' "$consumo"
 rm -f "$XDG_STATE_HOME/jangada/validar.jsonl" "$XDG_STATE_HOME/jangada/revisoes/validar.jsonl"
 
 echo "== cópia protegida ausente"
@@ -304,28 +302,28 @@ exec "$git_real" "\$@"
 EOF
 chmod +x "$tmp/bin/git"
 
-integrar_teste() { # sessão, resposta à confirmação, opções extras
-  local s="$1" r="$2"; shift 2
+integrar_teste() { # nome da tarefa, resposta à confirmação, opções extras
+  local s="proj--$1" r="$2"; shift 2
   rm -f "$tmp/verificar-chamado"
   executar "$tmp" "$repo_jangada/bin/jangada-agente-fim" --integrar "$@" "$s" <<<"$r" >"$tmp/saida" 2>&1; rc=$?
 }
-preparar() { # sessão
+preparar() { # nome da tarefa; a sessão é proj--NOME
   novo_worktree "$proj" "$1"
   echo "$1" >"$wts/proj/$1/$1.txt"
   git -C "$wts/proj/$1" add "$1.txt"
   git -C "$wts/proj/$1" commit --quiet -m "$1"
-  gravar "$1" "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/$1\", \"ramo\": \"agente/$1\", \"base\": \"main\", \"estado\": \"concluido\"}"
+  gravar "proj--$1" "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/$1\", \"ramo\": \"agente/$1\", \"base\": \"main\", \"estado\": \"concluido\"}"
   # Cópia protegida que o jangada-agente grava ao abrir a sessão.
-  cp "$estado/$1.json" "$revisoes/$1.json"
+  cp "$estado/proj--$1.json" "$revisoes/proj--$1.json"
 }
-# Marca como o jangada-validar grava: sessão, pasta e, para trocar um campo,
+# Marca como o jangada-validar grava: nome da tarefa, pasta e, para trocar um campo,
 # um filtro do jq.
 marca() {
   local c
   c="$(git -C "$proj" rev-parse "agente/$1")"
   jq -n --arg c "$c" --arg t "$(git -C "$proj" rev-parse "$c^{tree}")" --arg b "$(git -C "$proj" rev-parse main)" \
     '{cabeca: $c, num: 1, limpo: true, base: "main", base_sha: $b, candidate_sha: $c, candidate_tree: $t,
-      reviewer: "agy", author: "claude", local_verified: true, independent: true}' | jq "${3:-.}" >"$2/validacao-$1.aprovado"
+      reviewer: "agy", author: "claude", local_verified: true, independent: true}' | jq "${3:-.}" >"$2/validacao-proj--$1.aprovado"
 }
 # HEAD, índice, arquivos rastreados e arquivos novos da cópia principal.
 foto() {
@@ -335,13 +333,13 @@ foto() {
   git -C "$proj" diff --cached --ignore-submodules=none
 }
 intacta() { [[ "$(foto)" == "$1" ]]; }
-mantida() { # descrição, sessão
-  conferir "$1: sessão mantida" test -f "$estado/$2.json"
+mantida() { # descrição, nome da tarefa
+  conferir "$1: sessão mantida" test -f "$estado/proj--$2.json"
   conferir "$1: worktree mantido" test -d "$wts/proj/$2"
   conferir "$1: ramo mantido" git -C "$proj" show-ref --quiet --verify "refs/heads/agente/$2"
   conferir "$1: tmux intocado" test ! -s "$tmp/mortas"
 }
-recusa() { # descrição, sessão, trecho do motivo, foto da cópia principal
+recusa() { # descrição, nome da tarefa, trecho do motivo, foto da cópia principal
   conferir "$1: recusa ($rc)" test "$rc" -ne 0
   conferir "$1: explica" grep -q -- "$3" "$tmp/saida"
   conferir "$1: cópia principal intacta" intacta "$4"
@@ -394,9 +392,9 @@ recusa "dentro do isolamento" suja 'fora dele' "$antes"
 preparar p1
 integrar_teste p1 s
 recusa "sem parecer" p1 'falta parecer APROVADO gravado fora do isolamento' "$antes"
-conferir "sem parecer: diz como revisar" grep -q 'JANGADA_SESSAO=p1 jangada-validar --base main' "$tmp/saida"
+conferir "sem parecer: diz como revisar" grep -q 'JANGADA_SESSAO=proj--p1 jangada-validar --base main' "$tmp/saida"
 marca p1 "$estado"
-printf 'STATUS: APROVADO\n' >"$estado/validacao-p1-r1.md"
+printf 'STATUS: APROVADO\n' >"$estado/validacao-proj--p1-r1.md"
 integrar_teste p1 s
 recusa "parecer forjado em agentes/" p1 'falta parecer APROVADO' "$antes"
 for caso in '.candidate_sha = "0123456789012345678901234567890123456789"' '.limpo = false' \
@@ -408,7 +406,7 @@ done
 marca p1 "$revisoes" '.base_sha = "0123456789012345678901234567890123456789"'
 integrar_teste p1 s
 recusa "parecer contra outra base" p1 'foi dado contra main' "$antes"
-printf '%s 1 limpo\n' "$(git -C "$proj" rev-parse agente/p1)" >"$revisoes/validacao-p1.aprovado"
+printf '%s 1 limpo\n' "$(git -C "$proj" rev-parse agente/p1)" >"$revisoes/validacao-proj--p1.aprovado"
 integrar_teste p1 s
 recusa "marca no formato antigo" p1 'falta parecer APROVADO' "$antes"
 marca p1 "$revisoes" '.independent = false | .reviewer = "claude"'
@@ -420,10 +418,10 @@ conferir "pareceres inválidos: a suíte não roda e o revisor não é chamado" 
 # Estado gravável pelo agente diferente da cópia protegida da sessão.
 marca p1 "$revisoes"
 git -C "$proj" branch outra main
-gravar p1 "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/p1\", \"ramo\": \"agente/p1\", \"base\": \"outra\", \"estado\": \"concluido\"}"
+gravar proj--p1 "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/p1\", \"ramo\": \"agente/p1\", \"base\": \"outra\", \"estado\": \"concluido\"}"
 integrar_teste p1 s
-recusa "base trocada no estado" p1 'diferem da cópia protegida' "$antes"
-cp "$revisoes/p1.json" "$estado/p1.json"
+recusa "base trocada no estado" p1 'o campo base (outra) difere da cópia protegida' "$antes"
+cp "$revisoes/proj--p1.json" "$estado/proj--p1.json"
 
 # Sem a confirmação humana nada roda.
 integrar_teste p1 n
@@ -448,7 +446,7 @@ conferir "aprovada: a base está no commit aprovado, sem commit de merge" test "
 conferir "aprovada: arquivo na cópia principal, que fica limpa" \
   bash -c 'test -e "$1/p1.txt" && [ -z "$(git -C "$1" status --porcelain)" ]' _ "$proj"
 conferir "aprovada: a suíte rodou" test -s "$tmp/verificar-chamado"
-conferir "aprovada: a marca fica" test -f "$revisoes/validacao-p1.aprovado"
+conferir "aprovada: a marca fica" test -f "$revisoes/validacao-proj--p1.aprovado"
 mantida "aprovada" p1
 integrar_teste p1 s
 conferir "já integrada: nada a integrar ($rc)" bash -c '[ "$1" -eq 0 ] && grep -q "nada a integrar" "$2"' _ "$rc" "$tmp/saida"
@@ -575,12 +573,12 @@ integrar_teste d2 '' --confirmacao "$b_gui" "$b_gui"
 recusa "GUI: candidato diferente" d2 'mudaram desde a confirmação gráfica' "$antes"
 integrar_teste d2 '' --confirmacao "$c_gui" "$c_gui"
 recusa "GUI: base diferente" d2 'mudaram desde a confirmação gráfica' "$antes"
-rm -f "$revisoes/validacao-d2.aprovado"
+rm -f "$revisoes/validacao-proj--d2.aprovado"
 integrar_teste d2 '' --confirmacao "$b_gui" "$c_gui"
 recusa "GUI: sem parecer" d2 'falta parecer APROVADO' "$antes"
 marca d2 "$revisoes"
 # O parecer é retirado depois da conferência, antes da reconferência sob trava.
-FALSO_COMANDO="rm -f '$revisoes/validacao-d2.aprovado'" integrar_teste d2 '' --confirmacao "$b_gui" "$c_gui"
+FALSO_COMANDO="rm -f '$revisoes/validacao-proj--d2.aprovado'" integrar_teste d2 '' --confirmacao "$b_gui" "$c_gui"
 recusa "GUI: parecer retirado antes da trava" d2 'falta parecer APROVADO' "$antes"
 marca d2 "$revisoes"
 integrar_teste d2 '' --confirmacao "$b_gui" "$c_gui"
@@ -596,7 +594,7 @@ marca s1 "$revisoes"; marca s2 "$revisoes"
 simultaneas() {
   local n rc=0
   for n in s1 s2; do
-    ( "$repo_jangada/bin/jangada-agente-fim" --integrar "$n" <<<s >"$tmp/saida-$n" 2>&1
+    ( "$repo_jangada/bin/jangada-agente-fim" --integrar "proj--$n" <<<s >"$tmp/saida-$n" 2>&1
       echo $? >"$tmp/rc-$n" ) &
   done
   wait
@@ -829,8 +827,8 @@ rm -f "$estado"/*.json
 agora="$(date -Iseconds)"
 novo_worktree "$proj" viva
 # Outra sessão, viva no tmux, marcada como concluída pelo agente.
-printf 'viva\n' >"$tmp/sessoes"
-gravar viva "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/viva\", \"ramo\": \"agente/viva\", \"base\": \"main\", \"estado\": \"concluido\", \"atualizado\": \"$agora\", \"dir\": \"$wts/proj/viva\"}"
+printf 'proj--viva\n' >"$tmp/sessoes"
+gravar proj--viva "{\"raiz\": \"$proj\", \"worktree\": \"$wts/proj/viva\", \"ramo\": \"agente/viva\", \"base\": \"main\", \"estado\": \"concluido\", \"atualizado\": \"$agora\", \"dir\": \"$wts/proj/viva\"}"
 limpar() { executar "$tmp" "$repo_jangada/bin/jangada-agentes" --limpar-concluidos >"$tmp/saida" 2>&1; rc=$?; }
 limpar <<<n
 conferir "resposta n: termina sem erro ($rc)" test "$rc" -eq 0
@@ -839,10 +837,10 @@ conferir "resposta n: sessão não encerrada" test ! -s "$tmp/mortas"
 conferir "resposta n: worktree mantido" test -d "$wts/proj/viva"
 limpar </dev/null
 conferir "sem terminal: sessão não encerrada" test ! -s "$tmp/mortas"
-conferir "sem terminal: estado mantido" test -f "$estado/viva.json"
+conferir "sem terminal: estado mantido" test -f "$estado/proj--viva.json"
 limpar <<<s
 conferir "resposta s: encerra ($rc)" test "$rc" -eq 0
-conferir "resposta s: sessão encerrada" grep -qx '=viva' "$tmp/mortas"
+conferir "resposta s: sessão encerrada" grep -qx '=proj--viva' "$tmp/mortas"
 conferir "resposta s: worktree removido" test ! -d "$wts/proj/viva"
 
 if ((falhas)); then

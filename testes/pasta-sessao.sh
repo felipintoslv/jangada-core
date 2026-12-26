@@ -286,7 +286,7 @@ for lugar in agentes sessoes; do
     gravar "$(onde orfa)" orfa ORFA '{"agente": "", "dir": "/nada"}'
     gravar "$(onde parada)" parada PARADA
     gravar "$(onde enc)" enc ENC
-    echo '{"sessao": "enc"}' >"$estado/revisoes/enc.json"
+    jq -n --arg d "$proj" '{sessao: "enc", raiz: $d}' >"$estado/revisoes/enc.json"
     mkdir -p "$(onde nova)"; gravar "$(onde sai)" sai SAI
     if [[ "$lugar" == agentes ]]; then prender "$agentes"
     else for s in orfa parada enc nova sai; do prender "$sessoes/$s"; done; fi
