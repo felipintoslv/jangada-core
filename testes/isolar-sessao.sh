@@ -1,0 +1,343 @@
+#!/usr/bin/env bash
+# Testa o que o jangada-isolar mostra dos registros das sessões, com bwrap real:
+# a sessão com sessoes/SESSAO vê só a própria pasta, no caminho de agentes/, e as
+# duas travas comuns. Nada no Core cria essa pasta ainda: aqui ela é montada à mão.
+#
+# Os comandos rodam de uma cópia do Core em que só a conferência do isolamento
+# responde "fora": assim o teste vale também dentro de uma sessão de agente.
+# Onde o bwrap não cria namespace, a parte real se pula; com
+# JANGADA_TESTES_EXIGIR_ISOLAMENTO=1, pular vira falha.
+#
+# Uso: testes/isolar-sessao.sh
+# shellcheck disable=SC2016  # os scripts entre aspas simples rodam no isolamento
+set -uo pipefail
+# shellcheck source=testes/ambiente.sh
+source "$(dirname "$0")/ambiente.sh"
+cd "$(dirname "$0")/.." || exit 1
+repo="$PWD"
+base_anterior=8621d2c
+falhas=0
+ok()    { printf 'ok    %s\n' "$*"; }
+falha() { printf 'FALHA %s\n' "$*"; falhas=$((falhas + 1)); }
+conferir() { local d="$1"; shift; if "$@" >/dev/null 2>&1; then ok "$d"; else falha "$d"; fi; }
+nao() { ! "$@"; }
+igual() { [ "$1" = "$2" ]; }
+pular() {
+  if [[ "${JANGADA_TESTES_EXIGIR_ISOLAMENTO:-}" == 1 ]]; then falha "$* (o isolamento real é exigido)"; else echo "pulado $*"; fi
+}
+
+tmp="$(mktemp -d)" || exit 1
+trap 'wait; chmod -R u+rwx "${tmp:?}" 2>/dev/null; rm -rf "${tmp:?}"' EXIT
+nucleo_teste="$tmp/core"
+mkdir -p "$nucleo_teste" "$tmp/bin" "$tmp/casa" "$tmp/config/jangada" "$tmp/fora"
+cp -R agentes bin delegacao nucleo orquestracao provedores testes validacao "$nucleo_teste/"
+sed -i '/^def isolado():$/a\    return False' "$nucleo_teste/orquestracao/confianca.py"
+
+while IFS= read -r nome; do unset "$nome"; done < <(compgen -e | grep '^JANGADA_' | grep -v '^JANGADA_TESTES_')
+unset TMUX HYPRLAND_INSTANCE_SIGNATURE WAYLAND_DISPLAY DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR \
+  XDG_CACHE_HOME XDG_DATA_HOME CODEX_HOME CLAUDE_CONFIG_DIR
+export HOME="$tmp/casa" XDG_STATE_HOME="$tmp/casa/.local/state" XDG_CONFIG_HOME="$tmp/config"
+export GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+export JANGADA_CORE_PATH="$nucleo_teste" JANGADA_MARCA_ISOLADO="$tmp/.marca"
+: >"$GIT_CONFIG_GLOBAL"
+estado="$XDG_STATE_HOME/jangada"
+agentes="$estado/agentes"
+sessoes="$estado/sessoes"
+git init -q -b main "$tmp/wt"
+git -C "$tmp/wt" commit -q --allow-empty -m inicio
+
+# O modelo local responde por um curl falso: basta para o relatório do delegar.
+cat >"$tmp/bin/curl" <<'FIM_CURL'
+#!/bin/sh
+case "$*" in
+  */api/tags*) echo '{"models":[{"name":"qwen3:4b"}]}' ;;
+  */api/ps*) echo '{"models":[]}' ;;
+  *) echo '{"message":{"content":"doc.txt:1: um relatório com mais de três palavras."}}' ;;
+esac
+FIM_CURL
+printf '#!/bin/sh\nexit 0\n' | tee "$tmp/bin/notify-send" >"$tmp/bin/pkill"
+printf '#!/bin/sh\nexit 1\n' | tee "$tmp/bin/pgrep" >"$tmp/bin/tmux"
+chmod +x "$tmp/bin/"*
+export PATH="$tmp/bin:$PATH"
+
+registro() { # PASTA SESSAO MARCA
+  mkdir -p "$1"
+  jq -n --arg s "$2" --arg m "$3" --arg d "$tmp/wt" '{sessao: $s, tarefa: $m, dir: $d, raiz: $d,
+    agente: "claude", estado: "trabalhando", atualizado: (now | todate)}' >"$1/$2.json"
+}
+novo_estado() {
+  chmod -R u+rwx "${estado:?}" 2>/dev/null
+  rm -rf "${estado:?}"
+  registro "$agentes" antiga SEGREDO
+  mkdir -p "$agentes/projetos/p" "$agentes/runtime"
+  echo SEGREDO | tee "$agentes/projetos/p/projeto.json" "$agentes/runtime/dados" >"$agentes/delegacao-antiga.md"
+  (umask 077; mkdir -p "$sessoes")
+  registro "$sessoes/a" a DELA
+  registro "$sessoes/b" b SEGREDO
+}
+sem_sessoes() { novo_estado; rm -rf "${sessoes:?}"; }
+# Uso: isolar SESSAO ARGUMENTOS...; "-" roda sem JANGADA_SESSAO.
+isolar() {
+  local -a sessao=(JANGADA_SESSAO="$1")
+  [[ "$1" != - ]] || sessao=()
+  (cd "$tmp/wt" && timeout 60 env "${sessao[@]}" "$nucleo_teste/bin/jangada-isolar" "${@:2}")
+}
+dentro() { isolar "$1" -- bash -c "$2" _ "$estado" >"$tmp/saida" 2>&1; }
+# Pasta sem o tamanho, que muda quando as travas nascem nela.
+retrato() { (cd "$1" && find . \( -type d -printf '%p %y %m %i\n' -o -printf '%p %y %m %i %s %T@ %l\n' \) | sort); }
+de_fora() { retrato "$agentes" | grep -v '\.lock '; retrato "$sessoes/b"; }
+esperar() { local i; for ((i = 0; i < 100; i++)); do [[ -e "$1" ]] && return; sleep 0.1; done; return 1; }
+
+echo "== argumentos do bwrap"
+if git -C "$repo" cat-file -e "$base_anterior:bin/jangada-isolar" 2>/dev/null; then
+  mkdir "$tmp/anterior"
+  git -C "$repo" archive "$base_anterior" bin | tar -x -C "$tmp/anterior"
+  mkdir -p "$HOME/.claude" "$HOME/.gemini/antigravity-cli" "$HOME/.codex"
+  # Retira de NOVO o bloco que oculta sessoes/, uma vez, e compara com o anterior.
+  so_o_bloco() {
+    python3 -I - "$1" "$2" "$sessoes" <<'FIM_PY'
+import re, sys
+velho, novo = (re.sub(r'efemera-\d+', 'efemera-PID', open(c).read()).splitlines() for c in sys.argv[1:3])
+bloco = ['--tmpfs', sys.argv[3], '--remount-ro', sys.argv[3]]
+onde = [i for i in range(len(novo)) if novo[i:i + 4] == bloco]
+sys.exit(len(onde) != 1 or len(velho) < 20 or novo[:onde[0]] + novo[onde[0] + 4:] != velho)
+FIM_PY
+  }
+  comparar() { # DESCRIÇÃO SESSAO [VAR=valor...] -- ARGUMENTOS
+    local d="$1" s="$2" v
+    local -a amb=()
+    shift 2
+    while [[ "$1" != -- ]]; do amb+=("$1"); shift; done
+    shift
+    [[ "$s" == - ]] || amb+=(JANGADA_SESSAO="$s")
+    for v in anterior core; do
+      sem_sessoes
+      (cd "$tmp/wt" && env "${amb[@]}" "$tmp/$v/bin/jangada-isolar" "$@") >"$tmp/args-$v" 2>"$tmp/erro-$v"
+      (cd "$estado" && find . -printf '%p %y %m %l\n' | sort) >"$tmp/criado-$v"
+    done
+    conferir "$d: só muda o que oculta sessoes/" so_o_bloco "$tmp/args-anterior" "$tmp/args-core"
+    conferir "$d: o --mostrar não cria nada a mais" cmp -s "$tmp/criado-anterior" "$tmp/criado-core"
+  }
+  comparar "sem JANGADA_SESSAO" - -- --mostrar -- true
+  comparar "sessão sem pasta própria" antiga -- --mostrar -- true
+  comparar "Claude que delega ao agy" antiga -- --mostrar --provedor claude --delegar agy -- claude
+  comparar "Codex" antiga -- --mostrar -- "$nucleo_teste/bin/jangada-codex" -- codex
+  comparar "casa inteira" antiga JANGADA_ISOLAR_CASA=inteira -- --mostrar -- true
+  comparar "perfil de verificação" antiga JANGADA_ISOLAR_PERFIL=verificacao -- --mostrar -- true
+  for v in anterior core; do (cd "$tmp/wt" && "$tmp/$v/bin/jangada-isolar" --p3 --mostrar -- true) >"$tmp/args-$v" 2>&1; done
+  conferir "--p3: nada muda" cmp -s "$tmp/args-anterior" "$tmp/args-core"
+else
+  pular "comparação com $base_anterior: commit ausente deste clone"
+fi
+novo_estado
+retrato "$sessoes/a" >"$tmp/antes"
+isolar a --mostrar -- true >"$tmp/args"
+seguidos() { grep -A2 -xF -- "$1" "$tmp/args" | paste -sd' ' | grep -F -- "$1 $2 $3" >/dev/null; }
+conferir "com pasta própria: ela é montada no caminho de agentes/" seguidos --bind "$sessoes/a" "$agentes"
+conferir "com pasta própria: agentes/ do disco não é montada" nao seguidos --bind "$agentes" "$agentes"
+conferir "com pasta própria: a trava do agy é somente leitura" \
+  seguidos --ro-bind "$agentes/.agy-execucao.lock" "$agentes/.agy-execucao.lock"
+conferir "com pasta própria: a trava do Codex é gravável" \
+  seguidos --bind "$agentes/codex-economico.lock" "$agentes/codex-economico.lock"
+conferir "com pasta própria: o --mostrar não cria trava" igual "$(find "$agentes" -name '*.lock')" ""
+conferir "com pasta própria: o --mostrar não muda a pasta dela" igual "$(retrato "$sessoes/a")" "$(cat "$tmp/antes")"
+
+if ! bwrap --ro-bind / / --dev /dev --proc /proc true 2>/dev/null; then
+  pular "isolamento real: bwrap não cria namespace aqui"
+  if ((falhas)); then echo "$falhas falha(s)"; exit 1; fi
+  exit 0
+fi
+
+echo "== sessão com pasta própria"
+invadir='
+cd "$1" || exit 9
+r=0
+erro() { echo "$*"; r=1; }
+[[ -z "$(ls -A sessoes)" ]] || erro "sessoes/ aparece"
+[[ "$(ls -A agentes | sort | paste -sd" ")" == ".agy-execucao.lock a.json codex-economico.lock" ]] || erro "agentes/ traz $(ls -A agentes)"
+! grep -rqs SEGREDO . || erro "lê registro alheio"
+for p in sessoes/b/b.json agentes/antiga.json agentes/projetos/p/projeto.json agentes/runtime/dados; do
+  [[ ! -e "$p" ]] || erro "vê $p"
+  { echo invadido >"$p"; } 2>/dev/null && [[ "$p" != agentes/antiga.json ]] && erro "grava $p"
+done
+rm -f sessoes/b/b.json agentes/antiga.json agentes/projetos/p/projeto.json agentes/runtime/dados 2>/dev/null
+mkdir sessoes/a 2>/dev/null && erro "cria em sessoes/"
+rmdir sessoes 2>/dev/null && erro "apaga sessoes/"
+mv agentes outra 2>/dev/null && erro "troca agentes/"
+rm -f agentes/.agy-execucao.lock agentes/codex-economico.lock 2>/dev/null
+for t in .agy-execucao.lock codex-economico.lock; do
+  mv agentes/a.json "agentes/$t" 2>/dev/null
+  [[ -f "agentes/$t" && -f agentes/a.json ]] || erro "troca $t"
+done
+echo dela >agentes/prompt-a.md || r=1
+exit "$r"'
+sem_invasao() { # DESCRIÇÃO [VAR=valor...]
+  local d="$1"
+  novo_estado; de_fora >"$tmp/antes"
+  (export NADA="" "${@:2}"; dentro a "$invadir"); rc=$?
+  conferir "$d: a sessão só alcança a pasta dela" igual "$rc" 0
+  ((rc == 0)) || cat "$tmp/saida"
+  conferir "$d: nada mudou nas outras" igual "$(de_fora)" "$(cat "$tmp/antes")"
+  conferir "$d: a gravação chega a sessoes/a" igual "$(cat "$sessoes/a/prompt-a.md" 2>/dev/null)" dela
+}
+sem_invasao "casa mínima"
+conferir "as travas nascem com 0600, nos dois lugares" \
+  igual "$(stat -c %a "$agentes"/{.agy-execucao,codex-economico}.lock "$sessoes/a"/{.agy-execucao,codex-economico}.lock | paste -sd' ')" "600 600 600 600"
+sem_invasao "casa inteira" JANGADA_ISOLAR_CASA=inteira
+sem_invasao "estado liberado pelo usuário" JANGADA_ISOLAR_ESCRITA="$estado:$agentes:$sessoes/b" JANGADA_ISOLAR_CASA_LER="$estado"
+sem_invasao "perfil de verificação" JANGADA_ISOLAR_PERFIL=verificacao
+
+novo_estado
+for h in claude agy codex; do
+  registro "$sessoes/a" a DELA; antes="$(stat -c %i "$sessoes/a/a.json")"
+  dentro a 'printf "%s" "{\"fullyIdle\": true, \"cwd\": \"$PWD\"}" | "$JANGADA_CORE_PATH/bin/jangada-hook-'"$h"'" concluido'
+  conferir "hook $h grava na pasta da sessão, por troca atômica" \
+    bash -c '[ "$(jq -r .estado "$1")" = concluido ] && [ "$(stat -c %i "$1")" != "$2" ]' _ "$sessoes/a/a.json" "$antes"
+  conferir "hook $h não deixa temporário" igual "$(find "$sessoes/a" -name '.registro*' -o -name '*.json.*' -o -name '.tmp-*')" ""
+  "$nucleo_teste/bin/jangada-agentes" --lista-json >"$tmp/lista" 2>/dev/null
+  conferir "hook $h: --lista-json de fora mostra a mudança" \
+    jq -e '.sessoes[] | select(.nome == "a") | .estado == "concluido"' "$tmp/lista"
+done
+echo conteúdo >"$tmp/wt/doc.txt"
+de_fora >"$tmp/antes"
+dentro a 'JANGADA_DELEGAR_PALAVRAS=3 JANGADA_LOCAL_IGNORAR_VRAM=1 JANGADA_LOCAL_VRAM_MIN=0 "$JANGADA_CORE_PATH/bin/jangada-delegar" leitor leia --destino local --arquivos doc.txt'
+conferir "o relatório do jangada-delegar fica na pasta da sessão, com o caminho de sempre" \
+  bash -c 'grep -q "três palavras" "$1"/delegacao-*-leitor-*.md && grep -qF "completo em $2/delegacao-" "$3"' _ "$sessoes/a" "$agentes" "$tmp/saida"
+conferir "e não em agentes/" igual "$(de_fora)" "$(cat "$tmp/antes")"
+
+echo "== travas comuns"
+# As mesmas aberturas do jangada-delegar: a do agy para leitura, a do Codex para escrita.
+novo_estado
+travar='exec 8<"$1/agentes/.agy-execucao.lock" 9>"$1/agentes/codex-economico.lock"; r=0; flock -n 8 || r=1; flock -n 9 || r=$((r + 2));'
+isolar a -- bash -c "$travar"' ((r == 0)) && : >pronta; for ((i = 0; i < 300; i++)); do [[ -e soltar ]] && exit; sleep 0.1; done' _ "$estado" >/dev/null 2>&1 &
+pid=$!
+conferir "a sessão a segura as duas travas" esperar "$tmp/wt/pronta"
+for s in b antiga; do
+  dentro "$s" "$travar"' exit "$r"'; rc=$?
+  conferir "trava de a bloqueia a sessão $s" igual "$rc" 3
+done
+bash -c "$travar"' exit "$r"' _ "$estado"; rc=$?
+conferir "trava de a bloqueia quem está fora" igual "$rc" 3
+: >"$tmp/wt/soltar"; wait "$pid"
+dentro b "$travar"' exit "$r"'; rc=$?
+conferir "solta por a, a trava serve a b" igual "$rc" 0
+dentro a '{ : >>"$1/agentes/.agy-execucao.lock"; } 2>/dev/null'; rc=$?
+conferir "a trava do agy é somente leitura dentro" igual "$rc" 1
+dentro a 'for f in /proc/self/fd/*; do readlink "$f"; done; echo fim'
+conferir "nenhum descritor das travas chega ao comando" bash -c 'grep -qx fim "$1" && ! grep -q "\.lock" "$1"' _ "$tmp/saida"
+
+echo "== sessão sem pasta própria e sem JANGADA_SESSAO"
+for s in antiga -; do
+  sem_sessoes; rm -f "${tmp:?}/wt/pronta" "${tmp:?}/wt/soltar" "${tmp:?}/wt/visto"
+  isolar "$s" -- bash -c ': >pronta; for ((i = 0; i < 100; i++)); do [[ -e soltar ]] && break; sleep 0.1; done
+    ls -A "$1/sessoes" >visto; ls -A "$1/agentes" >>visto; echo x >"$1/agentes/teste"' _ "$estado" >/dev/null 2>&1 &
+  pid=$!
+  conferir "'$s': abre" esperar "$tmp/wt/pronta"
+  conferir "'$s': sessoes/ é criada antes, só para o dono" igual "$(stat -c %a "$sessoes")" 700
+  mkdir "$sessoes/nascida"; : >"$tmp/wt/soltar"; wait "$pid"
+  conferir "'$s': pasta criada com a sessão aberta não aparece" \
+    bash -c 'grep -qx antiga.json "$1" && ! grep -q nascida "$1"' _ "$tmp/wt/visto"
+  conferir "'$s': agentes/ inteira segue gravável" test -f "$agentes/teste"
+done
+
+echo "== aninhado"
+novo_estado
+dentro a 'env -u JANGADA_SESSAO "$JANGADA_CORE_PATH/bin/jangada-isolar" -- bash -c '\''ls -A "$1/agentes"; echo direto >"$1/agentes/direto"'\'' _ "$1"'
+conferir "perfil de agente aninhado roda na mesma visão" \
+  bash -c 'grep -qx a.json "$1" && ! grep -q antiga "$1" && [ -f "$2/direto" ]' _ "$tmp/saida" "$sessoes/a"
+dentro a 'JANGADA_ISOLAR_PERFIL=verificacao "$JANGADA_CORE_PATH/bin/jangada-isolar" -- bash -c '\''ls -A "$1/agentes" "$1/sessoes"
+  { : >>"$1/agentes/.agy-execucao.lock"; } 2>/dev/null || echo v >"$1/agentes/verificado"'\'' _ "$1"'
+conferir "perfil de verificação aninhado não reabre nada" \
+  bash -c 'grep -qx a.json "$1" && ! grep -q "antiga\|b.json\|projetos\|runtime" "$1" && [ -f "$2/verificado" ]' _ "$tmp/saida" "$sessoes/a"
+if [[ -d "$tmp/anterior" ]]; then
+  # Sessão aberta por versão sem sessoes/ oculta: não há pasta nem onde criá-la.
+  sem_sessoes
+  (cd "$tmp/wt" && timeout 60 env JANGADA_SESSAO=antiga "$tmp/anterior/bin/jangada-isolar" -- \
+    env JANGADA_ISOLAR_PERFIL=verificacao "$nucleo_teste/bin/jangada-isolar" -- echo RODOU) >"$tmp/saida" 2>&1
+  conferir "aninhado em sessão aberta pela versão anterior ainda roda" grep -qx RODOU "$tmp/saida"
+fi
+
+echo "== recusas"
+conferir_recusa() { # DESCRIÇÃO CODIGO MENSAGEM
+  conferir "$1: não abre, com mensagem" \
+    bash -c '[ "$1" -ne 0 ] && [ "$1" -ne 124 ] && grep -q "^jangada-isolar: .*$3" "$2" && ! grep -q RODOU "$2"' _ "$2" "$tmp/saida" "$3"
+}
+recusa() { # DESCRIÇÃO SESSAO MENSAGEM
+  isolar "$2" -- echo RODOU >"$tmp/saida" 2>&1; rc=$?
+  conferir_recusa "$1" "$rc" "$3"
+  conferir "$1: nada mudou fora" igual "$(retrato "$tmp/fora" | cksum)" "$fora_antes"
+}
+registro "$tmp/fora/pasta" a SEGREDO; echo SEGREDO >"$tmp/fora/arquivo"
+fora_antes="$(retrato "$tmp/fora" | cksum)"
+por() { # TIPO CAMINHO, dentro do estado do teste
+  [[ "$2" == "${tmp:?}"/casa/.local/state/jangada/?* ]] || exit 1
+  rm -rf "${2:?}"
+  case "$1" in
+    link) ln -s "$tmp/fora/arquivo" "$2" ;;
+    'link de pasta') ln -s "$tmp/fora/pasta" "$2" ;;
+    'link sem destino') ln -s "$tmp/fora/nada" "$2" ;;
+    'ligação física') echo x >"$2.outra"; ln "$2.outra" "$2" ;;
+    arquivo) echo x >"$2" ;;
+    pasta) mkdir "$2" ;;
+    FIFO) mkfifo "$2" ;;
+  esac
+}
+for tipo in 'link de pasta' 'link sem destino' arquivo FIFO; do
+  novo_estado; por "$tipo" "$sessoes/a"
+  recusa "sessoes/a como $tipo" a 'pasta de registros'
+  for s in a antiga -; do
+    novo_estado; por "$tipo" "$sessoes"
+    recusa "sessoes como $tipo, sessão '$s'" "$s" 'pasta de registros'
+    novo_estado; por "$tipo" "$agentes"
+    recusa "agentes como $tipo, sessão '$s'" "$s" 'pasta de registros'
+  done
+done
+if [[ "$(id -u)" != 0 ]]; then
+  for modo in 000 300 500 600; do
+    novo_estado; chmod "$modo" "$sessoes/a"
+    recusa "sessoes/a com modo $modo" a 'pasta de registros'
+  done
+  novo_estado; chmod 000 "$sessoes"
+  recusa "sessoes sem permissão" a 'pasta de registros'
+  # Pasta e arquivo do root postos no lugar por um bwrap de fora.
+  alheio() { # DESCRIÇÃO ORIGEM DESTINO SESSAO MENSAGEM
+    (cd "$tmp/wt" && timeout 60 bwrap --dev-bind / / --bind "$2" "$3" -- env JANGADA_SESSAO="$4" \
+      "$nucleo_teste/bin/jangada-isolar" -- echo RODOU) >"$tmp/saida" 2>&1; rc=$?
+    conferir_recusa "$1" "$rc" "$5"
+  }
+  novo_estado; alheio "sessoes/a de outro dono" /etc "$sessoes/a" a 'pasta de registros'
+  novo_estado; alheio "sessoes de outro dono" /etc "$sessoes" antiga 'outro dono'
+  for t in .agy-execucao.lock codex-economico.lock; do
+    novo_estado; : >"$agentes/$t"; alheio "trava $t de outro dono" /etc/passwd "$agentes/$t" a 'trava inválida'
+  done
+fi
+novo_estado
+for s in '' . .. a/b ../a 'a b' "$(printf 'a%.0s' {1..256})"; do
+  recusa "JANGADA_SESSAO '${s:0:8}'" "$s" 'nome de sessão inválido'
+done
+for t in .agy-execucao.lock codex-economico.lock; do
+  for tipo in link 'link sem destino' 'ligação física' pasta FIFO; do
+    novo_estado; por "$tipo" "$agentes/$t"
+    recusa "trava $t como $tipo" a 'trava inválida'
+    novo_estado; por "$tipo" "$sessoes/a/$t"
+    recusa "ponto de montagem $t como $tipo" a 'trava inválida'
+  done
+done
+novo_estado
+isolar a -- echo RODOU >"$tmp/saida" 2>&1 <"$agentes/antiga.json"; rc=$?
+conferir_recusa "entrada padrão em agentes/" "$rc" 'descritor padrão'
+isolar - -- echo RODOU >"$tmp/saida" 2>&1 <"$sessoes/b/b.json"; rc=$?
+conferir_recusa "entrada padrão em sessoes/" "$rc" 'descritor padrão'
+abriu() { rm -f "${tmp:?}/wt/abriu"; "$@"; [[ -e "$tmp/wt/abriu" ]]; }
+conferir "a prova seguinte abre com descritores comuns" abriu isolar - -- touch abriu
+nao abriu isolar - -- touch abriu >/dev/null 2>&1 <"$estado"; rc=$?
+conferir "entrada padrão aberta numa pasta: não abre" igual "$rc" 0
+nao abriu isolar - -- touch abriu >/dev/null 2>&1 1<"$estado"; rc=$?
+conferir "saída padrão aberta numa pasta: não abre" igual "$rc" 0
+nao abriu isolar - -- touch abriu >/dev/null 2<"$estado"; rc=$?
+conferir "saída de erro aberta numa pasta: não abre" igual "$rc" 0
+
+echo
+if ((falhas)); then echo "$falhas falha(s)"; exit 1; fi
+echo "tudo certo"

@@ -345,7 +345,7 @@ done
 conferir "nome inválido não deixa arquivo" igual "$(find "$estado" -type f)" ""
 printf '#!/bin/sh\nexit 0\n' >"$tmp/bwrap/bwrap"
 (cd "$wts/proj/x" && PATH="$tmp/bwrap:$PATH" JANGADA_SESSAO=a/b rodar jangada-isolar --provedor claude -- true; echo "$rc" >"$tmp/rc")
-conferir "jangada-isolar segue com pasta efêmera" igual "$(cat "$tmp/rc") $(grep -c 'nome de sessão' "$tmp/saida")" "0 0"
+conferir "jangada-isolar recusa" igual "$(cat "$tmp/rc") $(grep -c 'nome de sessão' "$tmp/saida")" "1 1"
 
 echo "== abertura"
 novo_estado; mkdir -p "$sessoes/proj--t"

@@ -21,7 +21,9 @@
 # worktree antigo, do .git comum só o que um commit precisa), as
 # pastas do Claude e do agy, o estado dos agentes, as métricas do
 # jangada-validar, o histórico de estados, o registro de delegações e o que
-# estiver em JANGADA_ISOLAR_ESCRITA (caminhos separados por ":"). O ~/.cache,
+# estiver em JANGADA_ISOLAR_ESCRITA (caminhos separados por ":"). A sessão que
+# tem sessoes/SESSAO no estado recebe essa pasta no lugar de agentes/, e só as
+# duas travas comuns continuam as de fora. O ~/.cache,
 # os retratos do shell e o ambiente das sessões do Claude aparecem com o
 # conteúdo de fora, mas o que o agente grava neles some no fim. O /tmp, o
 # /run/user e o XDG_RUNTIME_DIR são próprios; com eles somem o socket do tmux, do Hyprland,
@@ -253,6 +255,45 @@ pasta="$(pwd -P)"
 if ((!p3)) && [[ "$perfil" != implementacao ]]; then
   jangada_git_da_pasta "$pasta" || { echo "jangada-isolar: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
 fi
+# Registros das sessões. Com sessoes/SESSAO no disco, só essa pasta aparece, no
+# caminho de agentes/; sem ela, agentes/ inteira. O que não dá para conferir é
+# recusado, sem volta a agentes/. A pasta sessoes/ fica oculta a todos e por
+# isso é criada antes: se nascesse com a sessão aberta, apareceria nela. O --p3
+# não vê nada do estado.
+# registros_proprios é a mesma pasta de pasta_registros, só quando é a própria.
+pasta_registros="" registros_proprios="" sessoes_oculta=1 aninhado=0
+ja_isolado && aninhado=1
+recusar_registros() { echo "jangada-isolar: $1. Nada foi aberto." >&2; exit 1; }
+preparar_registros() {
+  local p
+  for p in agentes sessoes; do
+    [[ ! -e "$JANGADA_ESTADO/$p" && ! -L "$JANGADA_ESTADO/$p" ]] \
+      || [[ -d "$JANGADA_ESTADO/$p" && ! -L "$JANGADA_ESTADO/$p" ]] \
+      || recusar_registros "sem pasta de registros confiável: $JANGADA_ESTADO/$p é link ou não é pasta"
+  done
+  if [[ ! -e "$JANGADA_ESTADO/sessoes" ]]; then
+    if ((aninhado)) && [[ ! -w "$JANGADA_ESTADO" ]]; then
+      # Dentro de um isolamento aberto por versão anterior não há o que ocultar
+      # nem onde criar.
+      sessoes_oculta=0
+    elif ((!mostrar)); then
+      mkdir -p "$JANGADA_ESTADO" 2>/dev/null || true
+      (umask 077; mkdir "$JANGADA_ESTADO/sessoes" 2>/dev/null) || true
+      [[ -d "$JANGADA_ESTADO/sessoes" && ! -L "$JANGADA_ESTADO/sessoes" ]] \
+        || recusar_registros "não foi possível criar $JANGADA_ESTADO/sessoes para ocultá-la"
+    fi
+  fi
+  [[ ! -e "$JANGADA_ESTADO/sessoes" || -O "$JANGADA_ESTADO/sessoes" ]] \
+    || recusar_registros "sem pasta de registros confiável: $JANGADA_ESTADO/sessoes é de outro dono"
+  [[ -n "${JANGADA_SESSAO+x}" ]] || return 0
+  pasta_registros="$(jangada_pasta_sessao "$JANGADA_SESSAO")" \
+    || { jangada_pasta_recusada jangada-isolar "$JANGADA_SESSAO"; exit 1; }
+  _jangada_pasta_propria "$pasta_registros" "$JANGADA_SESSAO" || return 0
+  [[ -O "$pasta_registros" && -w "$pasta_registros" && -x "$pasta_registros" ]] \
+    || { jangada_pasta_recusada jangada-isolar "$JANGADA_SESSAO"; exit 1; }
+  registros_proprios="$pasta_registros"
+}
+((p3)) || preparar_registros
 # /tmp próprio: um rm do agente ali não apaga os temporários do sistema.
 # PID próprio: o agente não mata nem inspeciona os processos da sessão, e
 # tudo o que ele deixou rodando morre com ele. Nenhum hook grava o pid de
@@ -263,6 +304,9 @@ args=(--ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --ro-bind /dev/null "$m
 if [[ "$perfil" == implementacao ]]; then
   montagem="$(python3 "$JANGADA_CORE_PATH/delegacao/implementacao.py" montagem "${JANGADA_IMPLEMENTACAO_MANIFESTO:-}")" || exit 1
   mapfile -t args <<<"$montagem"
+  # Logo depois da raiz, para a casa vazia valer por cima: só faz diferença com
+  # o estado fora da pasta pessoal.
+  ((!sessoes_oculta)) || args=("${args[@]:0:3}" --tmpfs "$JANGADA_ESTADO/sessoes" "${args[@]:3}")
 fi
 
 # Executáveis temporários do controlador continuam visíveis, somente leitura.
@@ -811,14 +855,62 @@ atualizar_marcas_host() {
 
 mkdir -p "$JANGADA_ESTADO/agentes" 2>/dev/null || true
 # Recusa aliases, canais locais e descritores que contornariam a montagem.
-aninhado=0
-ja_isolado && aninhado=1
 ((aninhado)) || env -u JANGADA_ISOLADO \
   python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" preparar-isolamento "$JANGADA_ESTADO"
+
+# Travas que valem entre sessões, na ordem em que são montadas: o jangada-delegar
+# abre a do agy para leitura e a do Codex para escrita. Uma sessão sem pasta
+# própria grava em agentes/ e pode trocá-las; a própria sessão pode trocar o
+# ponto de montagem na pasta dela. Por isso nada segue link, e a montagem usa o
+# descritor conferido.
+registros_travas=(.agy-execucao.lock codex-economico.lock)
+registros_py='import os, stat, sys
+def recusar(motivo):
+    sys.exit("jangada-isolar: " + motivo + ". Nada foi aberto.")
+def pasta(caminho):
+    return os.open(caminho, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+def abrir(pasta_fd, caminho, criar=False):
+    nome = os.path.basename(caminho)
+    if criar:
+        try:
+            os.close(os.open(nome, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=pasta_fd))
+        except FileExistsError:
+            pass
+    fd = os.open(nome, os.O_PATH | os.O_NOFOLLOW, dir_fd=pasta_fd)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+        recusar("trava inválida em " + caminho + ": precisa ser arquivo regular, do mesmo dono e com uma ligação")
+    return fd
+'
+# Os três descritores padrão passam ao comando: nenhum pode dar em sessoes/ nem,
+# com pasta própria, em agentes/. Com um deles aberto numa pasta, o próprio
+# Python não inicia, e o isolamento não abre.
+python3 -I -c "$registros_py"'
+estado, propria, criar = os.path.realpath(sys.argv[1]), sys.argv[2], sys.argv[3] == "1"
+ocultas = [estado + "/sessoes"] + ([estado + "/agentes"] if propria else [])
+for n in range(3):
+    try:
+        alvo = os.readlink(f"/proc/self/fd/{n}")
+    except OSError:
+        continue
+    if any(alvo.startswith(p + "/") for p in ocultas):
+        recusar("descritor padrão expõe os registros de outras sessões")
+try:
+    for caminho in ([estado + "/agentes", propria] if propria else []):
+        pasta_fd = pasta(caminho)
+        for nome in sys.argv[4:]:
+            try:
+                abrir(pasta_fd, caminho + "/" + nome, criar)
+            except FileNotFoundError:
+                if criar:
+                    raise
+except OSError as erro:
+    recusar("trava comum não abre: " + str(erro))' \
+  "$JANGADA_ESTADO" "$registros_proprios" "$((!mostrar))" "${registros_travas[@]}"
 for p in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl local.lock; do
   [[ -e "$JANGADA_ESTADO/$p" ]] || : 2>/dev/null >>"$JANGADA_ESTADO/$p" || true
 done
-gravavel "$JANGADA_ESTADO/agentes"
+[[ -n "$registros_proprios" ]] || gravavel "$JANGADA_ESTADO/agentes"
 gravavel "$JANGADA_ESTADO/validar.jsonl"
 gravavel "$JANGADA_ESTADO/eventos-agentes.jsonl"
 gravavel "$JANGADA_ESTADO/delegacoes.jsonl"
@@ -859,15 +951,8 @@ if [[ -n "${JANGADA_ISOLAR_DADOS+x}" ]]; then
   }
   dados_chave="$JANGADA_ISOLAR_DADOS"
 fi
-# Pasta dos registros da sessão, para a conversa anterior e o vigia do estado.
-# Nome inválido não é recusado aqui: os dados são efêmeros e nenhum registro é
-# lido. JANGADA_ISOLAR_DADOS só vale sem JANGADA_SESSAO, então com pasta aqui
+# JANGADA_ISOLAR_DADOS só vale sem JANGADA_SESSAO, então com pasta_registros
 # dados_chave é o nome da sessão ou efemera-PID, que dados_transicao recusa.
-pasta_registros=""
-if [[ "${JANGADA_SESSAO:-}" =~ ^[A-Za-z0-9_.-]+$ && "$JANGADA_SESSAO" != . && "$JANGADA_SESSAO" != .. ]]; then
-  pasta_registros="$(jangada_pasta_sessao "$JANGADA_SESSAO")" \
-    || { jangada_pasta_recusada jangada-isolar "$JANGADA_SESSAO"; exit 1; }
-fi
 dados_pasta() {
   local raiz alvo
   [[ ! -L "$dados_raiz" && ! -L "$dados_raiz/$1" && ! -L "$dados_raiz/$1/$dados_chave" ]] || return 1
@@ -1289,6 +1374,9 @@ ocultos+=("$JANGADA_ESTADO/painel-chave")
 # nem forja, e o jangada-validar rodado dentro grava na pasta vazia, que some.
 (umask 077; mkdir -p "$JANGADA_ESTADO/revisoes" 2>/dev/null) || true
 ocultos+=("$JANGADA_ESTADO/revisoes")
+# As pastas das outras sessões. Somente leitura: uma sessoes/SESSAO criada aqui
+# dentro desviaria os comandos dos registros montados em agentes/.
+((!sessoes_oculta)) || args+=(--tmpfs "$JANGADA_ESTADO/sessoes" --remount-ro "$JANGADA_ESTADO/sessoes")
 # As árvores entregues pelo agente (foto da revisão e cópia em que a suíte da
 # integração roda) ficam em pastas próprias, fora de revisoes/: trazem os
 # links versionados da entrega, que a conferência de revisoes/ recusa.
@@ -1313,7 +1401,18 @@ montar_ocultos
 # montagem vem depois dos extras, do cwd e dos ocultos: um extra não a reabre.
 somente_leitura "$JANGADA_CORE_PATH"
 somente_leitura "$JANGADA_CONFIG"
-somente_leitura "$JANGADA_ESTADO/agentes/projetos"
+# Com pasta própria, ela cobre agentes/ depois dos extras, que poderiam trazer
+# agentes/ de volta. O processo que chama o bwrap troca as duas travas, a partir
+# de registros_indice, pelos descritores.
+registros_indice=""
+if [[ -n "$registros_proprios" ]]; then
+  args+=(--bind "$registros_proprios" "$JANGADA_ESTADO/agentes")
+  registros_indice=${#args[@]}
+  args+=(--ro-bind "$JANGADA_ESTADO/agentes/${registros_travas[0]}" "$JANGADA_ESTADO/agentes/${registros_travas[0]}"
+         --bind "$JANGADA_ESTADO/agentes/${registros_travas[1]}" "$JANGADA_ESTADO/agentes/${registros_travas[1]}")
+else
+  somente_leitura "$JANGADA_ESTADO/agentes/projetos"
+fi
 # Só a foto congelada é reexposta ao revisor, nunca recibos ou metadados.
 if [[ -n "${JANGADA_ISOLAR_FOTO:-}" ]]; then
   foto_conferida="$(realpath -e "$JANGADA_ISOLAR_FOTO")"
@@ -1581,14 +1680,24 @@ fi
 
 # Bubblewrap preserva descritores extras herdados: uma montagem ro não
 # revoga um banco já aberto. Feche todos, exceto o cano do proxy criado aqui.
-python3 -c 'import os,sys
+# As travas comuns são abertas e conferidas de novo depois disso.
+python3 -I -c "$registros_py"'
 permitido = int(sys.argv[1]) if sys.argv[1] else -1
+args = sys.argv[3:]
 for nome in os.listdir("/proc/self/fd"):
     fd = int(nome)
     if fd > 2 and fd != permitido:
         try: os.close(fd)
         except OSError: pass
-os.execvp("bwrap", ["bwrap", *sys.argv[2:]])' "$dbus_sinc" "${args[@]}" <&0 &
+if sys.argv[2]:
+    try:
+        for i in (int(sys.argv[2]), int(sys.argv[2]) + 3):
+            fd = abrir(pasta(os.path.dirname(args[i + 1])), args[i + 1])
+            os.set_inheritable(fd, True)
+            args[i:i + 2] = [args[i] + "-fd", str(fd)]
+    except OSError as erro:
+        recusar("trava comum não abre: " + str(erro))
+os.execvp("bwrap", ["bwrap", *args])' "$dbus_sinc" "$registros_indice" "${args[@]}" <&0 &
 bwrap_pid=$!
 
 while :; do
