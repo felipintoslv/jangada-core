@@ -34,6 +34,9 @@ fi
 passo "política de projeto"
 testes/politica-projeto.sh || falha "testes/politica-projeto.sh"
 
+passo "modo de provedor único"
+python3 testes/modos.py || falha "testes/modos.py"
+
 passo "JSON"
 jq empty agentes/claude/hooks.json || falha "hooks.json"
 jq empty agentes/agy/hooks.json || falha "agy/hooks.json"
