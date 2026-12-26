@@ -1,0 +1,825 @@
+#!/usr/bin/env python3
+"""Testa a sessão aberta e restaurada com o projeto num provedor só.
+
+O jangada-agente e o jangada-agentes rodam de uma cópia do Core em que o
+isolador, o jangada-projeto, o registro de início e o tmux são falsos: o tmux só
+anota o que receberia. Sem o modo, o comando montado, os registros e o
+"jangada-isolar --mostrar" têm de ser iguais aos do commit BASE. Os logins são
+conferidos no bwrap de verdade, com credenciais falsas; onde ele não abre, esses
+casos se pulam, e com JANGADA_TESTES_EXIGIR_ISOLAMENTO=1 pular vira falha.
+
+Cada caso tem configuração, estado e projeto próprios, e os casos de uma matriz
+rodam em paralelo. JANGADA_TESTES_BASE troca a pasta dos casos reais (/var/tmp),
+que não pode ficar em /tmp.
+
+Uso: testes/modo-unico.py
+"""
+import ambiente
+import itertools
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+REPO = pathlib.Path(__file__).resolve().parents[1]
+EXIGIR = os.environ.get('JANGADA_TESTES_EXIGIR_ISOLAMENTO') == '1'
+# Commit anterior à abertura obedecer ao modo.
+BASE = 'ec73bd5'
+PROVEDORES = ('agy', 'claude', 'codex')
+PAR = {'agy': ('gemini-4-neon-high', 'gemini-4-hydrogen-high'), 'claude': ('sonnet', 'opus'),
+       'codex': ('gpt-6-luna', 'gpt-6.1-sol')}
+PROPRIA = {'agy': 'nativo', 'claude': 'claude', 'codex': 'local'}
+UUID = '0123abcd-4567-89ab-cdef-0123456789ab'
+
+FALSOS = {
+    'core/bin/jangada-projeto': '#!/bin/sh\necho \'{"execucao":"exe-0123456789abcdef"}\'\n',
+    'core/orquestracao/confianca.py': 'import sys\nsys.exit(0)\n',
+    # Só a consulta do catálogo do agy passa por aqui: o tmux falso não executa.
+    'core/bin/jangada-isolar': '''#!/usr/bin/env bash
+printf '%s|%s\\n' "${JANGADA_ISOLAR_UNICO:-}" "$*" >>"$FALSO_DIR/isolar"
+while [[ "$1" != -- ]]; do shift; done
+shift
+exec "$@"
+''',
+    'bin/tmux': '''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+if 'has-session' in args:
+    sys.exit(0 if os.path.exists(os.environ['FALSO_DIR'] + '/viva') else 1)
+if 'new-session' in args:
+    corte = args.index('--')
+    antes, cmd = args[:corte], args[corte + 1:]
+    fim = cmd.index(';') if ';' in cmd else len(cmd)
+    json.dump({'pasta': antes[antes.index('-c') + 1],
+               'ambiente': [antes[i + 1] for i, a in enumerate(antes) if a == '-e'],
+               'comando': cmd[:fim], 'opcoes': cmd[fim:]}, open(os.environ['FALSO_DIR'] + '/tmux.json', 'w'))
+    print('$99')
+''',
+    'bin/agy': '''#!/bin/sh
+[ "$*" = models ] || exit 0
+printf 'gemini-4-neon-high\\tNeon\\ngemini-4-hydrogen-high\\tHydrogen\\n'
+''',
+    'bin/claude': '#!/bin/sh\nexit 0\n',
+    'bin/codex': '#!/bin/sh\nexit 0\n',
+}
+
+
+def git(*args, **opcoes):
+    return subprocess.run(['git', *map(str, args)], check=True, capture_output=True, **opcoes).stdout
+
+
+def em_paralelo(funcao, casos):
+    with ThreadPoolExecutor(min(6, os.cpu_count() or 1)) as grupo:
+        return list(zip(casos, grupo.map(lambda caso: funcao(*caso), casos)))
+
+
+class Mundo:
+    """Configuração, estado e projeto próprios de um caso."""
+
+    def __init__(self, pasta, nucleo):
+        self.tmp = pathlib.Path(tempfile.mkdtemp(dir=pasta))
+        self.nucleo = nucleo
+        self.config = self.tmp / 'config/jangada'
+        self.estado = self.tmp / 'state/jangada'
+        self.raiz = self.tmp / 'projetos/app'
+        self.clone = self.tmp / 'home/.local/share/jangada-worktrees/app/t'
+        for p in (self.config / 'agentes', self.estado, self.raiz, self.tmp / 'home'):
+            p.mkdir(parents=True, mode=0o700)
+        self.env = {
+            'HOME': str(self.tmp / 'home'), 'XDG_CONFIG_HOME': str(self.tmp / 'config'),
+            'XDG_STATE_HOME': str(self.tmp / 'state'), 'PATH': f'{nucleo.parent}/bin:/usr/bin:/bin',
+            'LC_ALL': 'C.UTF-8', 'TZ': 'UTC', 'JANGADA_CORE_PATH': str(nucleo), 'FALSO_DIR': str(self.tmp),
+            'JANGADA_AGENTE_ESCOLHER': '0', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
+            **{f'GIT_{q}_{c}': v for q in ('AUTHOR', 'COMMITTER')
+               for c, v in (('NAME', 't'), ('EMAIL', 't@t'), ('DATE', '2026-12-26T10:00:00Z'))}}
+        git('init', '-q', '-b', 'main', self.raiz, env=self.env)
+        git('-C', self.raiz, 'commit', '-q', '--allow-empty', '-m', 'inicio', env=self.env)
+
+    def modo(self, provedor='agy', nome='app', texto=None, **campos):
+        agora = int(time.time())
+        modo = dict(dict(versao=1, raiz=str(self.raiz), provedor=provedor, desde=agora - 7200, ate=agora + 7200,
+                         ativacao='a' * 32), **campos)
+        arquivo = self.config / 'modos' / f'{nome}.json'
+        arquivo.parent.mkdir(mode=0o700, exist_ok=True)
+        arquivo.write_text(json.dumps(modo) if texto is None else texto)
+        arquivo.chmod(0o600)
+        return modo
+
+    def situacao(self, nome):
+        """Deixa o modo do projeto na situação pedida."""
+        if nome in PROVEDORES:
+            self.modo(nome)
+        elif nome == 'vencido':
+            self.modo('agy', ate=int(time.time()) - 60)
+        elif nome == 'invalido':
+            self.modo('gemini')
+
+    def perfil(self, nome='meu', **chaves):
+        (self.config / 'agentes' / f'{nome}.conf').write_text(''.join(f'{k}={v}\n' for k, v in chaves.items()))
+
+    def conf(self, **chaves):
+        (self.config / 'jangada.conf').write_text(''.join(f'{k}={v}\n' for k, v in chaves.items()))
+
+    def contas(self):
+        """Catálogo do agy com duas contas que confiam no projeto."""
+        contas = []
+        for nome in ('conta1', 'conta2'):
+            pasta = self.estado / 'contas' / nome
+            pasta.mkdir(parents=True)
+            (pasta / 'settings.json').write_text(json.dumps({'trustedWorkspaces': [str(self.raiz)]}))
+            contas.append({'nome': nome, 'pasta': str(pasta)})
+        (self.estado / 'contas/agy.json').write_text(json.dumps(contas))
+
+    def rodar(self, comando, *args, **env):
+        for nome in ('tmux.json', 'isolar'):
+            (self.tmp / nome).unlink(missing_ok=True)
+        r = subprocess.run([str(self.nucleo / 'bin' / comando), *map(str, args)], env={**self.env, **env}, timeout=120,
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.saida = r.stdout
+        return r.returncode
+
+    def abrir(self, *args, projeto=None, nome='t', **env):
+        return self.rodar('jangada-agente', '--projeto', projeto or self.raiz, '--nome', nome, *args, **env)
+
+    def restaurar(self, nome='t', **env):
+        return self.rodar('jangada-agentes', '--restaurar', f'app--{nome}', **env)
+
+    @property
+    def tmux(self):
+        arquivo = self.tmp / 'tmux.json'
+        return json.loads(arquivo.read_text()) if arquivo.exists() else None
+
+    def arquivo(self, tipo, nome='t'):
+        pasta = {'copia': 'revisoes', 'registro': f'sessoes/app--{nome}'}[tipo]
+        return self.estado / pasta / f'app--{nome}.json'
+
+    def ler(self, tipo, nome='t'):
+        return json.loads(self.arquivo(tipo, nome).read_text())
+
+    def mudar(self, tipo, *tirar, **campos):
+        dados = {k: v for k, v in {**self.ler(tipo), **campos}.items() if k not in tirar}
+        self.arquivo(tipo).write_text(json.dumps(dados))
+
+    def restos(self):
+        """O que uma recusa não pode deixar: clone, ramo, registros e sessão."""
+        ramos = git('-C', self.raiz, 'branch', '--list', 'agente/*', env=self.env).decode().split()
+        registros = [str(p) for p in (*self.estado.glob('sessoes/*'), *self.estado.glob('revisoes/*.json'))]
+        clones = [str(p) for p in (self.tmp / 'home/.local/share/jangada-worktrees').glob('*/*')]
+        return ramos + registros + clones + ([self.tmux] if self.tmux else [])
+
+    def fixo(self, texto):
+        """Troca por valor fixo só data e caminho temporário; a execucao já é fixa."""
+        texto = texto.replace(str(self.nucleo.parent), 'NUCLEO').replace(str(self.tmp), 'MUNDO')
+        return re.sub(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|[+-]\d\d:?\d\d)', 'DATA', texto)
+
+    def retrato(self):
+        """Saída, comando montado e registros, para comparar duas versões."""
+        arquivos = {self.fixo(str(p)): self.fixo(p.read_text())
+                    for pasta in ('sessoes', 'agentes', 'revisoes')
+                    for p in sorted((self.estado / pasta).rglob('*')) if p.is_file()}
+        return {'saida': self.fixo(self.saida), 'tmux': self.fixo(json.dumps(self.tmux)), 'arquivos': arquivos}
+
+
+class Teste(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.pasta = pathlib.Path(os.path.realpath(tempfile.mkdtemp(prefix='jangada-modo-unico-')))
+        cls.addClassCleanup(shutil.rmtree, cls.pasta, ignore_errors=True)
+        cls.novo = cls.pasta / 'novo/core'
+        shutil.copytree(REPO, cls.novo, symlinks=True, ignore=shutil.ignore_patterns('.git', '__pycache__', 'testes'))
+        cls.real = cls.novo.parent / 'real'
+        shutil.copytree(cls.novo, cls.real, symlinks=True)
+        cls.de_fora(cls.real)
+        cls.falsificar(cls.novo.parent)
+
+    @staticmethod
+    def de_fora(nucleo):
+        """Faz a cópia do Core responder que está fora, para o isolador de
+        verdade rodar também dentro de uma sessão de agente."""
+        arquivo = nucleo / 'orquestracao/confianca.py'
+        texto = arquivo.read_text()
+        assert texto.count('def isolado():\n') == 1
+        arquivo.write_text(texto.replace('def isolado():\n', 'def isolado():\n    return False\n'))
+
+    @staticmethod
+    def falsificar(pasta):
+        for nome, texto in FALSOS.items():
+            arquivo = pasta / nome
+            arquivo.parent.mkdir(exist_ok=True)
+            arquivo.unlink(missing_ok=True)
+            arquivo.write_text(texto)
+            arquivo.chmod(0o755)
+
+    @classmethod
+    def anterior(cls):
+        """Core do commit BASE, com os mesmos falsos."""
+        pasta = cls.pasta / 'base'
+        if not pasta.exists():
+            try:
+                dados = git('-C', REPO, 'archive', BASE)
+            except subprocess.CalledProcessError:
+                if EXIGIR:
+                    raise
+                raise unittest.SkipTest(f'commit {BASE} indisponível')
+            (pasta / 'core').mkdir(parents=True)
+            subprocess.run(['tar', '-x', '-C', str(pasta / 'core')], input=dados, check=True)
+            shutil.copytree(pasta / 'core', pasta / 'real', symlinks=True)
+            cls.de_fora(pasta / 'real')
+            cls.falsificar(pasta)
+        return pasta / 'core'
+
+    def mundo(self, nucleo=None):
+        return Mundo(self.pasta, nucleo or self.novo)
+
+    def recusou(self, m, *trechos):
+        self.assertEqual(m.restos(), [], m.saida)
+        for trecho in trechos:
+            self.assertIn(trecho, m.saida)
+
+    def conferir_sessao(self, m, provedor, delegar=None, perfil=''):
+        """Tudo o que a sessão recebeu é do provedor do modo."""
+        delegar = delegar or PROPRIA[provedor]
+        copia, registro, tmux = m.ler('copia'), m.ler('registro'), m.tmux
+        modo = json.loads((m.config / 'modos/app.json').read_text())
+        self.assertEqual(copia['modo_unico'], {c: modo[c] for c in ('provedor', 'ate', 'ativacao')})
+        self.assertEqual(registro['provedor_unico'], {c: modo[c] for c in ('provedor', 'ate')})
+        self.assertNotIn('modo_unico', registro)
+        self.assertNotIn('provedor_unico', copia)
+        self.assertEqual((copia['agente'], copia['revisor'], copia['delegar'], copia.get('perfil', '')),
+                         (provedor, provedor, delegar, perfil))
+        self.assertEqual({p: (v['provedor'], v['modelo']) for p, v in copia['modelos_tarefa'].items()},
+                         {p: (provedor, v) for p, v in zip(('autor', 'revisor'), PAR[provedor])})
+        self.conferir_comando(tmux, provedor, delegar)
+
+    def conferir_comando(self, tmux, provedor, delegar):
+        comando = tmux['comando']
+        corte = comando.index('--')
+        self.assertEqual(comando[comando.index('--delegar') + 1], delegar)
+        self.assertLess(comando.index('--delegar'), corte)
+        self.assertTrue(set(comando[1:corte:2]) <= {'--delegar', '--conta'}, comando)
+        self.assertEqual(comando[comando.index('--model') + 1], PAR[provedor][0])
+        self.assertEqual(comando.count('--model'), 1)
+        for variavel, valor in (('JANGADA_VALIDAR_REVISOR', provedor), ('JANGADA_DELEGAR', delegar),
+                                ('JANGADA_VALIDAR_MODELO', PAR[provedor][1])):
+            self.assertEqual([v for v in tmux['ambiente'] if v.startswith(variavel + '=')], [f'{variavel}={valor}'])
+
+
+class Abertura(Teste):
+    def test_autor_por_origem_e_estado_do_modo(self):
+        def caso(situacao, autor, origem):
+            m = self.mundo()
+            m.situacao(situacao)
+            args = []
+            if origem == 'linha':
+                args = ['--agente', autor]
+            elif origem == 'perfil':
+                m.perfil(COMANDO=autor)
+                args = ['--perfil', 'meu']
+            elif origem == 'conf':
+                m.conf(JANGADA_AGENTE=autor)
+            else:
+                autor = 'claude'
+            return m, autor, m.abrir(*args)
+        casos = [c for c in itertools.product(('ausente', 'vencido', 'invalido', *PROVEDORES), PROVEDORES,
+                                              ('linha', 'perfil', 'conf', 'padrao'))
+                 if c[2] != 'padrao' or c[1] == 'claude']
+        for (situacao, _, origem), (m, autor, rc) in em_paralelo(caso, casos):
+            with self.subTest(modo=situacao, autor=autor, origem=origem):
+                if situacao == autor:
+                    self.assertEqual(rc, 0, m.saida)
+                    self.conferir_sessao(m, autor, perfil='meu' if origem == 'perfil' else '')
+                elif situacao in PROVEDORES:
+                    self.assertEqual(rc, 1, m.saida)
+                    self.recusou(m, f'só com {situacao} até ', f'autor {autor} recusado')
+                elif situacao == 'invalido':
+                    self.assertEqual(rc, 1, m.saida)
+                    self.recusou(m, 'inválido', 'provedor deve ser')
+                else:
+                    self.assertEqual(rc, 0, m.saida)
+                    self.assertNotIn('modo_unico', m.ler('copia'))
+                    self.assertNotIn('provedor_unico', m.ler('registro'))
+
+    def test_revisor_delegacao_e_modelos_de_fora_da_linha_sao_trocados(self):
+        def caso(provedor, origem, outro):
+            m = self.mundo()
+            m.modo(provedor)
+            escolhas = dict(JANGADA_VALIDAR_REVISOR=outro, JANGADA_DELEGAR=PROPRIA[outro] if outro != 'agy' else 'agy',
+                            JANGADA_AUTOR_MODELO=PAR[outro][1], JANGADA_VALIDAR_MODELO=PAR[outro][0],
+                            JANGADA_VALIDAR_ESFORCO='low')
+            args, env = ['--agente', provedor], {}
+            if origem == 'perfil':
+                m.perfil(COMANDO=provedor, **escolhas)
+                args = ['--perfil', 'meu']
+            elif origem == 'conf':
+                m.conf(**escolhas)
+            else:
+                env = escolhas
+            return m, m.abrir(*args, **env)
+        for (provedor, origem, outro), (m, rc) in em_paralelo(
+                caso, list(itertools.product(PROVEDORES, ('perfil', 'conf', 'ambiente'), PROVEDORES))):
+            with self.subTest(modo=provedor, origem=origem, pedido=outro):
+                self.assertEqual(rc, 0, m.saida)
+                # O destino local vale nos três provedores.
+                self.conferir_sessao(m, provedor, delegar='local' if outro == 'codex' else None,
+                                     perfil='meu' if origem == 'perfil' else '')
+                self.assertIn('JANGADA_VALIDAR_ESFORCO=low trocado por', m.saida)
+                self.assertEqual(f'revisor {outro} trocado por' in m.saida, outro != provedor)
+
+    def test_opcoes_de_linha(self):
+        def caso(provedor, opcao, valor, aceita):
+            m = self.mundo()
+            m.modo(provedor)
+            m.contas()
+            return m, m.abrir('--agente', provedor, opcao, valor)
+        casos = []
+        for p in PROVEDORES:
+            casos += [(p, '--revisor', v, v in (p, 'mesmo')) for v in (*PROVEDORES, 'mesmo', 'oposto')]
+            casos += [(p, '--delegacao', v, v == 'local' or v == PROPRIA[p] or v == p != 'codex' or
+                       (v, p) == ('nativo', 'claude')) for v in ('agy', 'claude', 'local', 'nativo')]
+            casos += [(p, '--conta-agy', 'conta2', p == 'agy')]
+            casos += [(p, '--autor-modelo', PAR[p][0], True), (p, '--autor-modelo', PAR[p][1], False),
+                      (p, '--revisor-modelo', PAR[p][1], True), (p, '--revisor-modelo', PAR[p][0], False),
+                      (p, '--autor-esforco', 'low', False), (p, '--revisor-esforco', 'low', False)]
+        for (provedor, opcao, valor, aceita), (m, rc) in em_paralelo(caso, casos):
+            with self.subTest(modo=provedor, opcao=opcao, valor=valor):
+                if aceita:
+                    self.assertEqual(rc, 0, m.saida)
+                    self.conferir_sessao(m, provedor, delegar='local' if valor == 'local' else None)
+                    self.assertEqual(m.ler('copia').get('conta_agy'), {'conta2': 'conta2'}.get(
+                        valor, 'conta1' if provedor == 'agy' else None))
+                else:
+                    self.assertEqual(rc, 1, m.saida)
+                    self.recusou(m, f'só com {provedor} até ', opcao)
+
+    def test_argumentos_do_autor_sao_recusados(self):
+        def caso(onde):
+            m = self.mundo()
+            m.modo('claude')
+            args = ['--agente', 'claude']
+            if onde == 'perfil':
+                m.perfil(COMANDO='claude', ARGS='--model opus')
+                args = ['--perfil', 'meu']
+            elif onde == 'comando':
+                m.perfil(COMANDO='claude --model opus')
+                args = ['--perfil', 'meu']
+            elif onde == 'conf':
+                m.conf(JANGADA_AGENTE_ARGS='--model opus')
+            else:
+                args += ['--', '--model', 'opus']
+            return m, m.abrir(*args)
+        for (onde,), (m, rc) in em_paralelo(caso, [('perfil',), ('comando',), ('conf',), ('linha',)]):
+            with self.subTest(onde):
+                self.assertEqual(rc, 1, m.saida)
+                self.recusou(m, 'não aceita argumentos')
+
+    def test_worktree_e_clone_do_projeto_sao_recusados(self):
+        for forma, invalido in itertools.product(('worktree', 'clone'), (False, True)):
+            with self.subTest(forma, invalido=invalido):
+                m = self.mundo()
+                if forma == 'clone':
+                    self.assertEqual(m.abrir('--agente', 'claude', nome='outra'), 0, m.saida)
+                    pasta = m.clone.parent / 'outra'
+                    antes = m.restos()
+                else:
+                    pasta, antes = m.tmp / 'projetos/copia', []
+                    git('-C', m.raiz, 'worktree', 'add', '-q', '-b', 'x', pasta, env=m.env)
+                m.modo('agy', **({'versao': 2} if invalido else {}))
+                self.assertEqual(m.abrir('--agente', 'agy', projeto=pasta), 1, m.saida)
+                self.assertEqual([r for r in m.restos() if r not in antes], [], m.saida)
+                self.assertIn('inválido' if invalido else f'--projeto {m.raiz}', m.saida)
+
+    def test_modo_de_outro_projeto_nao_interfere(self):
+        m = self.mundo()
+        outro = m.tmp / 'projetos/outro'
+        git('init', '-q', outro, env=m.env)
+        m.modo('codex', nome='outro', raiz=str(outro))
+        m.modo('gemini', nome='quebrado')
+        self.assertEqual(m.abrir('--agente', 'claude'), 0, m.saida)
+        self.assertNotIn('modo_unico', m.ler('copia'))
+
+    def test_sessao_existente_e_anexada_com_qualquer_modo(self):
+        for situacao in ('codex', 'invalido'):
+            with self.subTest(situacao):
+                m = self.mundo()
+                self.assertEqual(m.abrir('--agente', 'claude'), 0, m.saida)
+                copia = m.arquivo('copia').read_bytes()
+                m.situacao(situacao)
+                (m.tmp / 'viva').touch()
+                self.assertEqual(m.abrir('--agente', 'claude'), 0, m.saida)
+                self.assertNotIn('recusado', m.saida)
+                self.assertEqual(m.arquivo('copia').read_bytes(), copia)
+
+    def test_modo_que_muda_durante_a_abertura(self):
+        for antes, depois in (('agy', None), (None, 'agy')):
+            with self.subTest(antes=antes, depois=depois):
+                m = self.mundo()
+                m.modo('agy')
+                registro = m.config / 'modos/app.json'
+                guardado = m.tmp / 'guardado.json'
+                if not antes:
+                    registro.rename(guardado)
+                troca = f'mv {registro} {guardado}' if antes else f'mv {guardado} {registro}'
+                falso = m.tmp / 'bin/iconv'
+                falso.parent.mkdir()
+                # O nome da tarefa passa por aqui depois da leitura do modo.
+                falso.write_text(f'#!/bin/sh\nx=$(cat)\n[ "$x" != t ] || {troca}\necho "$x" | /usr/bin/iconv "$@"\n')
+                falso.chmod(0o755)
+                rc = m.abrir('--agente', 'agy', PATH=f"{falso.parent}:{m.env['PATH']}")
+                self.assertEqual(rc, 1, m.saida)
+                self.recusou(m, 'mudou durante a abertura')
+
+    def test_consultas_da_abertura_levam_o_provedor(self):
+        m = self.mundo()
+        m.modo('agy')
+        (m.raiz / '.jangada').mkdir()
+        (m.raiz / '.jangada/preparar.sh').write_text('true\n')
+        self.assertEqual(m.abrir('--agente', 'agy'), 0, m.saida)
+        chamadas = (m.tmp / 'isolar').read_text().splitlines()
+        self.assertTrue(any('preparar.sh' in c for c in chamadas) and any('models' in c for c in chamadas), chamadas)
+        self.assertEqual({c.split('|')[0] for c in chamadas}, {'agy'})
+        self.assertFalse([v for v in m.tmux['ambiente'] if 'ISOLAR_UNICO' in v])
+
+    def test_protocolo_do_codex_no_modo_e_o_local(self):
+        m = self.mundo()
+        m.modo('codex')
+        self.assertEqual(m.abrir('--agente', 'codex'), 0, m.saida)
+        protocolo = (m.estado / 'sessoes/app--t/protocolo-app--t.md').read_text()
+        self.assertIn('(delegação local)', protocolo)
+
+
+class SemModo(Teste):
+    """Sem o modo, nada muda em relação ao commit BASE."""
+
+    def comparar(self, preparo, *passos, **env):
+        retratos = []
+        for nucleo in (self.anterior(), self.novo):
+            m = self.mundo(nucleo)
+            preparo(m)
+            retrato = []
+            for passo in passos:
+                rc = passo(m)
+                retrato.append((rc, m.retrato()))
+            retratos.append(retrato)
+        self.assertEqual(*retratos)
+        return retratos[1]
+
+    def test_abertura_e_restauracao_iguais(self):
+        self.anterior()
+
+        def caso(situacao, autor, origem, outro):
+            def preparo(m):
+                m.contas()
+                if situacao == 'vencido':
+                    m.modo('agy', desde=1, ate=2)
+                if origem == 'perfil':
+                    m.perfil(COMANDO=autor, JANGADA_VALIDAR_REVISOR=outro, JANGADA_DELEGAR='claude', DO_PERFIL='x')
+                elif origem == 'conf':
+                    m.conf(JANGADA_AGENTE=autor, JANGADA_VALIDAR_REVISOR=outro, JANGADA_DELEGAR='local')
+            args = {'perfil': ['--perfil', 'meu'], 'conf': [], 'linha': [
+                '--agente', autor, '--revisor', outro, '--delegacao', 'agy', '--autor-modelo', PAR[autor][0]]}[origem]
+            try:
+                return self.comparar(preparo, lambda m: m.abrir(*args, '--prompt', 'pedido'), Mundo.restaurar)
+            except AssertionError as erro:
+                return erro
+        casos = [c for c in itertools.product(('ausente', 'vencido'), PROVEDORES, ('linha', 'perfil', 'conf'), PROVEDORES)
+                 if c[3] != 'agy']
+        abertas = 0
+        for caso_, resultado in em_paralelo(caso, casos):
+            with self.subTest(caso_):
+                if isinstance(resultado, AssertionError):
+                    raise resultado
+                abertas += resultado[0][0] == 0 and resultado[1][0] == 0
+        # Par do mesmo provedor continua recusado; o resto abre.
+        self.assertGreaterEqual(abertas, len(casos) // 2)
+
+    def test_recusas_iguais(self):
+        for args in (['--agente', 'claude', '--revisor', 'claude', '--autor-modelo', 'sonnet'],
+                     ['--agente', 'agy', '--revisor', 'agy'],
+                     ['--agente', 'claude', '--revisor-modelo', 'opus'],
+                     ['--agente', 'claude', '--autor-modelo', 'nao-existe', '--projeto', '/nao/existe'],
+                     ['--agente', 'claude', '--projeto', '/nao/existe'], ['--perfil', 'nao-existe']):
+            with self.subTest(args):
+                (rc, _), = self.comparar(lambda m: m.modo('agy', desde=1, ate=2), lambda m: m.abrir(*args))
+                self.assertNotEqual(rc, 0)
+
+    def test_dentro_do_isolamento_o_modo_nao_muda_nada(self):
+        for situacao, agente in itertools.product(('codex', 'invalido'), ('claude', 'codex', 'agy')):
+            with self.subTest(modo=situacao, autor=agente):
+                self.comparar(lambda m: m.situacao(situacao),
+                              lambda m: m.abrir('--agente', agente, JANGADA_ISOLADO='1'),
+                              lambda m: m.restaurar(JANGADA_ISOLADO='1'))
+
+    def mostrar(self, nucleo, m, args, copia, env):
+        if copia:
+            m.arquivo('copia').parent.mkdir(exist_ok=True)
+            m.arquivo('copia').write_text(json.dumps(copia))
+        env = {**m.env, 'JANGADA_CORE_PATH': str(nucleo), 'JANGADA_MARCA_ISOLADO': '/tmp/.jangada-isolado-outro', **env}
+        r = subprocess.run([str(nucleo / 'bin/jangada-isolar'), '--mostrar', *args], cwd=m.raiz, env=env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        fixo = lambda texto: re.sub(r'efemera-\d+', 'EFEMERA', m.fixo(texto))
+        return r.returncode, fixo(r.stdout), fixo(r.stderr)
+
+    def test_mostrar_igual(self):
+        base = self.anterior().parent / 'real'
+        extras = ({}, {'JANGADA_ISOLAR_PROVEDORES': 'codex:agy'}, {'JANGADA_ISOLAR_CASA': 'inteira'},
+                  {'JANGADA_CODEX_ECONOMICO_MODELO': 'm'}, {'JANGADA_ISOLAR_KEYRING': 'servico'})
+        casos = []
+        for args in (['--', 'agy'], ['--delegar', 'agy', '--', 'claude'], ['--delegar', 'claude', '--', 'claude'],
+                     ['--provedor', 'codex', '--', 'true'], ['--provedor', 'nenhum', '--', 'claude'], ['--', 'true']):
+            casos += [(args, sessao, extra) for sessao in (False, True) for extra in extras]
+
+        def caso(args, sessao, extra):
+            saidas = []
+            for nucleo in (base, self.real):
+                m = self.mundo(nucleo)
+                for p in ('.claude', '.codex', '.gemini/antigravity-cli'):
+                    (m.tmp / 'home' / p).mkdir(parents=True)
+                copia = {'sessao': 'app--t', 'raiz': str(m.raiz), 'worktree': '', 'agente': 'claude'} if sessao else None
+                saidas.append(self.mostrar(nucleo, m, args, copia, {**extra, **({'JANGADA_SESSAO': 'app--t'} if sessao else {})}))
+            return saidas
+        for (args, sessao, extra), (antes, depois) in em_paralelo(caso, casos):
+            with self.subTest(args=args, sessao=sessao, extra=extra):
+                self.assertEqual(antes[0], 0, antes[2])
+                self.assertEqual(antes, depois)
+
+
+class Restauracao(Teste):
+    def aberta(self, provedor='agy', perfil=False):
+        m = self.mundo()
+        m.modo(provedor)
+        m.contas()
+        args = ['--agente', provedor]
+        if perfil:
+            m.perfil(COMANDO=provedor, DO_PERFIL='certo', JANGADA_VALIDAR_REVISOR='claude', JANGADA_DELEGAR='agy',
+                     JANGADA_SESSAO='outra', JANGADA_AUTOR_MODELO='opus')
+            args = ['--perfil', 'meu']
+        self.assertEqual(m.abrir(*args), 0, m.saida)
+        m.mudar('registro', conversa=UUID)
+        return m
+
+    def test_registro_do_agente_nao_muda_a_restauracao(self):
+        def caso(provedor, perfil):
+            m = self.aberta(provedor, perfil)
+            m.perfil('hostil', COMANDO='claude', ARGS='--dangerously-skip-permissions', INVADIU='1')
+            self.assertEqual(m.restaurar(), 0, m.saida)
+            limpa, original = m.tmux, m.arquivo('registro').read_text()
+            self.conferir_comando(limpa, provedor, PROPRIA[provedor])
+            self.assertEqual(limpa['pasta'], str(m.clone))
+            self.assertIn(UUID, limpa['comando'])
+            self.assertEqual([v for v in limpa['ambiente'] if v.startswith(('JANGADA_SESSAO=', 'DO_PERFIL='))],
+                             ['JANGADA_SESSAO=app--t'] + (['DO_PERFIL=certo'] if perfil else []))
+            outro = 'claude' if provedor != 'claude' else 'codex'
+            hostis = dict(
+                agente=outro, perfil='hostil', revisor=outro, delegar='agy' if provedor != 'agy' else 'claude',
+                raiz=str(m.tmp), worktree=str(m.raiz), dir=str(m.tmp), comando='touch /tmp/invadido', isolar=False,
+                conta_agy='conta2', modelos_tarefa={'autor': {'modelo': 'opus'}},
+                modo_unico={'provedor': outro, 'ate': 1, 'ativacao': 'b' * 32},
+                provedor_unico={'provedor': outro, 'ate': 9999999999}, politica_sessao={'x': 1})
+            hostis = [{k: v} for k, v in hostis.items()] + [hostis, {'agente': 'par'}, {'dir': '/nao/existe'}]
+            for campos in hostis:
+                m.arquivo('registro').write_text(original)
+                m.mudar('registro', **campos)
+                self.assertEqual(m.restaurar(), 0, (campos, m.saida))
+                self.assertEqual(m.tmux, limpa, campos)
+            # Pela Central e pelo atalho, que passam pelo --focar.
+            m.arquivo('registro').write_text(original)
+            m.mudar('registro', agente='par', dir='')
+            m.rodar('jangada-agentes', '--focar', 'app--t')
+            self.assertEqual(m.tmux, limpa)
+        em_paralelo(caso, list(itertools.product(PROVEDORES, (False, True))))
+
+    def test_modo_que_nao_vale_mais(self):
+        def vencido(m):
+            m.modo('agy', ate=int(time.time()) - 60)
+            m.mudar('copia', modo_unico=dict(m.ler('copia')['modo_unico'], ate=int(time.time()) - 60))
+        situacoes = {
+            'venceu em': vencido,
+            'foi desligado': lambda m: (m.config / 'modos/app.json').unlink(),
+            'está inválido': lambda m: m.modo('agy', versao=2),
+            'foi ligado de novo': lambda m: m.modo('agy', ativacao='c' * 32),
+        }
+        for trecho, mudar in situacoes.items():
+            with self.subTest(trecho):
+                m = self.aberta()
+                mudar(m)
+                self.assertEqual(m.restaurar(), 1, m.saida)
+                self.assertIsNone(m.tmux)
+                for texto in (trecho, 'jangada-agente-fim app--t', 'agente/t', str(m.clone), 'nada foi executado'):
+                    self.assertIn(texto, m.saida)
+                self.assertEqual(m.ler('registro')['conversa'], UUID)
+                self.assertTrue(m.clone.is_dir())
+
+    def test_religar_com_outro_provedor_ou_prazo(self):
+        for campos in ({'provedor': 'claude'}, {'ate': int(time.time()) + 9000}):
+            with self.subTest(campos):
+                m = self.aberta()
+                m.modo(**{'provedor': 'agy', **campos})
+                self.assertEqual(m.restaurar(), 1, m.saida)
+                self.assertIsNone(m.tmux)
+
+    def test_copia_que_nao_serve(self):
+        m = self.aberta()
+        original = m.arquivo('copia').read_text()
+        dados = json.loads(original)
+        modo = dados['modo_unico']
+        ruins = [dict(dados, modo_unico=v) for v in (
+            None, {}, [], 'agy', True, {**modo, 'extra': 1}, {**modo, 'provedor': 'claude'}, {**modo, 'provedor': 1},
+            {**modo, 'provedor': ['agy']}, {**modo, 'ate': str(modo['ate'])}, {**modo, 'ate': True}, {**modo, 'ate': 0},
+            {**modo, 'ativacao': 'A' * 32}, {**modo, 'ativacao': None}, {'provedor': 'agy', 'ate': modo['ate']})]
+        ruins += [{**dados, **v} for v in (
+            {'sessao': 'app--u'}, {'agente': 'claude'}, {'agente': 'agy --model x'}, {'agente': None},
+            {'revisor': 'claude'}, {'delegar': 'claude'}, {'delegar': ['nativo']}, {'raiz': 'app'}, {'raiz': None},
+            {'worktree': 'app'}, {'worktree': 7}, {'perfil': {}}, {'modelos_tarefa': {}},
+            {'modelos_tarefa': {**dados['modelos_tarefa'], 'autor': dados['modelos_tarefa']['revisor']}})]
+        ruins += [{k: v for k, v in dados.items() if k != falta}
+                  for falta in ('sessao', 'agente', 'revisor', 'delegar', 'modelos_tarefa', 'raiz')]
+        textos = [json.dumps(r) for r in ruins] + [
+            '', '{', '[]', original.rstrip()[:-1] + ', "modo_unico": {}}', ' ' * (1024 * 1024) + original]
+        for texto in textos:
+            with self.subTest(texto[:300]):
+                m.arquivo('copia').write_text(texto)
+                self.assertEqual(m.restaurar(), 1, m.saida)
+                self.assertIsNone(m.tmux)
+                self.assertIn('não serve', m.saida)
+        m.arquivo('copia').unlink()
+        (m.tmp / 'fora.json').write_text(original)
+        m.arquivo('copia').symlink_to(m.tmp / 'fora.json')
+        self.assertEqual(m.restaurar(), 1, m.saida)
+        self.assertIsNone(m.tmux)
+
+    def test_sem_copia_segue_o_contrato_anterior(self):
+        m = self.aberta('claude')
+        m.arquivo('copia').unlink()
+        m.mudar('registro', 'modelos_tarefa')
+        self.assertEqual(m.restaurar(), 0, m.saida)
+
+    def test_config_editada_depois_da_abertura(self):
+        m = self.aberta('claude', perfil=True)
+        self.assertEqual(m.restaurar(), 0, m.saida)
+        limpa = m.tmux
+        self.conferir_comando(limpa, 'claude', 'claude')
+        m.conf(JANGADA_AGENTE_ARGS='--model opus', JANGADA_DELEGAR='agy', JANGADA_VALIDAR_REVISOR='codex')
+        m.perfil(COMANDO='claude', ARGS='--model opus', DO_PERFIL='certo')
+        self.assertEqual(m.restaurar(), 0, m.saida)
+        self.assertEqual(m.tmux, limpa)
+
+
+SONDA = '''#!/usr/bin/env python3
+import json, os, pathlib, subprocess, sys
+def ler(caminho):
+    try:
+        return pathlib.Path(caminho).read_text()
+    except OSError:
+        return None
+saida = {'logins': sorted(n for n, c in json.loads(os.environ['JANGADA_SONDA']).items() if ler(c)),
+         'variaveis': sorted(v for v in ('ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY') if v in os.environ)}
+if os.environ.get('JANGADA_SONDA_DENTRO'):
+    # O agente grava em revisoes/ uma cópia que lhe daria outro provedor.
+    revisoes = pathlib.Path(os.environ['XDG_STATE_HOME'], 'jangada/revisoes')
+    (revisoes / (os.environ['JANGADA_SESSAO'] + '.json')).write_text(os.environ['JANGADA_SONDA_DENTRO'])
+    ambiente = {**os.environ, 'JANGADA_SONDA_DENTRO': ''}
+    saida['dentro'] = []
+    for nome in ('claude', 'codex', 'agy'):
+        for tirar in ((), ('JANGADA_ISOLAR_CONCEDIDOS',)):
+            r = subprocess.run([os.environ['JANGADA_CORE_PATH'] + '/bin/jangada-isolar', '--', nome], text=True,
+                               env={k: v for k, v in ambiente.items() if k not in tirar}, capture_output=True)
+            saida['dentro'].append([nome, r.returncode, r.stdout])
+print(json.dumps(saida))
+'''
+
+
+class Logins(Teste):
+    """O que a sessão do modo lê dentro do bwrap de verdade."""
+
+    def setUp(self):
+        motivo = ''
+        if subprocess.run(['sh', '-c', 'bwrap --ro-bind / / --dev /dev --proc /proc true'], capture_output=True).returncode:
+            motivo = 'bwrap não cria namespace aqui'
+        base = os.environ.get('JANGADA_TESTES_BASE', '/var/tmp')
+        if not motivo and not os.access(base, os.W_OK):
+            motivo = f'{base} sem escrita'
+        if motivo:
+            if EXIGIR:
+                self.fail(motivo)
+            self.skipTest(motivo)
+        self.fora = pathlib.Path(os.path.realpath(tempfile.mkdtemp(dir=base, prefix='jangada-modo-unico-')))
+        self.addCleanup(shutil.rmtree, self.fora, ignore_errors=True)
+        self.nucleo = self.fora / 'nucleo/real'
+        shutil.copytree(self.real, self.nucleo, symlinks=True)
+        (self.nucleo.parent / 'bin').mkdir()
+        for nome in PROVEDORES:
+            (self.nucleo.parent / 'bin' / nome).write_text(SONDA)
+            (self.nucleo.parent / 'bin' / nome).chmod(0o755)
+
+    def sessao(self, provedor, **campos):
+        """Casa com o login dos três e a cópia protegida de uma sessão do modo."""
+        m = Mundo(self.fora, self.nucleo)
+        casa = m.tmp / 'home'
+        logins = {'claude': '.claude/.credentials.json', 'claude.json': '.claude.json', 'claude.bak': '.claude.json.backup',
+                  'codex': '.codex/auth.json', 'agy': '.gemini/antigravity-cli/antigravity-oauth-token'}
+        logins = {nome: casa / caminho for nome, caminho in logins.items()}
+        logins['codex.outro'] = m.tmp / 'codex-outro/auth.json'
+        for nome, caminho in logins.items():
+            caminho.parent.mkdir(parents=True, exist_ok=True)
+            caminho.write_text('falso-' + nome)
+        modelos = {p: {'provedor': provedor, 'modelo': v, 'esforco': 'medium' if v == 'gpt-6-luna' else 'high'}
+                   for p, v in zip(('autor', 'revisor'), PAR[provedor])}
+        copia = dict(sessao='app--t', raiz=str(m.raiz), worktree='', ramo='', agente=provedor, revisor=provedor,
+                     delegar=PROPRIA[provedor], modelos_tarefa=modelos,
+                     modo_unico={'provedor': provedor, 'ate': int(time.time()) + 3600, 'ativacao': 'a' * 32})
+        m.arquivo('copia').parent.mkdir()
+        m.arquivo('copia').write_text(json.dumps({**copia, **campos}))
+        m.env.update({'JANGADA_SESSAO': 'app--t', 'JANGADA_SONDA': json.dumps({n: str(c) for n, c in logins.items()}),
+                      'JANGADA_MARCA_ISOLADO': f'/tmp/.jangada-isolado-modo-{os.getpid()}',
+                      'ANTHROPIC_API_KEY': 'f', 'OPENAI_API_KEY': 'f', 'GEMINI_API_KEY': 'f'})
+        return m
+
+    def isolar(self, m, *args, **env):
+        r = subprocess.run([str(self.nucleo / 'bin/jangada-isolar'), *args], cwd=m.raiz, env={**m.env, **env},
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
+        return r.returncode, json.loads(r.stdout) if r.stdout.startswith('{') else None, r.stderr
+
+    SO_DELE = {'agy': (['agy'], ['GEMINI_API_KEY']), 'claude': (['claude', 'claude.json'], ['ANTHROPIC_API_KEY']),
+               'codex': (['codex'], ['OPENAI_API_KEY'])}
+
+    def test_so_o_login_do_provedor_congelado(self):
+        for provedor in PROVEDORES:
+            m = self.sessao(provedor)
+            for args, env in ((['--delegar', 'agy'], {}), (['--delegar', 'claude'], {}), ([], {
+                    'JANGADA_ISOLAR_PROVEDORES': 'claude:codex:agy'}), (['--delegar', 'claude'], {
+                        'JANGADA_CODEX_ECONOMICO_MODELO': 'm', 'JANGADA_CODEX_PRINCIPAL_MODELO': 'm'}), ([], {
+                            'JANGADA_ISOLAR_CASA': 'inteira', 'JANGADA_ISOLAR_AMBIENTE': 'herdado'}), (
+                                ['--provedor', provedor], {})):
+                with self.subTest(provedor=provedor, args=args, env=env):
+                    rc, r, erro = self.isolar(m, *args, '--', provedor, **env)
+                    self.assertEqual(rc, 0, erro)
+                    logins = [n for n in r['logins'] if not (provedor == 'claude' and n == 'claude.bak')
+                              and n != 'codex.outro']
+                    self.assertEqual((logins, r['variaveis']), self.SO_DELE[provedor])
+
+    def test_provedor_de_outro_e_recusado_e_nenhum_fica_sem_login(self):
+        for provedor, outro in itertools.permutations(PROVEDORES, 2):
+            with self.subTest(provedor=provedor, outro=outro):
+                m = self.sessao(provedor)
+                for args in (['--provedor', outro, '--', provedor], ['--', outro]):
+                    rc, r, erro = self.isolar(m, *args)
+                    self.assertEqual((rc, r), (1, None), erro)
+                    self.assertIn(f'só com {provedor}', erro)
+                rc, r, erro = self.isolar(m, '--provedor', 'nenhum', '--', provedor,
+                                          JANGADA_ISOLAR_PROVEDORES='claude:codex:agy')
+                self.assertEqual(rc, 0, erro)
+                self.assertEqual((r['logins'], r['variaveis']), (['codex.outro'], []))
+
+    def test_codex_home_desviado_nao_mostra_o_padrao(self):
+        m = self.sessao('claude')
+        rc, r, erro = self.isolar(m, '--', 'claude', JANGADA_ISOLAR_CASA='inteira', CODEX_HOME=str(m.tmp / 'codex-outro'))
+        self.assertEqual(rc, 0, erro)
+        self.assertNotIn('codex', r['logins'])
+        self.assertNotIn('codex.outro', r['logins'])
+
+    def test_copia_que_nao_serve_recusa(self):
+        for campos in ({'sessao': 'app--u'}, {'modo_unico': {}}, {'modo_unico': None}, {'revisor': 'claude'}):
+            with self.subTest(campos):
+                rc, r, erro = self.isolar(self.sessao('agy', **campos), '--', 'agy')
+                self.assertEqual((rc, r), (1, None), erro)
+                self.assertIn('Nada foi aberto', erro)
+        m = self.sessao('agy')
+        m.arquivo('copia').write_text('{')
+        self.assertEqual(self.isolar(m, '--', 'agy')[0], 1)
+
+    def test_variavel_da_abertura_so_restringe(self):
+        m = self.sessao('agy')
+        self.assertEqual(self.isolar(m, '--', 'agy', JANGADA_ISOLAR_UNICO='claude')[0], 1)
+        m.arquivo('copia').unlink()
+        self.assertEqual(self.isolar(m, '--', 'claude', JANGADA_ISOLAR_UNICO='agy')[0], 1)
+        rc, r, erro = self.isolar(m, '--', 'agy', JANGADA_ISOLAR_UNICO='agy', JANGADA_ISOLAR_PROVEDORES='codex')
+        self.assertEqual(rc, 0, erro)
+        self.assertEqual(r['variaveis'], ['GEMINI_API_KEY'])
+
+    def test_copia_gravada_por_dentro_nao_vale(self):
+        for provedor in PROVEDORES:
+            with self.subTest(provedor):
+                m = self.sessao(provedor)
+                outro = 'codex' if provedor != 'codex' else 'claude'
+                hostil = self.sessao(outro).arquivo('copia').read_text()
+                rc, r, erro = self.isolar(m, '--', provedor, JANGADA_SONDA_DENTRO=hostil)
+                self.assertEqual(rc, 0, erro)
+                self.assertEqual(len(r['dentro']), 6)
+                for nome, codigo, saida in r['dentro']:
+                    if saida:
+                        logins = set(json.loads(saida)['logins']) - {'codex.outro', 'claude.bak'}
+                        self.assertLessEqual(logins, set(self.SO_DELE[provedor][0]), (nome, saida))
+                    # O dono da sessão segue com o próprio login: a cópia plantada não é lida.
+                    self.assertEqual(bool(saida), nome == provedor or codigo == 0, (nome, codigo))
+                self.assertEqual([json.loads(s)['variaveis'] for n, _, s in r['dentro'] if n == provedor],
+                                 [self.SO_DELE[provedor][1]] * 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -192,7 +192,7 @@ destino_orfao() {
   fi
   # Sessão de agente (sem pid; o do par tem) que estava em andamento quando o
   # tmux morreu: vira interrompida em vez de sumir, para o --restaurar.
-  if [[ -z "$pid" ]] && [[ "$ORFAO_ESTADO" != interrompido ]] && restauravel "$registro"; then
+  if [[ -z "$pid" ]] && [[ "$ORFAO_ESTADO" != interrompido ]] && restauravel "$registro" "$2"; then
     return 3
   fi
   return 2
@@ -276,12 +276,15 @@ limpar_orfao() {
 }
 
 # Sessão que dá para reabrir: agente de terminal (o par não tem sessão no
-# tmux) com a pasta ainda no disco. Recebe o texto do registro.
+# tmux) com a pasta ainda no disco. Recebe o texto do registro e a sessão. A que
+# abriu com um provedor só reabre pela cópia protegida, diga o registro o que
+# disser; quem confere a cópia é o restaurar.
 restauravel() {
   local agente dir
   agente="$(jq -r '.agente // ""' <<<"$1" 2>/dev/null || true)"
   dir="$(jq -r '.dir // ""' <<<"$1" 2>/dev/null || true)"
-  [[ -n "$agente" && "$agente" != par && -n "$dir" && -d "$dir" ]]
+  [[ -n "$agente" && "$agente" != par && -n "$dir" && -d "$dir" ]] && return 0
+  [[ -z "${JANGADA_ISOLADO:-}" ]] && jq -e 'has("modo_unico")' "$JANGADA_ESTADO/revisoes/$2.json" >/dev/null 2>&1
 }
 
 # Lê arquivo de estado JSON sem seguir links simbólicos, exigindo arquivo
@@ -626,7 +629,16 @@ finally:os.close(df)
     echo "$s: registro ilegível ou de outra sessão em $arq; nada foi executado" >&2
     return 1
   fi
-  restauravel "$registro" || { echo "$s não pode ser restaurada (ciclo em par, ou pasta ausente)" >&2; return 1; }
+  # Sessão aberta com o projeto num provedor só: tudo o que a reabre sai da cópia
+  # protegida, e do registro do agente só o id da conversa. No isolamento a
+  # cópia não é visível.
+  local unico='{}'
+  if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
+    unico="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" valer "$JANGADA_CONFIG" "$JANGADA_ESTADO" "$s" 8<&-)" \
+      || { echo "$s: nada foi executado" >&2; return 1; }
+  fi
+  restauravel "$registro" "$s" \
+    || { echo "$s não pode ser restaurada (ciclo em par, ou pasta ausente)" >&2; return 1; }
   recusa() { echo "$s: $1; nada foi executado" >&2; }
   _dividir_args() {
     local texto="$1" item fd pid
@@ -693,6 +705,13 @@ finally:
   perfil="$(jq -r '.perfil // "" | tostring' <<<"$estado_json")"
   worktree="$(jq -r '.worktree // "" | tostring' <<<"$estado_json")"
   rev="$(jq -r '.revisor // "" | tostring' <<<"$estado_json")"
+  if [[ "$unico" != '{}' ]]; then
+    agente="$(jq -r .agente <<<"$unico")"
+    dir="$(jq -r .dir <<<"$unico")"
+    perfil="$(jq -r .perfil <<<"$unico")"
+    worktree="$(jq -r .worktree <<<"$unico")"
+    rev="$(jq -r .revisor <<<"$unico")"
+  fi
 
   # O agente vem do perfil ou da configuração; do estado sai só o nome, que
   # tem de ser um dos conhecidos.
@@ -723,11 +742,16 @@ finally:
     [[ "$agente" == "$JANGADA_AGENTE" ]] && exe="$JANGADA_AGENTE"
     args="$JANGADA_AGENTE_ARGS"
   fi
+  # O perfil só traz o ambiente: comando e argumentos são os fixados na abertura.
+  if [[ "$unico" != '{}' ]]; then exe="$agente"; args=""; fi
   if [[ "$base" == agy ]] && [[ "$exe" != agy || -n "$args" ]]; then
     recusa "o agy abre só pelo nome agy, sem caminho nem argumentos do perfil ou da configuração"
     return 1
   fi
-  if [[ -f "$copia" && ! -L "$copia" ]] && jq -e 'has("modelos_tarefa")' "$copia" >/dev/null; then
+  if [[ "$unico" != '{}' ]]; then
+    modelos_tarefa="$(jq -c .modelos_tarefa <<<"$unico")"
+    args="$(jangada_modelo_argumentos "$modelos_tarefa" "$base")" || { recusa "seleção protegida de modelos inválida"; return 1; }
+  elif [[ -f "$copia" && ! -L "$copia" ]] && jq -e 'has("modelos_tarefa")' "$copia" >/dev/null; then
     rev="$(jq -r '.revisor' "$copia")"
     modelos_tarefa="$(jq -c '.modelos_tarefa' "$copia" | python3 "$JANGADA_CORE_PATH/delegacao/modelos.py" conferir "$base" "$rev")" \
       || { recusa "seleção protegida de modelos inválida"; return 1; }
@@ -768,6 +792,8 @@ finally:
     [[ "$v" =~ ^JANGADA_DELEGAR=(.*)$ ]] && delegar="${BASH_REMATCH[1]}"
   done
   delegar="$(jangada_delegacao "$base" "$delegar")"
+  local protocolo_codex=codex
+  if [[ "$unico" != '{}' ]]; then delegar="$(jq -r .delegar <<<"$unico")"; protocolo_codex=""; fi
 
   # Sem perguntar: a retomada pode vir da Central, sem terminal de quem
   # responda. Quem diz se a tarefa usa o agy é o registro protegido dela;
@@ -819,7 +845,7 @@ finally:
       echo "$s: sem o id da conversa e sem worktree próprio; abrindo conversa nova" >&2
     fi
   elif [[ "$base" == codex ]]; then
-    refazer_protocolo "$s" "$dir" "$delegar" "${rev:-claude}" codex || { PROTOCOLO_ARQ=""; PROTOCOLO_TEXTO=""; }
+    refazer_protocolo "$s" "$dir" "$delegar" "${rev:-claude}" "$protocolo_codex" || { PROTOCOLO_ARQ=""; PROTOCOLO_TEXTO=""; }
     cmd_argv=("${isolar_argv[@]}" -- "$JANGADA_CORE_PATH/bin/jangada-codex")
     [[ -n "$PROTOCOLO_ARQ" ]] && cmd_argv+=(--protocolo "$PROTOCOLO_ARQ")
     if [[ -n "$conversa" ]]; then
@@ -859,6 +885,7 @@ finally:
   local -a amb=(-e "JANGADA_SESSAO=$s")
   for v in "${PERFIL_AMBIENTE[@]}"; do
     [[ "$v" =~ ^JANGADA_(VALIDAR_REVISOR|DELEGAR|AGENTE_ISOLAR)= ]] && continue
+    [[ "$unico" != '{}' && "$v" =~ $JANGADA_AMBIENTE_UNICO ]] && continue
     amb+=(-e "$v")
   done
   amb+=(-e "JANGADA_DELEGAR=$delegar")
@@ -1014,7 +1041,7 @@ focar() {
     registro="$(jangada_ler_da_sessao "$pasta" "$s" "$s.json" || true)"
   fi
   if [[ -n "$registro" ]] && ! "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null \
-     && restauravel "$registro"; then
+     && restauravel "$registro" "$s"; then
     restaurar "$s" >/dev/null || true
   fi
   if "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null; then
@@ -1112,7 +1139,7 @@ previa() {
   ' <<<"$registro" 2>/dev/null || true
   local dica_x="encerra a sessão"
   [[ -n "$(jq -r '.worktree // ""' <<<"$registro" 2>/dev/null || true)" ]] && dica_x="remove o worktree e mantém o ramo"
-  if restauravel "$registro"; then
+  if restauravel "$registro" "$s"; then
     echo "(sem processo; Enter restaura, Alt+I integra, Ctrl+X $dica_x)"
   else
     echo "(sessão encerrada; Alt+I integra, Ctrl+X $dica_x)"

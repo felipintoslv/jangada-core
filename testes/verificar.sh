@@ -36,6 +36,7 @@ testes/politica-projeto.sh || falha "testes/politica-projeto.sh"
 
 passo "modo de provedor único"
 python3 testes/modos.py || falha "testes/modos.py"
+python3 -B testes/modo-unico.py || falha "testes/modo-unico.py"
 
 passo "JSON"
 jq empty agentes/claude/hooks.json || falha "hooks.json"

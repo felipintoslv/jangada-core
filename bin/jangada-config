@@ -207,6 +207,25 @@ jangada_delegacao() {
   echo "$_valor"
 }
 
+# Variáveis do perfil que não chegam à sessão de um projeto num provedor só: a
+# cópia protegida já fixou o que elas mudariam.
+# shellcheck disable=SC2034 # lida por quem carrega este arquivo
+JANGADA_AMBIENTE_UNICO='^JANGADA_(SESSAO|ISOLADO|ISOLAR_UNICO|ISOLAR_PROVEDORES|AGY_CONTA|(AUTOR|VALIDAR)_(MODELO|ESFORCO))='
+
+# Destino dos subagentes com o projeto num provedor só: o do próprio provedor
+# (Codex não tem) ou o modelo local. Sai com 1 quando VALOR pede outro e imprime,
+# do mesmo jeito, o destino que vale no lugar.
+jangada_delegacao_unica() { # PROVEDOR VALOR
+  local proprio="$1"
+  case "$1" in agy) proprio=nativo ;; codex) proprio=local ;; esac
+  case "${2:-}" in
+    "" | "$proprio") echo "$proprio" ;;
+    local) echo local ;;
+    "$1" | nativo) echo "$proprio"; [[ "$1" != codex ]] ;;
+    *) echo "$proprio"; return 1 ;;
+  esac
+}
+
 jangada_candidatos() {
   local politica="$JANGADA_CONFIG/delegacao.json"
   [[ -f "$politica" ]] || politica="$JANGADA_CORE_PATH/delegacao/roteamento.json"

@@ -537,9 +537,17 @@ Com política, também confere a pasta da sessão contra `worktree` ou `raiz`
 do registro protegido, nos três provedores. O provedor e o perfil também
 precisam coincidir; perfil ausente equivale a vazio. Não relê a configuração de
 projeto nem aceita política da cópia gravável em `agentes/`.
-Registro protegido ausente, ilegível, simbólico, não regular, maior que
-1 MiB ou com JSON inválido segue a restauração anterior, sem aplicar política.
-Só um registro legível com campos de política pode exigir sua conferência.
+Registro protegido ausente segue a restauração anterior, sem aplicar política.
+Ilegível, simbólico, não regular, maior que 1 MiB, com JSON inválido ou de outra
+sessão, ele recusa a restauração e a abertura do isolamento.
+
+Com o projeto num [provedor só](provedor-unico.md), `revisoes/SESSAO.json` ganha
+`modo_unico`, um objeto com `provedor`, `ate` (segundos desde 1970) e `ativacao`
+(32 dígitos hexadecimais), copiados do modo na abertura. Na mesma cópia ficam o
+autor, o revisor, a delegação e `modelos_tarefa`, todos do provedor do modo. Com
+esse campo, a restauração tira tudo da cópia e só lê `conversa` do registro que
+o agente grava. Esse registro ganha `provedor_unico`, com `provedor` e `ate`, só
+para exibição.
 Na abertura do isolamento, o atendente lê esse registro uma vez e só executa
 as regras dele (seção 14); com política que não confere, a sessão não abre.
 

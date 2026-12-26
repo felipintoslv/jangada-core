@@ -1,8 +1,10 @@
 # Provedor único por projeto
 
 O `jangada-modo` registra que um projeto deve usar uma IA só, por prazo
-limitado. **Por enquanto o registro não tem efeito:** nenhum outro comando o
-consulta. Abertura, delegação e revisão seguem com os provedores de sempre.
+limitado. O `jangada-agente` e o `jangada-agentes --restaurar` obedecem: a sessão
+abre só com esse provedor e só recebe o login dele. **A revisão e a integração
+ainda não conhecem o modo:** por enquanto, a sessão abre e trabalha, mas não é
+aprovada nem integrada.
 
 ## Uso
 
@@ -31,6 +33,42 @@ diz de quem era.
 
 `JANGADA_SIMULAR=1` mostra o que `unico` ou `dois` faria, sem gravar nem
 perguntar. As recusas abaixo continuam valendo.
+
+## Sessões do modo
+
+Ligar alcança as sessões abertas depois. A que já estava aberta, ou que abriu
+sem o modo, segue como era. Com o modo ativo:
+
+| Provedor | Autor | Revisor | Delegação |
+|---|---|---|---|
+| `agy` | `gemini-4-neon-high` | `gemini-4-hydrogen-high` | `nativo` ou `local` |
+| `claude` | `sonnet` | `opus` | `claude` ou `local` |
+| `codex` | `gpt-6-luna` | `gpt-6.1-sol` | `local` |
+
+| Escolha | De onde vem | O que acontece |
+|---|---|---|
+| autor de outro provedor | qualquer origem | recusa |
+| argumentos do autor | perfil, `JANGADA_AGENTE`, `JANGADA_AGENTE_ARGS` ou depois de `--` | recusa, porque poderiam trocar o modelo |
+| revisor, delegação, modelo ou esforço de outro | linha de comando | recusa |
+| revisor, delegação, modelo ou esforço de outro | perfil, `jangada.conf`, ambiente ou padrão | troca pelos do modo, com aviso |
+| `--conta-agy` | linha de comando | recusa fora do modo `agy` |
+
+As recusas vêm antes de criar ramo, clone ou registro. Também são recusados:
+
+- o modo inválido;
+- `--projeto` num worktree ou clone de um projeto com o modo ligado: informe a
+  pasta principal;
+- o modo que muda enquanto o `jangada-agente` espera uma resposta.
+
+Dentro do isolamento o modo não é consultado: ali só existe o login que a sessão
+de fora recebeu.
+
+O modo fica congelado em `revisoes/SESSAO.json`, que o agente não alcança. A
+sessão aberta continua rodando se o modo vence ou é desligado, mas não reabre
+depois. Também não reabre se o modo foi ligado de novo, ainda que com o mesmo
+provedor. Nada é apagado, e a mensagem diz como encerrar: `jangada-agente-fim
+SESSAO` mantém os commits no ramo da sessão e pergunta antes de descartar o que
+não está em commit.
 
 ## Quando ligar é recusado
 
@@ -76,6 +114,14 @@ ativo em JSON:
 | ativo | o registro | 0 |
 | ausente ou vencido | `{}` | 0 |
 | inválido | motivo no stderr | 1 |
+
+Dois outros usos leem a cópia protegida da sessão e só valem fora do
+isolamento:
+
+- `congelado ESTADO SESSAO` imprime o provedor congelado, ou uma linha vazia;
+- `valer CONFIG ESTADO SESSAO` decide se a sessão ainda pode seguir. Imprime o
+  que a cópia fixou, ou `{}` para a sessão sem o modo. Sai com 1 e o motivo se o
+  modo dela não é mais o do projeto ou se a cópia não serve.
 
 É inválido o registro que:
 

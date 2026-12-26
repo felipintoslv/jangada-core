@@ -481,8 +481,14 @@ for provedor in claude codex agy; do
       grande) truncate -s 1048577 "$copia" ;;
       json) printf '{' >"$copia" ;;
     esac
-    rodar "$core/bin/jangada-agentes" --restaurar app--congelada || { cat "$tmp/saida"; exit 1; }
-    test -e "$tmp/tmux.cmd"
+    if [[ "$tipo" == ausente ]]; then
+      rodar "$core/bin/jangada-agentes" --restaurar app--congelada || { cat "$tmp/saida"; exit 1; }
+      test -e "$tmp/tmux.cmd"
+    else
+      if rodar "$core/bin/jangada-agentes" --restaurar app--congelada; then falha "restauração aceitou cópia $tipo"; fi
+      test ! -e "$tmp/tmux.cmd"
+      grep -q 'cópia protegida da sessão app--congelada não serve' "$tmp/saida"
+    fi
     if [[ "$tipo" == pasta ]]; then rmdir "$copia"; fi
   done
   fi

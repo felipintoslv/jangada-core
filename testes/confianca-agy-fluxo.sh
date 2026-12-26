@@ -529,7 +529,8 @@ conferir "caso 14: o estado gravável não substitui o registro protegido" recus
 rm -f "$tmp/sessao-viva"
 
 # Restauração com registro protegido ausente ou inválido: a sessão volta, com
-# o aviso e sem confiança.
+# o aviso e sem confiança. O ilegível pode ser de uma sessão aberta num provedor
+# só: ela não volta.
 restaurar_t1() {
   jq -n --arg d "$wts/t1" --arg a "$(date -Iseconds)" \
     '{estado:"trabalhando", agente:"claude", dir:$d, worktree:$d, raiz:$d, delegar:"agy", atualizado:$a}' \
@@ -543,7 +544,8 @@ conferir "caso 14: restauração sem registro protegido avisa e não confia" rec
 ((autoridade)) && conferir "caso 14: restauração sem registro protegido segue" grep -q "restaurada: app--t1" "$tmp/saida"
 echo lixo >"$estado/revisoes/app--t1.json"
 restaurar_t1
-conferir "caso 14: restauração com registro ilegível avisa e não confia" recusado "app--t1: sem registro protegido válido"
+conferir "caso 14: restauração com registro ilegível recusa e não confia" recusado "a cópia protegida da sessão app--t1 não serve"
+conferir "caso 14: restauração com registro ilegível não volta" bash -c '! grep -q "restaurada: app--t1" "$1"' _ "$tmp/saida"
 tipo_errado '.worktree = 7'
 restaurar_t1
 conferir "caso 14: restauração com worktree de tipo errado avisa e não confia" recusado "app--t1: sem registro protegido válido"

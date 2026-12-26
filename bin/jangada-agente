@@ -400,6 +400,167 @@ if ((!agente_dado)) && [[ -z "$perfil" && -t 0 && "${JANGADA_AGENTE_ESCOLHER:-1}
   fi
 fi
 
+# Nome seguro para ramo, pasta e sessão do tmux. Acentos viram a letra sem
+# acento antes do filtro: com locale UTF-8 o intervalo a-z do sed aceita "á",
+# e o ramo saía com acento.
+slug() {
+  { iconv -f UTF-8 -t ASCII//TRANSLIT 2>/dev/null <<<"$1" || printf '%s\n' "$1"; } \
+    | LC_ALL=C tr '[:upper:]' '[:lower:]' \
+    | LC_ALL=C sed -E -e 's/[^a-z0-9_-]+/-/g' -e 's/^-+//' -e 's/-+$//'
+}
+
+listar_projetos() {
+  {
+    command -v zoxide >/dev/null 2>&1 && zoxide query -l 2>/dev/null || true
+    if [[ -d "$JANGADA_PROJETOS" ]]; then
+      find "$JANGADA_PROJETOS" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true
+      find "$JANGADA_PROJETOS" -maxdepth 3 -type d -name .git -prune 2>/dev/null | sed 's/\/\.git$//' || true
+    fi
+  } | awk '!visto[$0]++' | while read -r d; do [[ -d "$d" ]] && printf '%s\n' "$d"; done || true
+}
+
+escolher_projeto() {
+  [[ -z "$projeto" ]] || return 0
+  projeto="$(listar_projetos | fzf --prompt 'projeto > ' --height 60% --reverse \
+    --preview 'timeout 5 git -C {} log --oneline -8 2>/dev/null; echo; ls {}' )" || true
+  [[ -n "$projeto" ]] || exit 0
+}
+
+# Preenche eh_git, raiz e repo de $projeto. Antes de clonar, criar ramo ou abrir
+# direto: um .git forjado levaria a sessão para outro repositório. Sai com 1 e o
+# motivo em JANGADA_GIT_MOTIVO.
+localizar_projeto() {
+  local clone_rc=0
+  eh_git=0
+  raiz="$projeto"
+  jangada_pasta_conferir "$projeto" || clone_rc=$?
+  ((clone_rc == 0 || clone_rc == 2)) || return 1
+  jangada_git_da_pasta "$projeto" || return 1
+  if [[ -n "$JANGADA_GIT_DIR" ]] && jangada_git_seguro -C "$projeto" rev-parse --show-toplevel >/dev/null 2>&1; then
+    eh_git=1
+    raiz="$JANGADA_GIT_RAIZ"
+  fi
+  nome_do_projeto "$raiz"
+}
+nome_do_projeto() { # RAIZ; preenche repo
+  repo="$(slug "$(basename "$1")")"
+  [[ -n "$repo" ]] || repo="projeto-$(printf '%s' "$1" | md5sum | cut -c1-8)"
+}
+
+# --- projeto com um provedor só ----------------------------------------------
+# O modo (nucleo/modos.py) é lido só fora do isolamento: dentro existem apenas os
+# logins que a sessão de fora recebeu. modo é o registro ativo, ou {}; as recusas
+# ficam em modo_recusa, porque a sessão que já existe é anexada como sempre.
+modo='{}'; modo_provedor=""; modo_recusa=""; modo_avisos=(); delegar_unico=""
+modos() { python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" "$@"; }
+modo_recusar() { [[ -n "$modo_recusa" ]] || modo_recusa="$1"; }
+modo_dica='para voltar a dois provedores: jangada-modo dois --projeto PASTA'
+
+ler_modo() { # REPO RAIZ
+  modos ler "$JANGADA_CONFIG" "$1" "$2" 2>&1
+}
+
+# Lê o modo do projeto e recusa a pasta que é outra árvore de um projeto que o
+# tem ligado. Pasta que não passa na conferência fica para a recusa de sempre.
+carregar_modo() {
+  local ativos outra comum principal clone=""
+  # Sem a lista, "-" conta como registro inválido, e quem recusa é o ler.
+  ativos="$(modos ativos "$JANGADA_CONFIG")" || ativos=-
+  [[ -n "$ativos" ]] || return 0
+  escolher_projeto
+  [[ -d "$projeto" ]] || return 0
+  projeto="$(realpath "$projeto")"
+  localizar_projeto || return 0
+  clone="$JANGADA_CLONE_RAIZ"
+  if ! modo="$(ler_modo "$repo" "$raiz")"; then
+    modo_recusar "o modo de provedor único de $raiz está inválido (${modo#jangada-modo: }); $modo_dica"
+    modo='{}'
+    return 0
+  fi
+  [[ "$modo" == '{}' ]] || return 0
+  ((eh_git)) || return 0
+  # O clone de sessão tem .git próprio: conta o do repositório de onde saiu.
+  comum="$JANGADA_GIT_COMUM"
+  if [[ -n "$clone" ]]; then
+    jangada_git_da_pasta "$clone" || { modo_recusar "$JANGADA_GIT_MOTIVO"; return 0; }
+    comum="$JANGADA_GIT_COMUM"
+    principal="$clone"
+  elif [[ "$JANGADA_GIT_DIR" != "$comum" && "$comum" == */.git ]]; then
+    principal="${comum%/.git}"
+  else
+    principal=""
+  fi
+  while IFS= read -r outra; do
+    [[ "$outra" != - && "$outra" != "$raiz" && -d "$outra" ]] || continue
+    if jangada_git_da_pasta "$outra" && [[ -n "$comum" && "$JANGADA_GIT_COMUM" == "$comum" ]]; then
+      modo_recusar "$raiz é worktree ou clone de $outra, que está com um provedor só; abra a tarefa com --projeto $outra"
+      return 0
+    fi
+  done <<<"$ativos"
+  # Registro inválido não diz de que repositório é: vale o do nome do principal.
+  if [[ -n "$principal" ]]; then
+    nome_do_projeto "$principal"
+    ler_modo "$repo" "$principal" >/dev/null \
+      || modo_recusar "$raiz é worktree ou clone de $principal, cujo modo de provedor único está inválido; $modo_dica"
+  fi
+}
+
+# Escolhas da sessão no modo: o que a linha de comando pede de outro provedor ou
+# modelo é recusado; o que vem do perfil, do jangada.conf ou do padrão é trocado,
+# com aviso. Autor e argumentos do autor não têm troca. Preenche revisor,
+# delegar_unico e modelos_tarefa.
+aplicar_modo() {
+  local ate so par pedido v item opcao origem fixo dado
+  modo_provedor="$(jq -r .provedor <<<"$modo")"
+  printf -v ate '%(%d/%m/%Y %H:%M)T' "$(jq -r .ate <<<"$modo")"
+  so="o projeto está só com $modo_provedor até $ate"
+  [[ "$base_agente" == "$modo_provedor" ]] \
+    || modo_recusar "$so; autor $base_agente recusado, use --agente $modo_provedor ou um perfil dele"
+  [[ ! "$agente" =~ [[:space:]] && -z "$args_modelos${extras[*]:-}" ]] \
+    || modo_recusar "$so, com modelo fixo; o comando do autor não aceita argumentos (perfil, JANGADA_AGENTE, JANGADA_AGENTE_ARGS ou depois de --)"
+
+  pedido="$(jangada_revisor "$agente" "$rev_modelos")"
+  if [[ "$pedido" != "$modo_provedor" ]]; then
+    if ((revisor_dado)); then
+      modo_recusar "$so; --revisor $revisor recusado"
+    else
+      modo_avisos+=("$so; revisor $pedido trocado por $modo_provedor")
+    fi
+  fi
+  revisor="$modo_provedor"; revisor_dado=1
+
+  pedido="${delegacao_dada:-${JANGADA_DELEGAR:-}}"
+  if [[ -z "$delegacao_dada" ]]; then
+    for v in "${PERFIL_AMBIENTE[@]}"; do [[ "$v" != JANGADA_DELEGAR=* ]] || pedido="${v#*=}"; done
+  fi
+  if ! delegar_unico="$(jangada_delegacao_unica "$modo_provedor" "$pedido")"; then
+    if [[ -n "$delegacao_dada" ]]; then
+      modo_recusar "$so; --delegacao $delegacao_dada recusada, use $delegar_unico ou local"
+    else
+      modo_avisos+=("$so; delegação $pedido trocada por $delegar_unico")
+    fi
+  fi
+
+  [[ -z "$conta_agy_dada" || "$modo_provedor" == agy ]] \
+    || modo_recusar "$so; --conta-agy recusada"
+
+  par="$(python3 "$JANGADA_CORE_PATH/delegacao/modelos.py" unico "$modo_provedor")" || exit 1
+  for v in autor.modelo:JANGADA_AUTOR_MODELO autor.esforco:JANGADA_AUTOR_ESFORCO \
+      revisor.modelo:JANGADA_VALIDAR_MODELO revisor.esforco:JANGADA_VALIDAR_ESFORCO; do
+    opcao="${v%:*}"; origem="${v#*:}"
+    fixo="$(jq -r ".$opcao" <<<"$par")"
+    dado="${opcao/./_}"; dado="${!dado}"
+    if [[ -n "$dado" ]]; then
+      [[ "$dado" == "$fixo" ]] || modo_recusar "$so; --${opcao/./-} $dado recusado, o par do modo usa $fixo"
+      continue
+    fi
+    pedido="${!origem:-}"
+    for item in "${PERFIL_AMBIENTE[@]}"; do [[ "$item" != "$origem="* ]] || pedido="${item#*=}"; done
+    [[ -z "$pedido" || "$pedido" == "$fixo" ]] || modo_avisos+=("$so; $origem=$pedido trocado por $fixo")
+  done
+  modelos_tarefa="$par"
+}
+
 # O perfil é conferido antes de qualquer worktree, para um nome errado não
 # deixar pasta e ramo criados à toa.
 PERFIL_AMBIENTE=()
@@ -420,16 +581,22 @@ rev_modelos="$revisor"
 for v in "${PERFIL_AMBIENTE[@]}"; do
   if ((!revisor_dado)) && [[ "$v" == JANGADA_VALIDAR_REVISOR=* ]]; then rev_modelos="${v#*=}"; fi
 done
-modelos_tarefa="$(jangada_modelos_tarefa "$(basename "${agente%% *}")" "$(jangada_revisor "$agente" "$rev_modelos")" \
-  "$autor_modelo" "$autor_esforco" "$revisor_modelo" "$revisor_esforco")" || exit 1
-if [[ "$modelos_tarefa" == '{}' && -n "$revisor_modelo$revisor_esforco" ]]; then
-  echo 'opções de modelo do revisor exigem modelo do autor por tarefa' >&2; exit 1
-fi
 args_modelos="$JANGADA_AGENTE_ARGS"
 [[ -z "$perfil" ]] || args_modelos="${PERFIL_ARGS:-}"
-if [[ "$modelos_tarefa" != '{}' && -n "$args_modelos${extras[*]:-}" ]]; then
-  echo 'seleção por tarefa exige argumentos do autor vazios; use as opções de modelo e esforço' >&2
-  exit 1
+modelos_tarefa='{}'
+[[ -n "${JANGADA_ISOLADO:-}" || ! ( -e "$JANGADA_CONFIG/modos" || -L "$JANGADA_CONFIG/modos" ) ]] || carregar_modo
+if [[ "$modo" != '{}' ]]; then
+  aplicar_modo
+elif [[ -z "$modo_recusa" ]]; then
+  modelos_tarefa="$(jangada_modelos_tarefa "$(basename "${agente%% *}")" "$(jangada_revisor "$agente" "$rev_modelos")" \
+    "$autor_modelo" "$autor_esforco" "$revisor_modelo" "$revisor_esforco")" || exit 1
+  if [[ "$modelos_tarefa" == '{}' && -n "$revisor_modelo$revisor_esforco" ]]; then
+    echo 'opções de modelo do revisor exigem modelo do autor por tarefa' >&2; exit 1
+  fi
+  if [[ "$modelos_tarefa" != '{}' && -n "$args_modelos${extras[*]:-}" ]]; then
+    echo 'seleção por tarefa exige argumentos do autor vazios; use as opções de modelo e esforço' >&2
+    exit 1
+  fi
 fi
 if [[ "$modelos_tarefa" != '{}' && -n "${JANGADA_ISOLADO:-}" ]]; then
   echo 'seleção por tarefa exige abertura pelo controlador fora do isolamento, para preservar o registro protegido' >&2
@@ -440,50 +607,13 @@ if ! command -v "${agente%% *}" >/dev/null 2>&1; then
   exit 1
 fi
 
-# Nome seguro para ramo, pasta e sessão do tmux. Acentos viram a letra sem
-# acento antes do filtro: com locale UTF-8 o intervalo a-z do sed aceita "á",
-# e o ramo saía com acento.
-slug() {
-  { iconv -f UTF-8 -t ASCII//TRANSLIT 2>/dev/null <<<"$1" || printf '%s\n' "$1"; } \
-    | LC_ALL=C tr '[:upper:]' '[:lower:]' \
-    | LC_ALL=C sed -E -e 's/[^a-z0-9_-]+/-/g' -e 's/^-+//' -e 's/-+$//'
-}
-
-listar_projetos() {
-  {
-    command -v zoxide >/dev/null 2>&1 && zoxide query -l 2>/dev/null || true
-    if [[ -d "$JANGADA_PROJETOS" ]]; then
-      find "$JANGADA_PROJETOS" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true
-      find "$JANGADA_PROJETOS" -maxdepth 3 -type d -name .git -prune 2>/dev/null | sed 's/\/\.git$//' || true
-    fi
-  } | awk '!visto[$0]++' | while read -r d; do [[ -d "$d" ]] && printf '%s\n' "$d"; done || true
-}
-
-if [[ -z "$projeto" ]]; then
-  projeto="$(listar_projetos | fzf --prompt 'projeto > ' --height 60% --reverse \
-    --preview 'timeout 5 git -C {} log --oneline -8 2>/dev/null; echo; ls {}' )" || true
-  [[ -n "$projeto" ]] || exit 0
-fi
+escolher_projeto
 projeto="$(realpath "$projeto")"
 [[ -d "$projeto" ]] || { echo "diretório não encontrado: $projeto" >&2; exit 1; }
-
-eh_git=0
-raiz="$projeto"
-# Antes de clonar, criar ramo ou abrir direto: um .git forjado levaria a sessão
-# para outro repositório.
-clone_rc=0
-jangada_pasta_conferir "$projeto" || clone_rc=$?
-((clone_rc == 0 || clone_rc == 2)) || { echo "jangada-agente: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
-jangada_git_da_pasta "$projeto" || { echo "jangada-agente: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
-if [[ -n "$JANGADA_GIT_DIR" ]] && jangada_git_seguro -C "$projeto" rev-parse --show-toplevel >/dev/null 2>&1; then
-  eh_git=1
-  raiz="$JANGADA_GIT_RAIZ"
-fi
-repo="$(slug "$(basename "$raiz")")"
+localizar_projeto || { echo "jangada-agente: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
 vinculos=()
 [[ -z "$atividade" ]] || vinculos+=(--atividade "$atividade")
 [[ -z "$tarefa_id" ]] || vinculos+=(--tarefa-id "$tarefa_id")
-[[ -n "$repo" ]] || repo="projeto-$(printf '%s' "$raiz" | md5sum | cut -c1-8)"
 
 if ((eh_git)) && ((!direto)) && [[ -z "$nome" ]]; then
   if [[ -n "$prompt" ]]; then
@@ -544,6 +674,7 @@ anexar=0
 if "${JANGADA_TMUX[@]}" has-session -t "=$sessao_previa" 2>/dev/null; then
   [[ -n "${JANGADA_ISOLADO:-}" ]] || anexar=1
 else
+  [[ -z "$modo_recusa" ]] || { echo "jangada-agente: $modo_recusa. Nada foi criado." >&2; exit 1; }
   # A sessão é procurada de novo porque a outra abertura pode ter terminado
   # entre as duas conferências.
   abertura_em_curso "$sessao_previa" || "${JANGADA_TMUX[@]}" has-session -t "=$sessao_previa" 2>/dev/null \
@@ -571,6 +702,13 @@ else
     echo 'política de projeto exige abertura pelo controlador fora do isolamento' >&2
     exit 1
   fi
+  # As perguntas acima esperam o dono, e o modo pode ter mudado no meio.
+  if [[ -z "${JANGADA_ISOLADO:-}" && ( "$modo" != '{}' || -e "$JANGADA_CONFIG/modos" ) ]] \
+     && [[ "$(ler_modo "$repo" "$raiz")" != "$modo" ]]; then
+    echo "jangada-agente: o modo de provedor único de $raiz mudou durante a abertura; repita o comando. Nada foi criado." >&2
+    exit 1
+  fi
+  for v in "${modo_avisos[@]}"; do echo "aviso: $v" >&2; done
 fi
 
 # Conta do agy fixada pela linha de comando ou pelo ambiente, conferida antes
@@ -579,6 +717,7 @@ fi
 # existe usa a conta do registro: o pedido dela não é validado, só ignorado.
 catalogo_agy=0
 [[ ! -e "$JANGADA_ESTADO/contas/agy.json" ]] || catalogo_agy=1
+[[ -z "$modo_provedor" || "$modo_provedor" == agy ]] || catalogo_agy=0
 conta_agy=""
 conta_pedida="$conta_agy_dada"
 ((!catalogo_agy)) || [[ -n "$conta_pedida" ]] || conta_pedida="${JANGADA_AGY_CONTA:-}"
@@ -851,7 +990,7 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
   # que o agente mudou ali não pode ser sobrescrito. A confiança do agy fica
   # para a conferência adiante, que conhece os provedores da tarefa.
   if ((worktree_criado)); then
-    "$JANGADA_CORE_PATH/bin/jangada-worktree-preparar" --sem-confianca "$raiz" "$worktree" 8<&- \
+    JANGADA_ISOLAR_UNICO="$modo_provedor" "$JANGADA_CORE_PATH/bin/jangada-worktree-preparar" --sem-confianca "$raiz" "$worktree" 8<&- \
       || { desfazer_worktree; exit 1; }
   fi
   dir="$worktree"
@@ -887,7 +1026,7 @@ for _env in "${PERFIL_AMBIENTE[@]}"; do
   [[ "$_env" =~ ^JANGADA_DELEGAR=(.*)$ ]] && delegar="${BASH_REMATCH[1]}"
 done
 [[ -z "$delegacao_dada" ]] || delegar="$delegacao_dada"
-delegar="$(jangada_delegacao "$agente" "$delegar")"
+if [[ -n "$delegar_unico" ]]; then delegar="$delegar_unico"; else delegar="$(jangada_delegacao "$agente" "$delegar")"; fi
 revisor_efetivo="$(jangada_revisor "$agente" "$revisor")"
 
 # Confiança do agy, só para quem é, delega ou revisa por ele. Sessão nova, com
@@ -904,7 +1043,7 @@ if ((sessao_nova)) && "${JANGADA_TMUX[@]}" has-session -t "=$sessao" 2>/dev/null
 fi
 if ((sessao_nova)); then
   if [[ "$base_agente" == agy || "$delegar" == agy || "$revisor_efetivo" == agy ]]; then
-    jangada_agy_conferir_tarefa "$raiz" "$worktree" 1 "$sessao" 8<&- || true
+    JANGADA_ISOLAR_UNICO="$modo_provedor" jangada_agy_conferir_tarefa "$raiz" "$worktree" 1 "$sessao" 8<&- || true
   fi
 elif ((anexar)); then
   registro=0
@@ -992,7 +1131,7 @@ if ((sessao_nova)); then
   # protegida ainda não existe, e a raiz do clone é a desta abertura.
   if [[ "$base_agente" == agy ]]; then
     modelo_agy="$(jq -r .autor.modelo <<<"$modelos_tarefa")"
-    if ! JANGADA_ISOLAR_RAIZ="${worktree:+$raiz}" jangada_agy_no_catalogo "$dir" "$modelo_agy" \
+    if ! JANGADA_ISOLAR_RAIZ="${worktree:+$raiz}" JANGADA_ISOLAR_UNICO="$modo_provedor" jangada_agy_no_catalogo "$dir" "$modelo_agy" \
         "$JANGADA_CORE_PATH/bin/jangada-isolar" ${conta_agy:+--conta "$conta_agy"} -- 8<&-; then
       echo "jangada-agente: $modelo_agy ausente do catálogo do agy${conta_agy:+ na conta $conta_agy} ou catálogo indisponível; nenhuma sessão criada, sem trocar de modelo nem de conta" >&2
       desfazer_abertura
@@ -1065,7 +1204,7 @@ if ((sessao_nova)); then
   protocolo_texto=""
   if [[ -n "$protocolo" ]]; then
     protocolo_delegar="$delegar"
-    [[ "$base_agente" == codex ]] && protocolo_delegar=codex
+    [[ "$base_agente" == codex && -z "$modo_provedor" ]] && protocolo_delegar=codex
     partes=("$protocolo" "$JANGADA_CORE_PATH/agentes/perfis/protocolo-delegar-$protocolo_delegar.md"
             "$JANGADA_CORE_PATH/agentes/perfis/protocolo-delegar.md")
     if [[ -n "$(find "$dir" -maxdepth 2 -not -path '*/.git/*' \
@@ -1138,7 +1277,7 @@ if ((sessao_nova)); then
   fi
   registro="$(jq -n --arg sessao "$sessao" --arg dir "$dir" --arg raiz "$raiz" --arg worktree "$worktree" \
     --arg ramo "$ramo" --arg base "$base" --arg agente "$agente" \
-    --argjson modelos "$modelos_tarefa" \
+    --argjson modelos "$modelos_tarefa" --argjson modo "$modo" \
     --arg agora "$(jangada_data_iso)" \
     --arg inicio "$( ((eh_git)) && jangada_git_seguro -C "$dir" rev-parse HEAD 2>/dev/null || true)" \
     --arg tarefa "$prompt" --arg perfil "$perfil" --arg comando "$cmd_base" \
@@ -1157,7 +1296,8 @@ if ((sessao_nova)); then
      + (if $revisor != "" then {revisor:$revisor} else {} end)
      + {delegar:$delegar, coordenador:$coordenador}
      + (if $coordenador_sessao != "" then {coordenador_sessao:$coordenador_sessao} else {} end)
-     + (if $conta_agy != "" then {conta_agy:$conta_agy} else {} end)')" || { desfazer_abertura; exit 1; }
+     + (if $conta_agy != "" then {conta_agy:$conta_agy} else {} end)
+     + (if $modo != {} then {provedor_unico:($modo | {provedor, ate})} else {} end)')" || { desfazer_abertura; exit 1; }
 
   if [[ "$politica" != '{}' ]]; then
     registro="$(jq --argjson politica "$politica" '. + $politica' <<<"$registro" 8<&-)" || { desfazer_abertura; exit 1; }
@@ -1166,6 +1306,7 @@ if ((sessao_nova)); then
   amb=(-e "JANGADA_SESSAO=$sessao")
   for _v in "${PERFIL_AMBIENTE[@]}"; do
     [[ "$_v" =~ ^JANGADA_(VALIDAR_REVISOR|DELEGAR)= ]] && continue
+    [[ -n "$modo_provedor" && "$_v" =~ $JANGADA_AMBIENTE_UNICO ]] && continue
     amb+=(-e "$_v")
   done
   amb+=(-e "JANGADA_DELEGAR=$delegar" -e "JANGADA_EXECUCAO=$execucao")
@@ -1235,7 +1376,8 @@ if ((sessao_nova)); then
       if [[ -L "$JANGADA_ESTADO/revisoes" ]] \
         || ! (umask 077; mkdir -p "$JANGADA_ESTADO/revisoes") 8<&- 9<&- \
         || [[ ! -d "$JANGADA_ESTADO/revisoes" || -L "$JANGADA_ESTADO/revisoes" ]] \
-        || ! (umask 077; jq '{sessao, raiz, worktree, ramo, base, agente, perfil, desde, tarefa, inicio, revisor, delegar, execucao, atividade, tarefa_id, modelos_tarefa, coordenador_sessao, conta_agy, politica_sessao, politica_sha256}
+        || ! (umask 077; jq --argjson modo "$modo" '{sessao, raiz, worktree, ramo, base, agente, perfil, desde, tarefa, inicio, revisor, delegar, execucao, atividade, tarefa_id, modelos_tarefa, coordenador_sessao, conta_agy, politica_sessao, politica_sha256,
+                 modo_unico: (if $modo != {} then ($modo | {provedor, ate, ativacao}) else null end)}
                | with_entries(select(.value != null))' <<<"$registro" \
              | gravar_atomico "$arq_revisao" 0600) 8<&- 9<&-; then
         echo "jangada-agente: não foi possível gravar a cópia protegida em $arq_revisao" >&2
