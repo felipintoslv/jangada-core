@@ -21,6 +21,7 @@ Os comandos da área de trabalho (jangada-shell) e do painel e dos indicadores
 | `jangada-task ID AÇÃO` | controla uma tarefa: `pausar`, `retomar`, `cancelar`, `repetir`, `revisar --aprovar\|--reprovar --parecer` (aceita `ID1,ID2` no mesmo parecer), e `assumir`, `entregar` e `executar-principal` para os agentes principais |
 | `jangada-rodar` | de dentro da sessão isolada, roda uma ferramenta listada na política do projeto (`--listar`, `--cwd SUBPASTA`, `--timeout SEG`, `-- ID [ARGUMENTOS]`) |
 | `jangada-router status` | estado, cota e espera dos provedores (`--atualizar`, `--atualizar-codex`) |
+| `jangada-modo unico PROVEDOR --projeto PASTA [--ate PRAZO]` | registra que o projeto usa só `claude`, `codex` ou `agy` até o prazo (1h a 7d; padrão 24h), depois de o dono digitar o nome do projeto no terminal; `dois --projeto PASTA` desfaz e `--lista` mostra os registros; por enquanto nenhum outro comando consulta o registro. Veja [provedor único](provedor-unico.md) |
 | `jangada-provedor pausar\|ativar ID` | tira um provedor da execução da fila ou o devolve |
 | `jangada-filtrar` | roda um comando e condensa a saída para o agente (`-m`, `-e`, `-p`); prefira `jangada-filtrar -- COMANDO` ao modo cano, que não vê o código de saída |
 | `jangada-mapa [PASTA]` | mapa compacto do repositório (arquivos e assinaturas de funções) para dar contexto a um agente |
