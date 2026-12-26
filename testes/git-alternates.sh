@@ -30,7 +30,8 @@ conferir() { # descrição, comando; em falha, mostra o começo de $tmp/saida
 for v in $(compgen -v JANGADA_); do
   case "$v" in JANGADA_TESTES_*) ;; *) unset "$v" ;; esac
 done
-unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR CODEX_HOME CLAUDE_CONFIG_DIR XDG_CACHE_HOME HYPRLAND_INSTANCE_SIGNATURE
+for v in $(compgen -v GIT_); do unset "$v"; done
+unset CODEX_HOME CLAUDE_CONFIG_DIR XDG_CACHE_HOME HYPRLAND_INSTANCE_SIGNATURE
 real=1
 if sem_autoridade || ! bwrap --ro-bind / / --dev /dev --proc /proc true 2>/dev/null; then real=0; fi
 # Fora do /tmp quando há bwrap: no isolamento ele é uma pasta vazia, e o que
@@ -726,7 +727,7 @@ mkdir "$tmp/concordancia"
 timeout 90 python3 -I -B "$tmp/concordancia.py" "$tmp/concordancia" "$b" >"$tmp/saida" 2>&1; rc=$?
 conferir "a conferência e o git concordam em toda forma de pai e filho ($(tail -n 1 "$tmp/saida" | head -c 200))" test "$rc" = 0
 
-# O git também não passa do ponto de montagem.
+# O git também não passa do ponto de montagem, salvo com a variável verdadeira.
 if bwrap --bind / / --dev /dev --proc /proc true 2>/dev/null; then
   prende_pai "$tmp/montado"; mkdir "$tmp/montado/disco"
   # shellcheck disable=SC2016 # avaliado pelo bash de dentro do bwrap
@@ -734,7 +735,91 @@ if bwrap --bind / / --dev /dev --proc /proc true 2>/dev/null; then
     jangada_alternates_regular "$2" || exit 1
     timeout 2 git -C "$2" rev-parse HEAD 2>/dev/null; [ $? = 128 ]' _ "$b" "$tmp/montado/disco" >"$tmp/saida" 2>&1; rc=$?
   conferir "disco montado sob repositório com FIFO, sem repositório próprio ($rc)" test "$rc" = 0
+  # Valor, nosso código e o do git com FIFO no pai (124 é travar), e o do git com
+  # o pai são, em que a raiz achada tem de ser a dele.
+  repositorio "$tmp/montado-bom"; mkdir "$tmp/montado-bom/disco"
+  # shellcheck disable=SC2016 # avaliado pelo bash de dentro do bwrap
+  bwrap --bind / / --dev /dev --proc /proc --tmpfs "$tmp/montado/disco" --tmpfs "$tmp/montado-bom/disco" bash -c '
+    source "$1/jangada-config"
+    while IFS="|" read -r v nosso dele bom; do
+      (
+        export GIT_DISCOVERY_ACROSS_FILESYSTEM="$v"
+        jangada_alternates_regular "$2/disco"; a=$?
+        timeout 4 git -C "$2/disco" rev-parse HEAD >/dev/null 2>&1; g=$?
+        jangada_alternates_regular "$3/disco"; r="$JANGADA_ALTERNATES_RAIZ"
+        dita="$(git -C "$3/disco" rev-parse --show-toplevel 2>/dev/null)"; h=$?
+        d="GIT_DISCOVERY_ACROSS_FILESYSTEM=\"$v\" no disco montado ($a, git $g; pai são: git $h)"
+        # Na dúvida o git dá erro, e a raiz é a do repositório de cima.
+        [ "$nosso$dele" != 1128 ] || dita="$3"
+        if [ "$a|$g|$h|$r" = "$nosso|$dele|$bom|$dita" ]; then echo "ok    $d"; else echo "FALHA $d: $r"; fi
+      ) &
+    done
+    wait' _ "$b" "$tmp/montado" "$tmp/montado-bom" >"$tmp/saida" 2>&1 <<'VALORES'
+|0|128|128
+0|0|128|128
+false|0|128|128
+FALSE|0|128|128
+No|0|128|128
+off|0|128|128
+-0|0|128|128
+ 0x0k|0|128|128
+1|1|124|0
+true|1|124|0
+YES|1|124|0
+2|1|124|0
+f|1|128|128
+0 |1|128|128
+abc|1|128|128
+VALORES
+  sort "$tmp/saida"
+  falhas=$((falhas + $(grep -c '^FALHA' "$tmp/saida")))
+  conferir "GIT_DISCOVERY_ACROSS_FILESYSTEM: os 15 valores rodaram" test "$(grep -c '^ok \|^FALHA' "$tmp/saida")" = 15
 fi
+
+echo "== variáveis que levam o git a outro repositório"
+# Cada uma aponta para um repositório alheio com FIFO, ou para um arquivo FIFO.
+# O jangada-validar tem de rever o repositório da pasta, sem travar.
+desvio="$casa/projetos/desvio"; repositorio "$desvio"; mkfifo "$desvio/.git/objects/info/alternates" "$tmp/fifo"
+mapfile -t locais < <(git rev-parse --local-env-vars)
+bash -c 'export "${@:2}"; source "$1/jangada-config"; compgen -v GIT_' _ "$b" "${locais[@]/%/=x}" >"$tmp/sobram"
+sort "$tmp/sobram" | tr '\n' ' ' >"$tmp/saida"
+# O git diz quais variáveis são de um repositório só. Ficam as de configuração,
+# que são do dono, e a que desliga as trocas de objeto.
+conferir "das variáveis de repositório do git, só ficam as três esperadas" \
+  test "$(grep -v '^GIT_CONFIG_\(GLOBAL\|NOSYSTEM\)$' "$tmp/sobram" | sort | tr '\n' ' ')" = "GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_NO_REPLACE_OBJECTS "
+while IFS='|' read -r var valor; do
+  r="$casa/projetos/var-$var"; repositorio "$r"; echo novo >"$r/novo.txt"
+  falso="$(mktemp -d "$tmp/var-XXXXXX")"
+  valor="${valor//@/$desvio/.git}"; valor="${valor//%/$tmp/fifo}"
+  lancar "$var alheia: jangada-validar" / 1 "revisando 1 arquivo(s)" \
+    env "$var=$valor" JANGADA_CORE_PATH="$core" FALSO_DIR="$falso" "$core/bin/jangada-validar" --base main "$r"
+done <<'VARIAVEIS'
+GIT_DIR|@
+GIT_COMMON_DIR|@
+GIT_WORK_TREE|@/..
+GIT_INDEX_FILE|%
+GIT_OBJECT_DIRECTORY|@/objects
+GIT_ALTERNATE_OBJECT_DIRECTORIES|@/objects
+GIT_OBJECT_STORAGE_FORMAT|files://@/objects
+GIT_REF_STORAGE_FORMAT|files://@
+GIT_REFERENCE_BACKEND|files://@
+GIT_SHALLOW_FILE|%
+GIT_GRAFT_FILE|%
+VARIAVEIS
+recolher
+# Estas não prendem: trocam o que o git lê. O valor é o do git sem a variável.
+trocas="$tmp/trocas"; repositorio "$trocas"; git -C "$trocas" commit -q --allow-empty -m dois
+git -C "$trocas" update-ref "refs/outro/$(git -C "$trocas" rev-parse HEAD)" HEAD~1
+git init -q --bare "$tmp/destino"
+le_trocas() { # variável=valor
+  env "$1" timeout 8 bash -c 'source "$1/jangada-config"; git -C "$2" rev-list --count HEAD; git -C "$2" config --get core.bare
+    git -C "$3" ls-remote "$2" refs/heads/main' _ "$b" "$trocas" "$tmp/destino" 2>&1
+}
+certo="$(le_trocas NADA=1)"
+for par in GIT_REPLACE_REF_BASE=refs/outro/ GIT_NAMESPACE=x GIT_CONFIG="$tmp/gitconfig"; do
+  le_trocas "$par" >"$tmp/saida"
+  conferir "${par%%=*} não troca o que o git lê" test "$(cat "$tmp/saida")" = "$certo" -a "$(wc -l <<<"$certo")" = 3
+done
 
 # Os comandos, com o filho válido e com o filho que o git pula.
 comando_no_filho() { # rótulo, pasta, comando, código, texto
