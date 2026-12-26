@@ -1128,7 +1128,9 @@ dados_delegacao=()
 runtime_apoio=""
 pasta_apoio="${pasta_registros:-$JANGADA_ESTADO/agentes}"
 limpar_apoio() {
-  [[ -z "$runtime_apoio" ]] || rm -rf -- "$runtime_apoio"
+  # O agy gravou ali e pode ter fechado uma subpasta, o que o rm não apaga.
+  [[ -z "$runtime_apoio" ]] || python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --apagar-chamada "$runtime_apoio" >&2 \
+    || echo "aviso: a pasta da chamada ficou em $runtime_apoio" >&2
   runtime_apoio=""
   [[ -z "$registro_ferramentas" ]] || rmdir -- "$registro_ferramentas" 2>/dev/null || true
 }
