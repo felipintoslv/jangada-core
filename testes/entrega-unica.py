@@ -256,7 +256,6 @@ class Entrega(unittest.TestCase):
                 self.assertEqual(bool(r['pulados']), 'pulado' in script)
 
     def test_suite_nao_alcanca_rede_login_estado_config_ou_sessao(self):
-        self.exigir_bwrap()
         proibidos = [self.estado, self.config, self.home / '.codex']
         script = '''set -eu
 python3 - <<'PY'
@@ -272,20 +271,23 @@ except OSError:
     pass
 else:
     raise AssertionError('rede disponível')
-for nome in PROIBIDOS:
+for nome in @@PROIBIDOS@@:
     p = pathlib.Path(nome)
     assert not (p / 'segredo').exists(), nome
     try:
         (p / 'segredo').write_text('alterado')
     except OSError:
         pass
-assert not pathlib.Path(SESSAO).exists()
-assert not pathlib.Path(CORE_ORIGINAL, 'nucleo/entrega_unica.py').exists()
+assert not pathlib.Path(@@SESSAO@@).exists()
+assert not pathlib.Path(@@CORE_ORIGINAL@@, 'nucleo/entrega_unica.py').exists()
 assert os.read(0, 1) == b''
 pathlib.Path('criado').write_text('só na cópia')
 PY
-'''.replace('PROIBIDOS', repr(list(map(str, proibidos))))
-        script = script.replace('SESSAO', repr(str(self.repo))).replace('CORE_ORIGINAL', repr(str(CORE)))
+'''.replace('@@PROIBIDOS@@', repr(list(map(str, proibidos))))
+        script = script.replace('@@SESSAO@@', repr(str(self.repo))).replace('@@CORE_ORIGINAL@@', repr(str(CORE)))
+        self.assertNotIn('@@', script)
+        compile(script.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0], '<suíte isolada>', 'exec')
+        self.exigir_bwrap()
         r = self.executar_suite(script)
         self.assertEqual(r['codigo'], 0, r)
         self.assertFalse((self.repo / 'criado').exists())
