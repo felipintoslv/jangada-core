@@ -70,7 +70,7 @@ fi
 if [[ -z "$JANGADA_REPO" && -f "$JANGADA_CORE_PATH/.git/config" ]]; then
   # Fora da pasta atual: até o "git config -f" abre o repositório dela, e o
   # agente pode ter deixado ali um FIFO que o prende.
-  _origem="$(cd / && git config -f "$JANGADA_CORE_PATH/.git/config" remote.origin.url 2>/dev/null || true)"
+  _origem="$(git -C / config -f "$JANGADA_CORE_PATH/.git/config" remote.origin.url 2>/dev/null || true)"
   [[ "$_origem" == /* && -d "$_origem/.git" ]] && JANGADA_REPO="$_origem"
   unset _origem
 fi
@@ -725,7 +725,7 @@ jangada_git_da_pasta() {
   fi
   if [[ "$gitdir" != "$comum" ]]; then
     ramo="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
-      jangada_git_seguro --git-dir="$gitdir" symbolic-ref -q HEAD 2>/dev/null)" || ramo=""
+      jangada_git_seguro -C / --git-dir="$gitdir" symbolic-ref -q HEAD 2>/dev/null)" || ramo=""
     [[ "$ramo" == refs/heads/* ]] || ramo=""
   fi
   JANGADA_GIT_RAIZ="$raiz"; JANGADA_GIT_DIR="$gitdir"; JANGADA_GIT_COMUM="$comum"; JANGADA_GIT_RAMO="$ramo"
@@ -745,7 +745,7 @@ jangada_espelho() {
   local dir
   dir="$JANGADA_ESTADO/revisoes/espelhos/$(printf '%s' "$1" | sha256sum | cut -c1-16).git"
   if [[ ! -d "$dir" ]]; then
-    (umask 077; mkdir -p "${dir%/*}" && git init -q --bare -b espelho --template= "$dir") || return 1
+    (umask 077; mkdir -p "${dir%/*}" && git -C / init -q --bare -b espelho --template= "$dir") || return 1
   fi
   printf '%s\n' "$dir"
 }
@@ -1113,12 +1113,12 @@ jangada_clone_criar() {
   objetos="$(jangada_objetos_da_raiz "$raiz")" || { echo "jangada: a pasta de objetos de $raiz não pôde ser conferida" >&2; return 1; }
   [[ ! -e "$destino" ]] || { echo "jangada: $destino já existe" >&2; return 1; }
   mkdir -p "${destino%/*}" || return 1
-  jangada_git_seguro init -q --template= -b "$ramo" "$destino" || return 1
-  git config --file "$destino/.git/config" jangada.raiz "$raiz" || return 1
+  jangada_git_seguro -C / init -q --template= -b "$ramo" "$destino" || return 1
+  git -C / config --file "$destino/.git/config" jangada.raiz "$raiz" || return 1
   # Identidade local da raiz, que o worktree herdava do config comum.
   for chave in user.name user.email; do
-    valor="$(git config --file "$(jangada_git_seguro -C "$raiz" rev-parse --path-format=absolute --git-path config)" --get "$chave" 2>/dev/null)" \
-      && git config --file "$destino/.git/config" "$chave" "$valor"
+    valor="$(git -C / config --file "$(jangada_git_seguro -C "$raiz" rev-parse --path-format=absolute --git-path config)" --get "$chave" 2>/dev/null)" \
+      && git -C / config --file "$destino/.git/config" "$chave" "$valor"
   done
   if [[ -s "$objetos/info/alternates" ]]; then
     # O ramo é o HEAD do clone, e o git recusa fetch para ramo aberto: os commits
@@ -1135,7 +1135,7 @@ jangada_clone_criar() {
     jangada_git_seguro -C "$destino" update-ref "refs/heads/$ramo" "$inicio" || return 1
   fi
   if [[ -n "$base" && -n "$ponta" && "$base" != HEAD && "$base" != "$ramo" ]] \
-     && git check-ref-format "refs/heads/$base" 2>/dev/null; then
+     && git -C / check-ref-format "refs/heads/$base" 2>/dev/null; then
     jangada_git_seguro -C "$destino" update-ref "refs/heads/$base" "$ponta" || return 1
   fi
   jangada_git_seguro -C "$destino" reset -q --hard "$inicio"

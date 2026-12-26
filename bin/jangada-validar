@@ -168,9 +168,6 @@ conferir_clone() {
 # Antes do primeiro git na entrega; de novo na raiz que o git disser. A do
 # atendente vem da cópia protegida, logo abaixo.
 ((metricas)) || [[ -n "$atendido" ]] || conferir_clone "${1:-$PWD}"
-# O git sem -C abre o repositório da pasta atual, mesmo quando a entrega é outra.
-jangada_alternates_regular "$PWD" \
-  || { echo "jangada-validar: $JANGADA_ALTERNATES_MOTIVO, e o git ficaria preso nele" >&2; exit 1; }
 
 # --atendido SHA: o pedido que o atendente repassa. De dentro vêm só o sha,
 # conferido como a cabeça do ramo da sessão, e a resposta, que entra no
@@ -191,7 +188,7 @@ if [[ -n "$atendido" ]]; then
     && worktree_atendido="$(jq -r '.worktree // "" | strings' "$meta_atendida")" \
     || { echo "jangada-validar: cópia protegida da sessão ilegível" >&2; exit 1; }
   pasta_atendida="${worktree_atendido:-$raiz_atendida}"
-  [[ "$pasta_atendida" == /* && -n "$ramo_atendido" ]] && git check-ref-format --branch "$ramo_atendido" >/dev/null 2>&1 \
+  [[ "$pasta_atendida" == /* && -n "$ramo_atendido" ]] && git -C / check-ref-format --branch "$ramo_atendido" >/dev/null 2>&1 \
     || { echo "jangada-validar: a cópia protegida da sessão não traz pasta e ramo válidos" >&2; exit 1; }
   conferir_clone "$pasta_atendida"
   # No clone da sessão o ramo mora nele; num worktree antigo, na raiz.
@@ -620,14 +617,14 @@ congelar() {
       espelho="$(jangada_espelho "$comum")" || return 1
     fi
     chave="$(printf '%s' "$rotulo" | sha256sum | cut -c1-16)"
-    git --git-dir="$espelho" fetch -q --no-tags "$comum" \
+    git -C / --git-dir="$espelho" fetch -q --no-tags "$comum" \
       "+$candidato:refs/jangada/$chave/candidato" "+$rastreados:refs/jangada/$chave/rastreados" \
       ${base_sha:+"+$base_sha:refs/jangada/$chave/base"} \
       || { echo "jangada-validar: o espelho recusou os objetos da entrega (objeto adulterado ou repositório corrompido)" >&2; return 1; }
     # Uma rodada posterior troca a ref operacional. As refs por conteúdo
     # mantêm os candidatos e bases anteriores recuperáveis mesmo após gc.
-    git --git-dir="$espelho" update-ref "refs/jangada/historico/$candidato" "$candidato" || return 1
-    [[ -z "$base_sha" ]] || git --git-dir="$espelho" update-ref "refs/jangada/historico/$base_sha" "$base_sha" || return 1
+    git -C / --git-dir="$espelho" update-ref "refs/jangada/historico/$candidato" "$candidato" || return 1
+    [[ -z "$base_sha" ]] || git -C / --git-dir="$espelho" update-ref "refs/jangada/historico/$base_sha" "$base_sha" || return 1
     objetos="$espelho/objects"
     # Fora de revisoes/: a foto leva os links versionados da entrega, e o
     # jangada-isolar recusa lançamento com link dentro de revisoes/.
@@ -636,7 +633,7 @@ congelar() {
   else
     foto="$(mktemp -d)" || return 1
   fi
-  git init -q -b foto --template= "$foto" || return 1
+  git -C / init -q -b foto --template= "$foto" || return 1
   mkdir -p "$foto/.git/objects/info"
   printf '%s\n' "$objetos" >"$foto/.git/objects/info/alternates"
   # Sai com HEAD no commit do agente, índice nos arquivos rastreados e a

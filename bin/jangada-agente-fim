@@ -222,7 +222,7 @@ conferir_estado() {
   [[ "$real" == "$wts/$repo/$nome" ]] || recusar "o caminho do worktree passa por link simbólico: $worktree"
   [[ "$real" != "$(realpath -m -- "$raiz")" ]] || recusar "worktree e raiz são a mesma pasta: $worktree"
   if [[ -n "$base" ]]; then
-    [[ "$base" != -* ]] && git check-ref-format "refs/heads/$base" \
+    [[ "$base" != -* ]] && git -C / check-ref-format "refs/heads/$base" \
       || recusar "base não é nome de ramo: $base"
   fi
 
@@ -363,22 +363,22 @@ objetos_integros() {
   comum="$(dir_comum "$raiz")" && espelho="$(jangada_espelho "$comum")" || return 1
   chave="$(printf '%s' "$s" | sha256sum | cut -c1-16)"
   if ((modo_clone)); then
-    jangada_git_seguro --git-dir="$espelho" fetch -q --no-tags "$comum" \
+    jangada_git_seguro -C / --git-dir="$espelho" fetch -q --no-tags "$comum" \
       "+$ponta_base:refs/jangada/$chave/base" || return 1
-    jangada_git_seguro --git-dir="$espelho" -c transfer.fsckObjects=true fetch -q --no-tags "$fonte" \
+    jangada_git_seguro -C / --git-dir="$espelho" -c transfer.fsckObjects=true fetch -q --no-tags "$fonte" \
       "+$cabeca:refs/jangada/$chave/candidato" || return 1
     jangada_git_seguro -C "$raiz" -c core.logAllRefUpdates=true fetch -q --no-tags "$espelho" \
       "+refs/jangada/$chave/candidato:refs/heads/$ramo" || return 1
     [[ "$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "refs/heads/$ramo^{commit}" || true)" == "$cabeca" ]] || return 1
   else
-    jangada_git_seguro --git-dir="$espelho" fetch -q --no-tags "$comum" \
+    jangada_git_seguro -C / --git-dir="$espelho" fetch -q --no-tags "$comum" \
       "+$cabeca:refs/jangada/$chave/candidato" "+$ponta_base:refs/jangada/$chave/base" || return 1
   fi
   lista="$(umask 077; mktemp "$JANGADA_ESTADO/revisoes/objetos-XXXXXX")" || return 1
-  { jangada_git_seguro --git-dir="$espelho" rev-list --objects "$ponta_base..$cabeca"
-    jangada_git_seguro --git-dir="$espelho" rev-list --objects --no-walk "$ponta_base" "$cabeca"
+  { jangada_git_seguro -C / --git-dir="$espelho" rev-list --objects "$ponta_base..$cabeca"
+    jangada_git_seguro -C / --git-dir="$espelho" rev-list --objects --no-walk "$ponta_base" "$cabeca"
   } | cut -d' ' -f1 | sort -u >"$lista" || rc=1
-  ((rc)) || cmp -s <(jangada_git_seguro --git-dir="$espelho" cat-file --batch <"$lista") \
+  ((rc)) || cmp -s <(jangada_git_seguro -C / --git-dir="$espelho" cat-file --batch <"$lista") \
                    <(jangada_git_seguro -C "$raiz" cat-file --batch <"$lista") || rc=1
   rm -f "$lista"
   return "$rc"
@@ -392,7 +392,7 @@ avanco_integro() {
   local espelho meta caminho modo nome atual lista rc=0
   espelho="$(jangada_espelho "$(dir_comum "$raiz")")" || return 1
   lista="$(umask 077; mktemp "$JANGADA_ESTADO/revisoes/avanco-XXXXXX")" || return 1
-  if ! jangada_git_seguro --git-dir="$espelho" diff-tree -r -z --no-renames "$ponta_base" "$cabeca" >"$lista"; then
+  if ! jangada_git_seguro -C / --git-dir="$espelho" diff-tree -r -z --no-renames "$ponta_base" "$cabeca" >"$lista"; then
     rm -f "$lista"
     return 1
   fi
@@ -406,7 +406,7 @@ avanco_integro() {
         # link pendente; só vale uma pasta que o commit tem no mesmo lugar.
         if [[ -e "$raiz/$caminho" || -L "$raiz/$caminho" ]]; then
           [[ -d "$raiz/$caminho" && ! -L "$raiz/$caminho" \
-             && "$(jangada_git_seguro --git-dir="$espelho" cat-file -t "$cabeca:$caminho" 2>/dev/null)" == tree ]] \
+             && "$(jangada_git_seguro -C / --git-dir="$espelho" cat-file -t "$cabeca:$caminho" 2>/dev/null)" == tree ]] \
             || { rc=1; break; }
         fi
         continue
@@ -421,7 +421,7 @@ avanco_integro() {
            { [[ "$modo" == 100644 ]] && [[ -x "$raiz/$caminho" ]]; }; then
           rc=1; break
         fi
-        atual="$(cd "$raiz" && jangada_git_seguro hash-object -- "$caminho" 2>/dev/null)" || { rc=1; break; }
+        atual="$(jangada_git_seguro -C "$raiz" hash-object -- "$caminho" 2>/dev/null)" || { rc=1; break; }
         ;;
     esac
     [[ "$atual" == "$nome" ]] || { rc=1; break; }
@@ -442,8 +442,8 @@ verificar_fora() {
     echo "os objetos de $ramo ou de $base não conferem com o espelho (objeto adulterado ou repositório corrompido)" >&2
     return 1
   }
-  if ! jangada_git_seguro --git-dir="$espelho" cat-file -e "$cabeca:testes/verificar.sh" 2>/dev/null \
-     && ! jangada_git_seguro --git-dir="$espelho" cat-file -e "$ponta_base:testes/verificar.sh" 2>/dev/null; then
+  if ! jangada_git_seguro -C / --git-dir="$espelho" cat-file -e "$cabeca:testes/verificar.sh" 2>/dev/null \
+     && ! jangada_git_seguro -C / --git-dir="$espelho" cat-file -e "$ponta_base:testes/verificar.sh" 2>/dev/null; then
     echo "o projeto não tem testes/verificar.sh; etapa não se aplica"
     return 0
   fi
@@ -453,7 +453,7 @@ verificar_fora() {
     && copia="$(mktemp -d "$copias/XXXXXX")" || return 1
   echo "rodando testes/verificar.sh do commit ${cabeca:0:12} fora do isolamento (registro em $registro)..."
   chave="$(printf '%s' "$s" | sha256sum | cut -c1-16)"
-  jangada_git_seguro init -q "$copia" \
+  jangada_git_seguro -C / init -q "$copia" \
     && jangada_git_seguro -C "$copia" fetch -q --no-tags "$espelho" "refs/jangada/$chave/candidato" \
     && [[ "$(jangada_git_seguro -C "$copia" rev-parse --verify --quiet FETCH_HEAD)" == "$cabeca" ]] \
     && jangada_git_seguro -C "$copia" checkout -q --detach "$cabeca" || rc=1
@@ -595,7 +595,7 @@ if ((integrar)); then
       || negar "a base $base andou e o worktree $worktree não está em $ramo"
     echo "a base $base andou (está em ${ponta_base:0:12}); rebase de $ramo em $worktree"
     jangada_git_seguro -C "$worktree" rebase "$ponta_base" >&2 \
-      || negar "o rebase de $ramo parou em $worktree; resolva lá (git rebase --continue) ou desfaça (git rebase --abort) e peça nova revisão"
+      || negar "o rebase de $ramo parou em $worktree; resolva (git -C $worktree rebase --continue) ou desfaça (git -C $worktree rebase --abort) e peça nova revisão"
     nova="$(jangada_git_seguro -C "$fonte" rev-parse --verify --quiet "refs/heads/$ramo^{commit}" || true)"
     negar "o rebase mudou $ramo de ${cabeca:0:12} para ${nova:0:12}, e o parecer tem de ser do commit novo; rode fora do isolamento: JANGADA_SESSAO=$s jangada-validar --base $base $worktree"
   fi

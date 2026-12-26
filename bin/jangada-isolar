@@ -849,15 +849,15 @@ for nome in os.listdir("/proc/self/fd"):
         except OSError:
             pass
 try:
-    git = os.open(pasta + "/.git", os.O_PATH | os.O_NOFOLLOW)
+    ponto_git = os.open(pasta + "/.git", os.O_PATH | os.O_NOFOLLOW)
 except FileNotFoundError:
-    git = None
-if git is not None:
-    modo = os.fstat(git).st_mode
+    ponto_git = None
+if ponto_git is not None:
+    modo = os.fstat(ponto_git).st_mode
     if not (stat.S_ISDIR(modo) or stat.S_ISREG(modo)):
         sys.exit("jangada-isolar: --p3 recusa .git que não é pasta nem arquivo regular")
-    os.set_inheritable(git, True)
-    args[n:n] = ["--ro-bind-fd", str(git), pasta + "/.git"]
+    os.set_inheritable(ponto_git, True)
+    args[n:n] = ["--ro-bind-fd", str(ponto_git), pasta + "/.git"]
 signal.signal(signal.SIGTERM, signal.SIG_IGN)
 os.execvp("bwrap", ["bwrap", *args])' "$estado_real" "$pasta" "${#antes[@]}" "${antes[@]}" "${args[@]}"
 fi
@@ -1307,7 +1307,7 @@ if [[ -n "$JANGADA_GIT_DIR" ]]; then
   gitdir="$JANGADA_GIT_DIR"; comum="$JANGADA_GIT_COMUM"; raiz="$JANGADA_GIT_RAIZ"
   mkdir -p "$comum/hooks" "$comum/logs" "$comum/refs" "$comum/worktrees" "$comum/modules" 2>/dev/null || true
   wt_config=0
-  [[ "$(git config --file "$comum/config" --type=bool --get extensions.worktreeConfig 2>/dev/null)" == true ]] && wt_config=1
+  [[ "$(git -C / config --file "$comum/config" --type=bool --get extensions.worktreeConfig 2>/dev/null)" == true ]] && wt_config=1
   if [[ "$gitdir" != "$comum" ]]; then
     # Worktree: o .git comum inteiro fica somente leitura, e só se libera o
     # que add, commit e reset gravam. Assim nenhum arquivo novo (commondir,
@@ -1317,7 +1317,7 @@ if [[ -n "$JANGADA_GIT_DIR" ]]; then
     somente_leitura "$comum"
     # Com reftable, todas as refs moram numa pasta só: liberar a do ramo do
     # agente liberaria a main, as tags e os ramos das outras sessões.
-    if [[ "$(git config --file "$comum/config" --get extensions.refStorage 2>/dev/null)" == reftable \
+    if [[ "$(git -C / config --file "$comum/config" --get extensions.refStorage 2>/dev/null)" == reftable \
           || -d "$comum/reftable" ]]; then
       echo "jangada-isolar: $comum guarda as refs em reftable, e o isolamento não separa o ramo do agente das outras refs; recusado." >&2
       echo "Converta com: git -C ${raiz@Q} refs migrate --ref-format=files" >&2
@@ -1368,7 +1368,7 @@ if [[ -n "$JANGADA_GIT_DIR" ]]; then
   # Num repositório nu (proj/.git aponta para proj/.bare), o arquivo .git segue
   # gravável, como sempre foi.
   if [[ -f "$raiz/.git" ]] && { [[ "$gitdir" != "$comum" ]] \
-       || [[ "$(git config --file "$comum/config" --type=bool --get core.bare 2>/dev/null)" != true ]]; }; then
+       || [[ "$(git -C / config --file "$comum/config" --type=bool --get core.bare 2>/dev/null)" != true ]]; }; then
     somente_leitura "$raiz/.git"
   fi
 fi
