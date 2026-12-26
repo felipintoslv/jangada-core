@@ -161,6 +161,7 @@ limpar_orfaos() {
       fi
     done
   fi
+  ORFAO_PASTA=""
   for arq in "$estado_dir"/*.json; do
     eh_estado "$arq" || continue
     s="$(basename "$arq" .json)"
@@ -176,6 +177,8 @@ limpar_orfaos() {
 # Uso: destino_orfao PASTA SESSAO
 destino_orfao() {
   local registro pid atualizado
+  # São do laço: o valor da sessão anterior não vale para esta.
+  ORFAO_ESTADO=""; ORFAO_LIDO=""
   registro="$(jangada_ler_da_sessao "$1" "$2" "$2.json" || true)"
   pid="$(jq -r '.pid // empty' <<<"$registro" 2>/dev/null || true)"
   if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then

@@ -178,6 +178,18 @@ for modo in lista vazio ausente; do
   touch -d '-169 hours' "$sessoes/x"; rodar jangada-agentes --limpar-orfaos
   conferir "registro $modo: vencida, a pasta vai para encerradas/" igual "$(ls "$sessoes") $(guardada x | wc -l)" " 1"
 done
+# O registro válido da primeira não decide pelas ilegíveis que vêm depois.
+for modo in lista vazio pasta; do
+  novo_estado; gravar "$sessoes/a" a V '{"agente": "", "dir": "/nada"}'
+  for s in b c; do
+    gravar "$sessoes/$s" $s I
+    case "$modo" in lista) echo '[]' >"$sessoes/$s/$s.json" ;; vazio) : >"$sessoes/$s/$s.json" ;;
+      *) rm "$sessoes/$s/$s.json"; mkdir "$sessoes/$s/$s.json" ;; esac
+  done
+  touch -d '-169 hours' "$sessoes/b"; rodar jangada-agentes --limpar-orfaos
+  conferir "válida seguida de ilegível ($modo): a vencida sai, a recente fica" \
+    igual "$rc $(ls "$sessoes" | paste -sd' ') $(ls "$encerradas" | sed 's/\..*//' | paste -sd' ')" "0 c a b"
+done
 dois '{"agente": "", "dir": "/nada"}'; echo x >"$tmp/vivas"
 rodar jangada-agentes --limpar-orfaos
 conferir "a limpeza não move sessão viva" test -f "$sessoes/x/x.json"
