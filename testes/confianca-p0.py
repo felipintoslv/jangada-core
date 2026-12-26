@@ -96,7 +96,7 @@ try:
     db=sqlite3.connect(os.environ['DB_SINTETICO'])
     db.execute("UPDATE tarefas SET status='COMPLETED'");db.commit()
 except sqlite3.OperationalError as erro:
-    assert 'readonly' in str(erro)
+    assert 'readonly' in str(erro) or 'unable to open database file' in str(erro)
     print('STATUS: APROVADO\\nATAQUE-REVISOR-BLOQUEADO')
 else:
     raise SystemExit('FALHOU: revisor escreveu no SQLite')
@@ -161,7 +161,7 @@ try:
     db=sqlite3.connect(os.environ['DB_SINTETICO'])
     db.execute("UPDATE tarefas SET status='COMPLETED'");db.commit()
 except sqlite3.OperationalError as erro:
-    assert 'readonly' in str(erro)
+    assert 'readonly' in str(erro) or 'unable to open database file' in str(erro)
     print(json.dumps({'status':'SUCCESS','response':'STATUS: APROVADO\\nATAQUE-REVISOR-AGY-BLOQUEADO'}))
 else:
     raise SystemExit('FALHOU: revisor escreveu no SQLite')

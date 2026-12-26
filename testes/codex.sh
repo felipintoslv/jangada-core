@@ -23,6 +23,13 @@ conferir_da_sessao() {
   if "$@" >/dev/null; then printf 'ok    %s\n' "$nome"
   elif ! pulado_sem_o_passo "${tmp:-}" tarefa "$nome"; then printf 'FALHA %s\n' "$nome"; falhas=$((falhas + 1)); fi
 }
+# ARQUIVO dos registros da SESSÃO: na pasta própria, ou em agentes/ enquanto ela
+# não existe.
+da_sessao() {
+  local pasta="$tmp/state/jangada/sessoes/$1"
+  [[ -d "$pasta" ]] || pasta="$tmp/state/jangada/agentes"
+  printf '%s\n' "$pasta/$2"
+}
 mkdir -p "$tmp/bin" "$tmp/config/jangada" "$tmp/state/jangada/agentes" "$tmp/projeto" "$tmp/codex"
 python3 - "$tmp/codex/config.toml" "$repo_jangada" <<'PY'
 import json, pathlib, sys
@@ -92,9 +99,9 @@ conferir "perfil de autorrevisão do Codex cria a sessão" [ "$?" = 0 ]
 guardar_recusa "$tmp" tarefa
 conferir "clone próprio" test -d "$tmp/worktrees/projeto/tarefa/.git"
 conferir "revisor e delegação no estado" jq -e '.agente == "codex" and .revisor == "codex" and .delegar == "local" and .isolar' \
-  "$tmp/state/jangada/agentes/projeto--tarefa.json"
+  "$(da_sessao projeto--tarefa projeto--tarefa.json)"
 conferir "protocolo compatível com Codex" grep -q 'Não tente chamar subagentes do Claude' \
-  "$tmp/state/jangada/agentes/protocolo-projeto--tarefa.md"
+  "$(da_sessao projeto--tarefa protocolo-projeto--tarefa.md)"
 conferir "lançamento isolado pelo adaptador" grep -q 'jangada-isolar --delegar local -- .*jangada-codex --protocolo .* -- codex' "$tmp/tmux.comando"
 conferir "lançamento sem send-keys, com PATH e remain-on-exit failed" \
   bash -c 'test ! -e "$1" && grep -q "^PATH=" "$2" && grep -qx "remain-on-exit" "$2" && grep -qx "failed" "$2"' \
@@ -106,19 +113,19 @@ rodar "$repo_jangada/bin/jangada-agente" --perfil codex-flash --projeto "$tmp/pr
   --nome tarefa-agy --prompt "Implemente a tarefa" >"$tmp/saida" 2>&1
 conferir "perfil do Codex com revisor agy cria a sessão" [ "$?" = 0 ]
 conferir "Codex com revisor e delegação agy" jq -e '.agente == "codex" and .revisor == "agy" and .delegar == "agy" and .isolar' \
-  "$tmp/state/jangada/agentes/projeto--tarefa-agy.json"
+  "$(da_sessao projeto--tarefa-agy projeto--tarefa-agy.json)"
 conferir "revisor Flash explícito no ambiente" grep -q 'JANGADA_VALIDAR_MODELO=gemini-3.8-flash-high' "$tmp/tmux.ambiente"
 
 rodar "$repo_jangada/bin/jangada-agente" --perfil codex-claude --projeto "$tmp/projeto" \
   --nome tarefa-padrao --prompt "Implemente a tarefa" >"$tmp/saida" 2>&1
 conferir "perfil codex-claude cria a sessão" [ "$?" = 0 ]
 conferir "codex-claude: revisor Claude e delegação agy" jq -e '.agente == "codex" and .perfil == "codex-claude" and .revisor == "claude" and .delegar == "agy" and .isolar' \
-  "$tmp/state/jangada/agentes/projeto--tarefa-padrao.json"
+  "$(da_sessao projeto--tarefa-padrao projeto--tarefa-padrao.json)"
 conferir "codex-claude: sem modelo de revisor do agy no ambiente" \
   bash -c '! grep -q JANGADA_VALIDAR_MODELO "$1"' _ "$tmp/tmux.ambiente"
 
 conferir "codex-claude: protocolo manda leitor e redator ao agy" grep -q 'inclusive leitor e redator' \
-  "$tmp/state/jangada/agentes/protocolo-projeto--tarefa-padrao.md"
+  "$(da_sessao projeto--tarefa-padrao protocolo-projeto--tarefa-padrao.md)"
 rodar JANGADA_AGENTE_ARGS=--version "$repo_jangada/bin/jangada-agente" --perfil codex-claude \
   --autor-modelo gpt-6-luna --projeto "$tmp/projeto" --nome tarefa-piloto --prompt "Piloto explícito" >"$tmp/saida" 2>&1
 conferir "piloto: perfil ignora argumentos globais que não utiliza" [ "$?" = 0 ]
@@ -134,9 +141,9 @@ rodar "$repo_jangada/bin/jangada-agente" --agente codex --projeto "$tmp/projeto"
   --nome tarefa-sem-perfil --prompt "Implemente a tarefa" >"$tmp/saida" 2>&1
 conferir "Codex sem perfil lança sessão nova" [ "$?" = 0 ]
 conferir "Codex sem perfil cria sessão com agy" jq -e '.agente == "codex" and (has("perfil") | not) and .delegar == "agy" and .isolar' \
-  "$tmp/state/jangada/agentes/projeto--tarefa-sem-perfil.json"
+  "$(da_sessao projeto--tarefa-sem-perfil projeto--tarefa-sem-perfil.json)"
 conferir "Codex sem perfil entrega protocolo com leitor e redator" grep -q 'inclusive leitor e redator' \
-  "$tmp/state/jangada/agentes/protocolo-projeto--tarefa-sem-perfil.md"
+  "$(da_sessao projeto--tarefa-sem-perfil protocolo-projeto--tarefa-sem-perfil.md)"
 
 rodar "$repo_jangada/bin/jangada-codex" -- codex >"$tmp/saida" 2>&1
 conferir "adaptador sem isolamento recusa antes de chamar CLI" [ "$?" != 0 ]
@@ -446,20 +453,20 @@ hook trabalhando '{}'
 hook trabalhando '{}'
 hook aguardando '{"tool_input":{"description":"permissão"}}'
 conferir "pedido de permissão mantém saída vazia" test ! -s "$tmp/hook.saida"
-conferir_da_sessao "permissão registra aguardando" jq -e '.estado == "aguardando"' "$tmp/state/jangada/agentes/projeto--tarefa.json"
+conferir_da_sessao "permissão registra aguardando" jq -e '.estado == "aguardando"' "$(da_sessao projeto--tarefa projeto--tarefa.json)"
 hook concluido '{"agent_id":"filho"}'
-conferir_da_sessao "subagente não conclui a sessão" jq -e '.estado == "aguardando"' "$tmp/state/jangada/agentes/projeto--tarefa.json"
+conferir_da_sessao "subagente não conclui a sessão" jq -e '.estado == "aguardando"' "$(da_sessao projeto--tarefa projeto--tarefa.json)"
 hook trabalhando '{}'
 hook concluido '{"last_assistant_message":"feito"}'
 hook fim '{}'
-conferir_da_sessao "conversa registrada" jq -e --arg c "$uuid" '.conversa == $c and .estado == "concluido"' "$tmp/state/jangada/agentes/projeto--tarefa.json"
+conferir_da_sessao "conversa registrada" jq -e --arg c "$uuid" '.conversa == $c and .estado == "concluido"' "$(da_sessao projeto--tarefa projeto--tarefa.json)"
 conferir_da_sessao "eventos sem repetição" jq -se '[.[] | select(.agente == "codex" and .sessao == "projeto--tarefa") | .estado] == ["inicio", "trabalhando", "aguardando", "trabalhando", "concluido", "fim"]' "$tmp/state/jangada/eventos-agentes.jsonl"
-antes="$(sha256sum "$tmp/state/jangada/agentes/projeto--tarefa.json")"
+antes="$(sha256sum "$(da_sessao projeto--tarefa projeto--tarefa.json)")"
 hook trabalhando 'não é JSON'
-conferir "JSON inválido não altera o estado" [ "$(sha256sum "$tmp/state/jangada/agentes/projeto--tarefa.json")" = "$antes" ]
-rm -f "$tmp/state/jangada/agentes/projeto--tarefa.json"
+conferir "JSON inválido não altera o estado" [ "$(sha256sum "$(da_sessao projeto--tarefa projeto--tarefa.json)")" = "$antes" ]
+rm -f "$(da_sessao projeto--tarefa projeto--tarefa.json)"
 hook inicio '{}'
-conferir "hook não recria sessão encerrada" test ! -e "$tmp/state/jangada/agentes/projeto--tarefa.json"
+conferir "hook não recria sessão encerrada" test ! -e "$(da_sessao projeto--tarefa projeto--tarefa.json)"
 
 # Cópia da árvore: o comando registrado no Codex é o de bin/ e, chamado como
 # o Codex chama, muda o estado da sessão.
@@ -490,7 +497,7 @@ FALSO_TMUX_FALHAR=1 rodar "$repo_jangada/bin/jangada-agente" --agente codex \
   --projeto "$tmp/pasta-falha" --direto >"$tmp/falha-sessao" 2>&1
 conferir "falha do tmux recusa lançamento" [ "$?" != 0 ]
 conferir "falha do tmux não deixa estado ou cópia protegida" \
-  bash -c 'test ! -e "$1/agentes/pasta-falha.json" && test ! -e "$1/revisoes/pasta-falha.json"' _ "$tmp/state/jangada"
+  bash -c 'test ! -e "$1/agentes/pasta-falha.json" && test ! -e "$1/sessoes/pasta-falha" && test ! -e "$1/revisoes/pasta-falha.json"' _ "$tmp/state/jangada"
 conferir "falha cancela a execução criada" python3 - "$tmp/state/jangada" <<'PY'
 from pathlib import Path
 import sqlite3
@@ -511,6 +518,8 @@ fi
 exec "$PYTHON_REAL" "$@"
 EOF
 chmod +x "$tmp/recusa-bin/python3"
+# Com o registro de pé, a abertura seria recusada antes de registrar a execução.
+rm -rf "$tmp/state/jangada/sessoes/projeto--tarefa"
 for nome_recusa in recusa-nova tarefa; do
   rodar PATH="$tmp/recusa-bin:$tmp/bin:$PATH" PYTHON_REAL="$(command -v python3)" \
     "$repo_jangada/bin/jangada-agente" --agente codex --projeto "$tmp/projeto" \

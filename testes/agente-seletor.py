@@ -5,6 +5,7 @@ import ambiente
 import os
 import pathlib
 import pty
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -162,7 +163,7 @@ class Seletor(unittest.TestCase):
                                   capture_output=True, text=True, env=self.ambiente, timeout=15)
         self.assertEqual(resultado.returncode, 0, resultado.stderr)
         self.assertIn('revisão indisponível', resultado.stderr)
-        pasta = self.pasta / 'estado/jangada/agentes'
+        pasta = next((self.pasta / 'estado/jangada/sessoes').iterdir())
         protocolo = next(pasta.glob('protocolo-*.md')).read_text()
         self.assertIn('jangada-validar', protocolo)
         self.assertIn('7. Escrita', protocolo)
@@ -209,14 +210,13 @@ class Seletor(unittest.TestCase):
 
     def regra_de_delegacao(self, perfil):
         self.script('tmux', '[[ " $* " == *" has-session "* ]] && exit 1\nexit 0\n')
-        pasta = self.pasta / 'estado/jangada/agentes'
-        for antigo in pasta.glob('protocolo-*.md') if pasta.exists() else ():
-            antigo.unlink()
+        sessoes = self.pasta / 'estado/jangada/sessoes'
+        shutil.rmtree(sessoes, ignore_errors=True)
         resultado = subprocess.run([str(RAIZ / 'bin/jangada-agente'), '--perfil', perfil,
                                    '--projeto', str(self.pasta), '--direto'],
                                   capture_output=True, text=True, env=self.ambiente, timeout=15)
         self.assertEqual(resultado.returncode, 0, resultado.stderr)
-        texto = next(pasta.glob('protocolo-*.md')).read_text()
+        texto = next(sessoes.glob('*/protocolo-*.md')).read_text()
         return texto[texto.index('8. '):texto.index('Cada relatório cita')]
 
     def test_dois_perfis_padrao_recebem_a_mesma_regra_de_delegacao(self):

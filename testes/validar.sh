@@ -723,40 +723,40 @@ EOF
 chmod +x "$tmp/bin/tmux"
 
 # 10a: Perfil com revisor agy prevalece sobre JANGADA_VALIDAR_REVISOR=claude global
-rm -f "$estado/"*.json
+rm -rf "$estado/"*.json "$tmp/estado/jangada/sessoes"
 executar "$tmp" env -u TMUX -u HYPRLAND_INSTANCE_SIGNATURE PATH="$tmp/bin:$PATH" \
   XDG_STATE_HOME="$tmp/estado" XDG_CONFIG_HOME="$tmp/config" JANGADA_CORE_PATH="$repo_jangada" \
   JANGADA_AGENTE_ESCOLHER=0 JANGADA_VALIDAR_REVISOR=claude \
   "$repo_jangada/bin/jangada-agente" --projeto "$tmp/projeto" --direto --perfil codex-flash </dev/null >/dev/null 2>&1
 conferir "caso 10a: revisor agy do perfil prevalece sobre global claude" \
-  [ "$(jq -r '.revisor // ""' "$estado/projeto.json")" = "agy" ]
+  [ "$(jq -r '.revisor // ""' "$tmp/estado/jangada/sessoes/projeto/projeto.json")" = "agy" ]
 
 # 10b: Perfil de autorrevisão prevalece sobre JANGADA_VALIDAR_REVISOR=agy global
-rm -f "$estado/"*.json
+rm -rf "$estado/"*.json "$tmp/estado/jangada/sessoes"
 executar "$tmp" env -u TMUX -u HYPRLAND_INSTANCE_SIGNATURE PATH="$tmp/bin:$PATH" \
   XDG_STATE_HOME="$tmp/estado" XDG_CONFIG_HOME="$tmp/config" JANGADA_CORE_PATH="$repo_jangada" \
   JANGADA_AGENTE_ESCOLHER=0 JANGADA_VALIDAR_REVISOR=agy \
   "$repo_jangada/bin/jangada-agente" --projeto "$tmp/projeto" --direto --perfil claude-mesmo </dev/null >/dev/null 2>&1
 conferir "caso 10b: revisor claude do perfil prevalece sobre global agy" \
-  [ "$(jq -r '.revisor // ""' "$estado/projeto.json")" = "claude" ]
+  [ "$(jq -r '.revisor // ""' "$tmp/estado/jangada/sessoes/projeto/projeto.json")" = "claude" ]
 
 # 10c: Opção explícita --revisor prevalece sobre o perfil
-rm -f "$estado/"*.json
+rm -rf "$estado/"*.json "$tmp/estado/jangada/sessoes"
 executar "$tmp" env -u TMUX -u HYPRLAND_INSTANCE_SIGNATURE PATH="$tmp/bin:$PATH" \
   XDG_STATE_HOME="$tmp/estado" XDG_CONFIG_HOME="$tmp/config" JANGADA_CORE_PATH="$repo_jangada" \
   JANGADA_AGENTE_ESCOLHER=0 \
   "$repo_jangada/bin/jangada-agente" --projeto "$tmp/projeto" --direto --perfil claude-mesmo --revisor agy </dev/null >/dev/null 2>&1
 conferir "caso 10c: --revisor agy explícito prevalece sobre o perfil" \
-  [ "$(jq -r '.revisor // ""' "$estado/projeto.json")" = "agy" ]
+  [ "$(jq -r '.revisor // ""' "$tmp/estado/jangada/sessoes/projeto/projeto.json")" = "agy" ]
 
 # 10d: JANGADA_VALIDAR_REVISOR=mesmo global resolve para o agente padrão
-rm -f "$estado/"*.json
+rm -rf "$estado/"*.json "$tmp/estado/jangada/sessoes"
 executar "$tmp" env -u TMUX -u HYPRLAND_INSTANCE_SIGNATURE PATH="$tmp/bin:$PATH" \
   XDG_STATE_HOME="$tmp/estado" XDG_CONFIG_HOME="$tmp/config" JANGADA_CORE_PATH="$repo_jangada" \
   JANGADA_AGENTE_ESCOLHER=0 JANGADA_VALIDAR_REVISOR=mesmo \
   "$repo_jangada/bin/jangada-agente" --projeto "$tmp/projeto" --direto </dev/null >/dev/null 2>&1
 conferir "caso 10d: JANGADA_VALIDAR_REVISOR=mesmo global resolve para o agente da sessão" \
-  [ "$(jq -r '.revisor // ""' "$estado/projeto.json")" = "claude" ]
+  [ "$(jq -r '.revisor // ""' "$tmp/estado/jangada/sessoes/projeto/projeto.json")" = "claude" ]
 
 # 10e: Revisor do estado prevalece sobre JANGADA_VALIDAR_REVISOR global no jangada-validar
 sessao_de agy agy
@@ -1633,8 +1633,9 @@ git -C "$tmp/projeto" branch -D -q agente/p-fix
 rm -f "$estado/p--fix.json" "$estado/validacao-p--fix-"* "$revisoes/p--fix.json" "$revisoes/validacao-p--fix"*
 
 # Caso 13: o jangada-agente acrescenta as regras de R só em projeto com arquivos R.
+sessoes="$tmp/estado/jangada/sessoes"
 agente_em() {
-  rm -f "$estado/"*.json "$estado/"protocolo-*.md "$estado/"prompt-*.md
+  rm -rf "$estado/"*.json "$sessoes"
   executar "$tmp" env -u TMUX -u HYPRLAND_INSTANCE_SIGNATURE -u JANGADA_ISOLADO PATH="$tmp/bin:$PATH" \
     XDG_STATE_HOME="$tmp/estado" XDG_CONFIG_HOME="$tmp/config" JANGADA_CORE_PATH="$repo_jangada" \
     JANGADA_AGENTE_ESCOLHER=0 "$repo_jangada/bin/jangada-agente" --projeto "$1" --direto "${@:2}" </dev/null >/dev/null 2>&1
@@ -1650,20 +1651,20 @@ conferir "caso 13: a cópia da sessão em revisoes/ traz tarefa e autor" \
   _ "$tmp/estado/jangada/revisoes/semr.json"
 agente_em "$tmp/semr"
 conferir "caso 13a: sem R, o Claude recebe o protocolo da sessão" \
-  bash -c 'jq -r .comando "$1" | grep -q "protocolo-semr.md"' _ "$estado/semr.json"
+  bash -c 'jq -r .comando "$1" | grep -q "protocolo-semr.md"' _ "$sessoes/semr/semr.json"
 conferir "caso 13a: sem R, o protocolo traz o padrão e os subagentes, sem as regras de R" \
-  bash -c 'grep -q "^7. Escrita" "$1" && grep -q "^8. Subagentes" "$1" && ! grep -q "Código R" "$1"' _ "$estado/protocolo-semr.md"
+  bash -c 'grep -q "^7. Escrita" "$1" && grep -q "^8. Subagentes" "$1" && ! grep -q "Código R" "$1"' _ "$sessoes/semr/protocolo-semr.md"
 
 agente_em "$tmp/comr"
 conferir "caso 13b: com R, o Claude recebe o protocolo da sessão" \
-  bash -c 'jq -r .comando "$1" | grep -q "protocolo-comr.md"' _ "$estado/comr.json"
+  bash -c 'jq -r .comando "$1" | grep -q "protocolo-comr.md"' _ "$sessoes/comr/comr.json"
 conferir "caso 13b: o protocolo da sessão traz o padrão, os subagentes e as regras de R" \
-  bash -c 'grep -q "^7. Escrita" "$1" && grep -q "^8. Subagentes" "$1" && grep -q "^9. Código R" "$1"' _ "$estado/protocolo-comr.md"
+  bash -c 'grep -q "^7. Escrita" "$1" && grep -q "^8. Subagentes" "$1" && grep -q "^9. Código R" "$1"' _ "$sessoes/comr/protocolo-comr.md"
 
 # A abertura do agy está em testes/agente-agy.sh; aqui, só que ele não se revisa.
 agente_em "$tmp/comr" --agente agy --revisor mesmo
 conferir "caso 13c: autor agy com revisor agy não abre sessão" \
-  bash -c 'test ! -e "$1/comr.json" && test ! -e "$1/prompt-comr.md"' _ "$estado"
+  bash -c 'test ! -e "$1/agentes/comr.json" && test ! -e "$1/sessoes/comr"' _ "$tmp/estado/jangada"
 env -u TMUX -u HYPRLAND_INSTANCE_SIGNATURE -u JANGADA_ISOLADO PATH="$tmp/bin:$PATH" \
   XDG_STATE_HOME="$tmp/estado" XDG_CONFIG_HOME="$tmp/config" JANGADA_CORE_PATH="$repo_jangada" \
   JANGADA_AGENTE_ESCOLHER=0 "$repo_jangada/bin/jangada-agente" --projeto "$tmp/comr" --direto --agente agy --revisor mesmo \
@@ -1673,14 +1674,14 @@ conferir "caso 13c: a recusa sai com 1 e pede revisor de outro provedor" \
 
 # Caso 13g: o item de subagentes segue JANGADA_DELEGAR (perfil, depois global,
 # depois o padrão do agente), e o destino vai para o estado da sessão.
-delegar_de() { jq -r .delegar "$estado/semr.json"; }
+delegar_de() { jq -r .delegar "$sessoes/semr/semr.json"; }
 agente_em "$tmp/semr"
 conferir "caso 13g: o Claude sem a variável delega ao agy" \
-  bash -c '[ "$1" = agy ] && grep -q "jangada-delegar PAPEL" "$2"' _ "$(delegar_de)" "$estado/protocolo-semr.md"
+  bash -c '[ "$1" = agy ] && grep -q "jangada-delegar PAPEL" "$2"' _ "$(delegar_de)" "$sessoes/semr/protocolo-semr.md"
 agente_em "$tmp/semr" --perfil claude-mesmo
 conferir "caso 13g: perfil com JANGADA_DELEGAR=claude usa os subagentes do Claude" \
   bash -c '[ "$1" = claude ] && ! grep -q "jangada-delegar" "$2" && grep -q "Nunca .general-purpose." "$2"' \
-  _ "$(delegar_de)" "$estado/protocolo-semr.md"
+  _ "$(delegar_de)" "$sessoes/semr/protocolo-semr.md"
 JANGADA_DELEGAR=claude agente_em "$tmp/semr"
 conferir "caso 13g: JANGADA_DELEGAR global vale sem a chave no perfil" [ "$(delegar_de)" = claude ]
 JANGADA_DELEGAR=agy agente_em "$tmp/semr" --perfil claude-mesmo
@@ -1698,11 +1699,11 @@ printf '#!/bin/sh\n' >"$tmp/bin/novo"; chmod +x "$tmp/bin/novo"
 printf 'TIPO=cli\nFUNCOES=principal revisor\nPROTOCOLO_ARG=--regras\n' >"$tmp/config/jangada/provedores/novo.conf"
 agente_em "$tmp/semr" --agente novo
 conferir "caso 13h: o provedor novo recebe o protocolo pela opção do registro" \
-  bash -c 'jq -r .comando "$1" | grep -q -- "novo --regras" && test -s "$2"' _ "$estado/semr.json" "$estado/protocolo-semr.md"
+  bash -c 'jq -r .comando "$1" | grep -q -- "novo --regras" && test -s "$2"' _ "$sessoes/semr/semr.json" "$sessoes/semr/protocolo-semr.md"
 printf 'TIPO=cli\nFUNCOES=principal revisor\n' >"$tmp/config/jangada/provedores/claude.conf"
 agente_em "$tmp/semr"
 conferir "caso 13h: sem a opção no registro, o comando do Claude sai sem o protocolo" \
-  bash -c 'jq -e ".comando | test(\"claude\") and (test(\"append-system-prompt\") | not)" "$1" >/dev/null' _ "$estado/semr.json"
+  bash -c 'jq -e ".comando | test(\"claude\") and (test(\"append-system-prompt\") | not)" "$1" >/dev/null' _ "$sessoes/semr/semr.json"
 rm "$tmp/config/jangada/provedores/claude.conf"
 sessao_de claude agy
 validar 'STATUS: APROVADO' --revisor novo; rc=$?
@@ -1724,22 +1725,21 @@ conferir "caso 13h: provedor sem a função revisor não é aceito em --revisor"
   bash -c '[ "$1" = 1 ] && grep -q "revisor desconhecido: agy (use claude codex novo ou mesmo)" "$2"' _ "$rc" "$tmp/saida.log"
 rm -r "$tmp/config/jangada/provedores" "$tmp/bin/novo"
 
-rm -f "$estado/"protocolo-*.md
 JANGADA_AGENTE_PROTOCOLO=0 agente_em "$tmp/comr"
 conferir "caso 13d: JANGADA_AGENTE_PROTOCOLO=0 desliga também as regras de R" \
-  bash -c '! jq -r .comando "$1" | grep -q "append-system-prompt" && test ! -e "$2"' _ "$estado/comr.json" "$estado/protocolo-comr.md"
+  bash -c '! jq -r .comando "$1" | grep -q "append-system-prompt" && test -s "$1" && test ! -e "$2"' _ "$sessoes/comr/comr.json" "$sessoes/comr/protocolo-comr.md"
 
 # Caso 13e: o agente abre pelo jangada-isolar, e o comando guardado para
 # consulta também; --sem-isolar e JANGADA_AGENTE_ISOLAR=0 não tiram o prefixo.
 agente_em "$tmp/semr"
 conferir "caso 13e: o comando passa pelo jangada-isolar" \
-  bash -c 'jq -r .comando "$1" | grep -q "bin/jangada-isolar --delegar agy -- claude"' _ "$estado/semr.json"
+  bash -c 'jq -r .comando "$1" | grep -q "bin/jangada-isolar --delegar agy -- claude"' _ "$sessoes/semr/semr.json"
 agente_em "$tmp/semr" --sem-isolar
 conferir "caso 13e: --sem-isolar não tira o jangada-isolar" \
-  bash -c 'jq -r .comando "$1" | grep -q "bin/jangada-isolar --delegar agy -- claude"' _ "$estado/semr.json"
+  bash -c 'jq -r .comando "$1" | grep -q "bin/jangada-isolar --delegar agy -- claude"' _ "$sessoes/semr/semr.json"
 JANGADA_AGENTE_ISOLAR=0 agente_em "$tmp/semr"
 conferir "caso 13e: JANGADA_AGENTE_ISOLAR=0 não tira o jangada-isolar" \
-  bash -c 'jq -r .comando "$1" | grep -q "bin/jangada-isolar --delegar agy -- claude"' _ "$estado/semr.json"
+  bash -c 'jq -r .comando "$1" | grep -q "bin/jangada-isolar --delegar agy -- claude"' _ "$sessoes/semr/semr.json"
 
 ((pulados == 0)) || echo "$pulados caso(s) pulado(s) no isolamento"
 if ((falhas)); then

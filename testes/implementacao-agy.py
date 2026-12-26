@@ -187,8 +187,10 @@ print(json.dumps({"status":"SUCCESS","response":"dados.txt:1 valor atualizado","
         base = Path(self.env["JANGADA_ESTADO"]) / "contas"
         # A cota falsa e o contador de consultas ficam fora da conta: desde os
         # dados por sessão, só o login e o settings.json dela entram na caixa.
-        # A pasta agentes do estado é gravável dentro do isolamento de agente.
-        self.uso = Path(self.env["JANGADA_ESTADO"]) / "agentes/falso-uso"
+        # Sem sessão, a pasta agentes do estado aparece vazia: a pasta da cota
+        # falsa entra como gravável extra.
+        self.uso = Path(self.env["JANGADA_ESTADO"]) / "falso-uso"
+        self.env["JANGADA_ISOLAR_ESCRITA"] = str(self.uso)
         for i, saldo in enumerate(saldos, 1):
             pasta = base / f"conta{i}"
             pasta.mkdir(parents=True)
@@ -312,7 +314,7 @@ print(json.dumps({"status":"SUCCESS","response":"dados.txt:1 fonte.txt:1 identid
 
     def test_contas_isolamento_real_oculta_origens_e_nao_altera_outra(self):
         contas, _ = self.contas()
-        self.env["JANGADA_ISOLAR_ESCRITA"] = contas[0]["pasta"]
+        self.env["JANGADA_ISOLAR_ESCRITA"] += ":" + contas[0]["pasta"]
         codigo = ("from pathlib import Path; import os; cli=Path.home()/'.gemini/antigravity-cli'; "
                   "assert (cli/'antigravity-oauth-token').read_text()=='conta2'; "
                   "assert not (cli/'segredo').exists(); "
@@ -368,7 +370,7 @@ print(json.dumps({"status":"SUCCESS","response":"dados.txt:1 fonte.txt:1 identid
         cache.write_bytes((Path(contas[1]["uso"]) / "usage.json").read_bytes())
         # O caminho do cache fica visível, mas não autoriza escolher a outra conta.
         self.env["JANGADA_ISOLAR_CASA_LER"] = self.env["XDG_CACHE_HOME"]
-        self.env["JANGADA_ISOLAR_ESCRITA"] = self.env["XDG_CACHE_HOME"]
+        self.env["JANGADA_ISOLAR_ESCRITA"] += ":" + self.env["XDG_CACHE_HOME"]
         self.env["JANGADA_TESTE_REPO"] = str(REPO)
         codigo = r'''import json,os,subprocess
 from pathlib import Path
@@ -1690,7 +1692,10 @@ print(json.dumps({"status":"SUCCESS","response":"dados.txt:1 valor atualizado","
 ''')
         ambiente = {**self.env, "XDG_RUNTIME_DIR": str(runtime), "DBUS_SESSION_BUS_ADDRESS": barramento,
                     "JANGADA_ISOLAR_KEYRING_ITEM": "service=agy-teste",
-                    "JANGADA_ISOLAR_ESCRITA": str(self.tmp)}
+                    "JANGADA_ISOLAR_ESCRITA": str(self.tmp), "JANGADA_SESSAO": "autor"}
+        sessao = Path(self.env["JANGADA_ESTADO"]) / "sessoes/autor"
+        sessao.mkdir(parents=True, mode=0o700)
+        (sessao / "autor.json").write_text('{"sessao": "autor"}')
         p = subprocess.run([str(REPO / "bin/jangada-isolar"), "--provedor", "claude", "--delegar", "agy", "--",
                             str(REPO / "bin/jangada-delegar"), "implementador",
                             "Mudar valor para 2", "--permitir-remoto", "--base", self.base, "--arquivos", "fonte.txt",
@@ -1699,7 +1704,9 @@ print(json.dumps({"status":"SUCCESS","response":"dados.txt:1 valor atualizado","
         self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
         resultado = json.loads(p.stdout)
         self.assertEqual(resultado["estado"], "aguarda_autor", p.stdout)
-        self.assertEqual((Path(resultado["pasta"]) / "arquivos/dados.txt").read_text(),
+        # De dentro, a pasta da sessão aparece em agentes/.
+        pasta = sessao / Path(resultado["pasta"]).relative_to(sessao.parent.parent / "agentes")
+        self.assertEqual((pasta / "arquivos/dados.txt").read_text(),
                          "valor=2\nitem1=ok\nitem2=negado\nbusca=ok\ncriar=negado\n")
 
     def test_base_divergente_e_arquivo_do_autor_alterado(self):

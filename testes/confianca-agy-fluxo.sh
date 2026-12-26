@@ -103,6 +103,9 @@ rodar_tty() {
     FALSO_DIR="$tmp" JANGADA_AGENTE_ESCOLHER=0 \
     script -qec "$(printf '%q ' "$@")" /dev/null >"$tmp/saida" 2>&1
 }
+# A sessão encerrada, com o clone e a cópia protegida no lugar: com o registro
+# de pé, a abertura do mesmo nome é recusada.
+esquecer() { rm -rf "$estado/sessoes/app--t1"; rm -f "$estado/agentes/app--t1.json"; }
 abrir() { rodar "$repo_jangada/bin/jangada-agente" --projeto "$raiz" --agente claude "$@"; }
 so_confianca() { rodar "$repo_jangada/bin/jangada-worktree-preparar" --so-confianca "$@"; }
 confiaveis() { jq -c '.trustedWorkspaces' "$conf_agy"; }
@@ -151,12 +154,14 @@ if command -v script >/dev/null 2>&1 && script -qec true /dev/null >/dev/null 2>
   conferir "caso 2: oferta recusada não abre o agy" test "$(chamadas_agy)" = 0
   conferir "caso 2: oferta recusada não confia em nada" test "$(confiaveis)" = '[]'
   conferir "caso 2: oferta recusada mantém a pendência" grep -q "confiança do agy pendente" "$tmp/saida"
+  esquecer
   rodar_tty s "$repo_jangada/bin/jangada-agente" --projeto "$raiz" --agente claude --nome t1
   conferir "caso 2: aceita a oferta, o agy abre uma vez, na raiz" \
     bash -c '[ "$(cat "$1")" = "$2" ]' _ "$tmp/agy.chamadas" "$raiz"
   conferir "caso 2: agy fechado sem resposta não vale como autorização" test "$(confiaveis)" = '[]'
   conferir "caso 2: pergunta sem resposta mantém a pendência" grep -q "confiança do agy pendente" "$tmp/saida"
   rm -f "$tmp/agy.chamadas"
+  esquecer
   FALSO_AUTORIZA=1 rodar_tty s "$repo_jangada/bin/jangada-agente" --projeto "$raiz" --agente claude --nome t1
   conferir "caso 2: autorizada no agy, a raiz e o worktree ficam confiáveis" \
     jqok -e --arg r "$raiz" --arg w "$wts/t1" '.trustedWorkspaces == [$r, $w]' "$conf_agy"
@@ -178,11 +183,13 @@ conferir "caso 3: guarda o settings.json original" test -f "$conf_agy.jangada-or
 # Caso 4: raiz autorizada depois da criação; o reaproveitamento sincroniza
 # sem copiar, sem rodar .jangada/preparar.sh e sem sobrescrever.
 so_raiz
+esquecer
 abrir --nome t1
 conferir "caso 4: reaproveitamento sincroniza a confiança" \
   jqok -e --arg r "$raiz" --arg w "$wts/t1" '.trustedWorkspaces == [$r, $w]' "$conf_agy"
 conferir "caso 4: sem cópia e sem rodar .jangada/preparar.sh" intacto
 conferir "caso 4: o resto do settings.json fica" jqok -e '.outra == 1' "$conf_agy"
+esquecer
 abrir --nome t1
 conferir "caso 4: repetir não duplica a confiança" \
   jqok -e --arg r "$raiz" --arg w "$wts/t1" '.trustedWorkspaces == [$r, $w]' "$conf_agy"
@@ -323,7 +330,7 @@ copia_protegida local agy
 CAMINHO="$tmp/sem-agy" rodar "$repo_jangada/bin/jangada-agentes" --confianca app--t1
 conferir "caso 12: sem agy, a conferência avisa e não grava" \
   bash -c 'grep -q "agy não instalado" "$1" && [ "$2" = 1 ]' _ "$tmp/saida" "$(jq '.trustedWorkspaces | length' "$conf_agy")"
-rm "$estado/agentes/app--t1.json"
+esquecer
 CAMINHO="$tmp/sem-agy" abrir --nome t1 --revisor agy
 conferir "caso 12: sem agy, a abertura segue" \
   bash -c 'grep -q "agy não instalado" "$1" && [ "$2" = 1 ]' _ "$tmp/saida" "$(jq '.trustedWorkspaces | length' "$conf_agy")"

@@ -122,8 +122,7 @@ for p in fotos integracoes; do
     [ "$(stat -c %a "$casa/.local/state/jangada/$p" 2>/dev/null)" = 700 ]
 done
 conferir "caso 1: termina com o comando" [ "$(tail -n1 "$tmp/args")" = true ]
-conferir "caso 1: estado dos agentes gravável" \
-  seguidos --bind "$casa/.local/state/jangada/agentes" "$casa/.local/state/jangada/agentes"
+conferir "caso 1: sem sessão, agentes/ só em memória" seguidos --tmpfs "$casa/.local/state/jangada/agentes" ""
 conferir "caso 1: métricas do validar graváveis" \
   seguidos --bind "$casa/.local/state/jangada/validar.jsonl" "$casa/.local/state/jangada/validar.jsonl"
 conferir "caso 1: histórico de estados gravável" \
@@ -445,7 +444,14 @@ EOF
   conferir "caso 3: config do git não é gravável" roda '! git config --local user.x y'
   conferir "caso 3: arquivo .git do worktree não é gravável" roda '! echo "gitdir: /x" >.git'
   roda "echo x >'$casa/.local/state/jangada/agentes/teste'"
-  conferir "caso 3: estado dos agentes é gravável" test -f "$casa/.local/state/jangada/agentes/teste"
+  conferir "caso 3: sem sessão, o que se grava em agentes/ não chega ao disco" \
+    test ! -e "$casa/.local/state/jangada/agentes/teste"
+  mkdir -p "$casa/.local/state/jangada/agentes"
+  echo '{}' >"$casa/.local/state/jangada/agentes/antiga.json"
+  isolar "$tmp/wt" JANGADA_SESSAO=antiga "$repo_jangada/bin/jangada-isolar" -- \
+    bash -c "echo x >'$casa/.local/state/jangada/agentes/teste'" >/dev/null 2>>"$tmp/isolar.err"
+  conferir "caso 3: estado dos agentes é gravável na sessão antiga" test -f "$casa/.local/state/jangada/agentes/teste"
+  rm -f "$casa/.local/state/jangada/agentes/antiga.json"
   roda "echo x >'$casa/.local/state/jangada/outro'"
   conferir "caso 3: o resto do estado não é gravável" test ! -e "$casa/.local/state/jangada/outro"
   export TMUX=x SSH_AUTH_SOCK=y
