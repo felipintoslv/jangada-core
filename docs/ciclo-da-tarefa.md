@@ -571,15 +571,23 @@ flowchart TD
 
 O `conferir_estado` recusa caracteres de controle, caminhos relativos, ramo
 fora de `agente/NOME`, worktree fora de `JANGADA_WORKTREES` e worktree de
-outro repositório. O estado gravável pelo agente não autoriza operação fora
-da sessão.
+outro repositório. O worktree tem de ser o da sessão pedida: a sessão
+`REPO--NOME` só encerra `REPO/NOME`. Com a cópia protegida em
+`revisoes/SESSAO.json`, `worktree`, `ramo`, `raiz` e `base` do estado têm de
+ser iguais aos dela, com ou sem `--integrar`. A recusa vem antes de qualquer
+alteração, inclusive na sessão do tmux, e diz o campo que divergiu. O estado
+gravável pelo agente não autoriza operação fora da sessão.
+
+Sessão sem cópia protegida (aberta antes de 28/09/2026) encerra com aviso. Se
+ela também não tem worktree, o encerramento não chega ao cadastro do projeto,
+porque nada confere a `raiz`.
 
 Com `--integrar`, uma sessão com ramo próprio é integrada à base por avanço
 rápido, fora do isolamento. O comando não chama o revisor e `--sem-revisao`
 não libera. As etapas, na ordem:
 
-1. O estado da sessão tem de ser igual à cópia protegida em
-   `revisoes/SESSAO.json`. A worktree da tarefa tem de estar limpa, e a
+1. A cópia protegida `revisoes/SESSAO.json` tem de existir, com os campos
+   iguais aos do estado. A worktree da tarefa tem de estar limpa, e a
    cópia principal, na base e sem alterações, inclusive arquivos novos e
    submódulos. A configuração local da cópia principal, com o
    `config.worktree` e o que entra por include, não pode definir chave
@@ -619,7 +627,10 @@ Sem `--integrar`, o encerramento conserva a conferência de alterações
 pendentes e a confirmação humana antes de remover a worktree. O ramo fica.
 Uma confirmação de descarte perde arquivos sem commit: faça cópia antes.
 Chamado de dentro da própria sessão, o `limpar` roda em segundo plano, com
-registro, porque fechar o tmux encerraria o próprio comando.
+registro em `agentes/fim-SESSAO.log`, porque fechar o tmux encerraria o próprio
+comando. O registro é sempre um arquivo novo: o que o agente tiver posto nesse
+nome sai antes. Se não der para criá-lo, ou se `agentes/` for link, o
+encerramento recusa.
 
 O encerramento deixa no estado as pastas do Codex (`codex/SESSAO` e
 `codex/revisao-codex-SESSAO`), as dos provedores (`provedores/PROVEDOR/SESSAO`),

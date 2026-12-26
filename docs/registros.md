@@ -211,7 +211,7 @@ Pasta `$JANGADA_ESTADO/agentes/`. Em 26/09/2026 havia 41 arquivos.
 | `avaliacao-SESSAO-rN.md` | 2 | 21/09 | antigo `bin/jangada-par` (avaliação do Claude sobre o parecer, não é revisão) | ninguém |
 | `revisao-SESSAO-rN.log` | 5 | 20/09 a 21/09 | antigo `bin/jangada-par` (erro do agy, vários vazios) | ninguém |
 | `revisao-claude-*.md` | 1 | 22/09 | revisão feita à mão | ninguém |
-| `fim-SESSAO.log` | 2 | 22/09 e 25/09 | `bin/jangada-agente-fim:271` (saída do encerramento pela própria sessão) | sobrescrito no próximo fim da mesma sessão |
+| `fim-SESSAO.log` | 2 | 22/09 e 25/09 | `em_separado` em `bin/jangada-agente-fim` (saída do encerramento pela própria sessão); desde 25/12/2026, arquivo novo com modo 0600, sem seguir link nem reaproveitar o que estava ali | substituído no próximo fim da mesma sessão |
 
 - **Primeira linha:** `STATUS: APROVADO` ou `STATUS: REVISAR`. O
   `jangada-validar` lê só a primeira linha não vazia, para um apontamento
@@ -288,6 +288,9 @@ O `jangada-isolar` a oculta, então o agente isolado não lê nem grava ali.
   (`ROTULO#fora-N`), sem somá-las às taxas das rodadas da sessão.
 - Sessão aberta antes de 28/09/2026 não tem a cópia `SESSAO.json`; o
   `jangada-validar` avisa que base, tarefa e revisor vêm do estado gravável.
+- Desde 25/12/2026, todo `jangada-agente-fim` compara o registro com a cópia
+  (seção 4). Cópia que é link, FIFO, ilegível ou de outra sessão, e
+  `revisoes/` que não é pasta, fazem o encerramento recusar.
 - Sessão aberta com `--sem-isolar` alcança esta pasta: nela a revisão de fora
   não protege nada.
 - **De onde vêm as rodadas:** desde 17/10/2026, o agente isolado pede a
@@ -534,7 +537,17 @@ as regras dele (seção 14); com política que não confere, a sessão não abre
   o estado cujo `ramo` não seja `agente/NOME`, cujo `worktree` não seja
   `$JANGADA_WORKTREES/REPO/NOME` (sem link simbólico e registrado como
   worktree da `raiz`, com o mesmo diretório git comum), cuja `raiz` não seja
-  a raiz de um repositório ou cuja `base` não seja nome de ramo. O
+  a raiz de um repositório ou cuja `base` não seja nome de ramo. Desde
+  25/12/2026, recusa também:
+  - o `worktree` de outra sessão: `REPO--NOME`, tirado do caminho, tem de ser
+    o nome da sessão pedida;
+  - `worktree`, `ramo`, `raiz` ou `base` diferentes dos de
+    `revisoes/SESSAO.json`, com ou sem worktree. Campo ausente, nulo e vazio
+    são o mesmo valor. A mensagem diz o campo e os dois arquivos.
+
+  A `execucao` que encerra o vínculo no cadastro do projeto sai da cópia. Sem
+  cópia, o encerramento avisa; se a sessão também não tem worktree, a `raiz`
+  não é passada ao `jangada-projeto`, e a execução fica aberta no cadastro. O
   `--limpar-concluidos` de `bin/jangada-agentes` mostra as sessões marcadas
   como `concluido` e só encerra depois de confirmação.
 - `comando` e `isolar` são só para consulta. A pasta `agentes/` é gravável
