@@ -314,6 +314,8 @@ class SemModo(Teste):
             'limite': (('claude', 'agy'), {}, [
                 lambda m: m.responder('talvez'), lambda m: m.rodar(), lambda m: m.rodar(JANGADA_VALIDAR_RODADAS='1')]),
             'sem verificação local': (('claude', 'agy'), {}, [lambda m: m.rodar('--pular-local')]),
+            'verificação local que falha': (('claude', 'agy'), {}, [
+                lambda m: m.rodar(JANGADA_VALIDAR_EM_CURSO='1'), lambda m: m.rodar('--metricas')]),
             'fora de sessão': (('claude', 'agy'), {}, [lambda m: m.rodar(JANGADA_SESSAO=None)]),
             'sem cópia': (('claude', 'agy'), {}, [lambda m: m.copia.unlink(), lambda m: m.rodar()]),
             'marca do provedor único não é lida': (('claude', 'agy'), {}, [marcar, lambda m: m.rodar()]),
@@ -413,6 +415,7 @@ class ComModo(Teste):
                 linha, = m.linhas()
                 self.assertEqual((linha['resultado'], linha['independente'], linha['etapa']),
                                  (UNICO.lower(), False, 'revisor'))
+                self.assertIs(linha['provedor_unico'], True)
                 self.assertIn('tokens_revisor', linha)
                 self.assertEqual(m.registro(), f'r1: {UNICO} ({provedor})')
                 self.assertEqual((m.tmp / 'gancho').read_text(), f'app--t {UNICO}\n')
@@ -728,6 +731,55 @@ class ComModo(Teste):
         self.assertEqual(m.rodar(JANGADA_VALIDAR_DIFF_MAX='10'), 1)
         self.assertNotIn('--revisor', m.erros)
         self.assertEqual(m.clientes(), [])
+
+    def test_toda_linha_diz_o_modo_e_nenhum_leitor_a_conta_como_independente(self):
+        """Sessão encerrada, sem a cópia: só a linha diz de quem é a rodada."""
+        def ruim(m):
+            m.responder('STATUS: REVISAR\n1. arquivo.txt:1: erro')
+            return m.rodar()
+
+        def falhar(m):
+            (m.tmp / 'falha-agy').touch()
+            return m.rodar()
+
+        def limitar(m):
+            ruim(m)
+            (m.revisoes / 'validar.jsonl').unlink()
+            return m.rodar(JANGADA_VALIDAR_RODADAS='1')
+        casos = {('revisar', 'revisor'): (ruim, 3), ('erro', 'revisor'): (falhar, 1), ('limite', ''): (limitar, 4),
+                 ('revisar', 'local'): (lambda m: m.rodar(JANGADA_VALIDAR_EM_CURSO='1'), 3)}
+
+        def caso(resultado, etapa):
+            passo, codigo = casos[resultado, etapa]
+            m = self.unico()
+            # O registro do agente nega o modo; quem decide é a cópia.
+            registro = m.estado / 'agentes/app--t.json'
+            registro.write_text(json.dumps({**json.loads(registro.read_text()), 'modo_unico': None, 'provedor_unico': False}))
+            self.assertEqual(passo(m), codigo, m.erros)
+            linha, = m.linhas()
+            self.assertEqual((linha['resultado'], linha['etapa'], linha['provedor_unico']), (resultado, etapa, True))
+            m.copia.unlink()
+            registro.unlink()
+            (m.estado / 'consumo-tarefas.jsonl').write_text(json.dumps(dict(sessao='app--t', execucao='exe-1')) + '\n')
+            r = subprocess.run([sys.executable, str(m.nucleo / 'orquestracao/indicadores.py'), '--json', '--estado',
+                                str(m.estado)], capture_output=True, text=True, check=True, env=m.env)
+            dados = json.loads(r.stdout)
+            com_parecer = (resultado, etapa) == ('revisar', 'revisor')
+            self.assertEqual([x.get('provedor_unico') for x in dados['revisores']], [True] * com_parecer)
+            tarefa, = dados['tarefas']
+            self.assertEqual((tarefa['provedor_unico'], tarefa['rodadas']), (True, int(com_parecer)))
+            self.assertEqual(m.rodar('--rodadas-json', 'app--t', comando='jangada-agentes'), 0, m.erros)
+            self.assertEqual([x.get('provedor_unico') for x in json.loads(m.saida)['rodadas']], [True] * com_parecer)
+            # Com uma revisão independente do mesmo revisor, as duas contas não se misturam.
+            with open(m.revisoes / 'validar.jsonl', 'a') as f:
+                f.write(json.dumps(dict(projeto='app', rotulo='app--u', rodada=1, etapa='revisor', resultado='aprovado',
+                                        revisor='agy', modelo='', itens=0, segundos=5)) + '\n')
+            self.assertEqual(m.rodar('--metricas', JANGADA_SESSAO=None), 0, m.erros)
+            self.assertIn('  agy: 1 revisão(ões), 100% aprovadas, 5 s em média, - apontamento(s) por REVISAR\n', m.saida)
+            self.assertEqual(m.saida.count('só do próprio provedor, sem revisão independente: 0 aprovada(s) por ele'),
+                             int(etapa == 'revisor'))
+        for _, erro in em_paralelo(caso, list(casos)):
+            self.assertIsNone(erro)
 
     def test_leitores_contam_a_rodada_sem_aprovacao_independente(self):
         m = self.unico()

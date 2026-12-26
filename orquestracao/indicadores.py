@@ -50,10 +50,10 @@ def rodada_valida(registro):
     return registro.get('etapa') == 'revisor' and registro.get('resultado') in COM_PARECER
 
 
-def chave_sessao(registro):
-    """(sessão, execução) da rodada, ou None se o registro não traz textos."""
-    sessao, execucao = registro.get('rotulo'), registro.get('execucao')
-    return (sessao, execucao) if isinstance(sessao, str) and (execucao is None or isinstance(execucao, str)) else None
+def rodada_unica(registro):
+    """A linha é de sessão de um provedor só: o jangada-validar grava o campo em
+    todas. O resultado vale por si na linha do agente que omite o campo."""
+    return registro.get('provedor_unico') is True or registro.get('resultado') == UNICO
 
 
 def carregar(estado, projeto, desde):
@@ -63,10 +63,6 @@ def carregar(estado, projeto, desde):
     validacoes = [dict(x, origem='sessao') for x in linhas(estado / 'validar.jsonl')]
     validacoes += [dict(x, origem='protegida') for x in linhas(estado / 'revisoes' / 'validar.jsonl')]
     delegacoes = list(linhas(estado / 'delegacoes.jsonl'))
-    # O modo é fixado na abertura: uma aprovação dessas diz de quem são todas as
-    # rodadas da sessão. A linha que o agente grava só fala por si.
-    unicas = {chave_sessao(x) for x in validacoes
-              if x['origem'] == 'protegida' and rodada_valida(x) and x['resultado'] == UNICO} - {None}
     if desde:
         consumos = [x for x in consumos if isinstance(x.get('fim'), str) and x['fim'][:10] >= desde]
         validacoes = [x for x in validacoes if isinstance(x.get('data'), str) and x['data'][:10] >= desde]
@@ -75,7 +71,7 @@ def carregar(estado, projeto, desde):
         consumos = [x for x in consumos if x.get('projeto') == projeto]
         validacoes = [x for x in validacoes if x.get('projeto') == projeto]
         delegacoes = [x for x in delegacoes if x.get('projeto') == projeto]
-    return consumos, validacoes, delegacoes, unicas
+    return consumos, validacoes, delegacoes
 
 
 def montar(estado, projeto='', desde=''):
@@ -85,24 +81,23 @@ def montar(estado, projeto='', desde=''):
 def montar_com_datas(estado, projeto='', desde=''):
     """Devolve também a data mais recente de cada tarefa, na ordem de `tarefas`."""
     estado = Path(estado)
-    consumos, validacoes, delegacoes, unicas = carregar(estado, projeto, desde)
+    consumos, validacoes, delegacoes = carregar(estado, projeto, desde)
     por_chave = {}
     for c in consumos:
         chave = (c.get('sessao'), c.get('execucao'))
         por_chave[chave] = c
-    def copia_aberta(sessao, execucao):
-        """Cópia protegida da sessão aberta nessa execução, ou {}."""
+    def sessao_aberta(sessao, execucao):
         if not isinstance(sessao, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', sessao) or sessao in {'.', '..'}:
-            return {}
+            return False
         copia = estado / 'revisoes' / f'{sessao}.json'
         try:
             if not stat.S_ISREG(copia.lstat().st_mode):
-                return {}
+                return False
             with copia.open(encoding='utf-8', errors='replace') as f:
                 d = json.load(f)
-            return d if isinstance(d, dict) and d.get('sessao') == sessao and d.get('execucao') == execucao else {}
+            return isinstance(d, dict) and d.get('sessao') == sessao and d.get('execucao') == execucao
         except (OSError, ValueError):
-            return {}
+            return False
 
     for registro in validacoes:
         sessao = registro.get('rotulo')
@@ -112,9 +107,7 @@ def montar_com_datas(estado, projeto='', desde=''):
             continue
         execucao = registro.get('execucao') if isinstance(registro.get('execucao'), str) else None
         chave = (sessao, execucao)
-        aberta = copia_aberta(sessao, execucao)
-        if 'modo_unico' in aberta:
-            unicas.add(chave)
+        aberta = sessao_aberta(sessao, execucao)
         motivo = ('tarefa aberta; consumo medido no encerramento' if aberta
                   else 'consumo não registrado no encerramento')
         por_chave.setdefault(chave, dict(sessao=sessao, projeto=None, execucao=execucao, autor=None,
@@ -150,7 +143,8 @@ def montar_com_datas(estado, projeto='', desde=''):
                 tokens_agy=x.get('tokens_agy'))
                 for x in ds], segundos_revisao=sum(x.get('segundos', 0) for x in protegidas
                     if isinstance(x.get('segundos'), (int, float))))
-        if (sessao, execucao) in unicas:
+        # Qualquer linha protegida serve, também a de erro, limite ou verificação local.
+        if any(x.get('origem') == 'protegida' and rodada_unica(x) for x in relacionadas):
             tarefas[f'{sessao}:{execucao or ""}']['provedor_unico'] = True
     grupos = {}
 
@@ -164,7 +158,7 @@ def montar_com_datas(estado, projeto='', desde=''):
         revisor = v.get('revisor') if isinstance(v.get('revisor'), str) else '?'
         modelo = v.get('modelo') if isinstance(v.get('modelo'), str) else '?'
         origem = v.get('origem')
-        unico = v['resultado'] == UNICO or chave_sessao(v) in unicas
+        unico = rodada_unica(v)
         g = grupo(revisor, modelo, origem, unico)
         g['pareceres'] += 1; g['apontamentos'] += inteiro(v.get('itens'))
         r = v.get('resposta')
@@ -247,7 +241,7 @@ def texto(dados, datas, todas=False, limite=10):
                       f"contexto inicial {valor(t['contexto_inicial'])}, rodadas {t['rodadas']}, rodadas sessão {t['rodadas_sessao']}, "
                       f"revisão {t['segundos_revisao']} s"
                       + ('' if not t.get('provedor_unico') else ', ' + (
-                          TEXTO_UNICO if t['ultimo_resultado'] == UNICO else 'revisão só do próprio provedor')))
+                          TEXTO_UNICO if t['ultimo_resultado'] == UNICO else 'sem revisão independente')))
     linhas += texto_revisores('Revisores', [r for r in dados['revisores'] if not r.get('provedor_unico')])
     unicos = [r for r in dados['revisores'] if r.get('provedor_unico')]
     if unicos:

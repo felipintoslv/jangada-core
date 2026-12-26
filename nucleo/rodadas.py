@@ -159,9 +159,12 @@ def rodadas_sessao(raiz, sessao):
             tokens_revisor=tokens_revisor(registro.get('tokens_revisor')),
             # O registro não grava o N do parecer, e horário não prova a associação.
             parecer_origem=None))
-        # A linha do agente fica com o resultado que ele escreveu, sem o texto do Core.
-        if registro['origem'] == 'protegida' and registro['resultado'] == UNICO:
-            rodadas[-1]['resultado_texto'] = TEXTO_UNICO
+        # A linha do agente fica com o resultado que ele escreveu, sem os campos do Core.
+        if registro['origem'] == 'protegida':
+            if registro.get('provedor_unico') is True:
+                rodadas[-1]['provedor_unico'] = True
+            if registro['resultado'] == UNICO:
+                rodadas[-1]['resultado_texto'] = TEXTO_UNICO
     return {'versao': 1, 'sessao': sessao, 'execucao': execucao, 'rodadas': rodadas}
 
 

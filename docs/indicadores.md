@@ -47,11 +47,12 @@ O objeto JSON tem `versao: 1` e três listas:
   terminaram em outro destino. As delegações da tarefa também têm
   `origem: "sessao"`, pois vêm de registro gravável pelo agente.
 
-A sessão é de provedor único se a cópia protegida dela, ainda aberta, traz
-`modo_unico` ou se alguma rodada protegida tem `aprovado_provedor_unico`. A linha do
-`validar.jsonl` gravável pelo agente não muda a conta das outras. Limite: a sessão
-encerrada só com `revisar` perde a cópia, e a linha da rodada não diz o modo; as
-rodadas dela voltam para a conta comum do revisor.
+Quem separa é o campo `provedor_unico` de cada linha do `validar.jsonl`
+([registros](registros.md), seção 1), que continua lá depois de a sessão encerrar. A
+tarefa é marcada se alguma linha protegida dela o traz, mesmo sem parecer (`erro`,
+`limite` ou verificação local). A linha gravável pelo agente só fala por si: não muda
+a tarefa nem a conta das outras. Sem o campo, ela só sai da conta comum se o
+resultado for `aprovado_provedor_unico`.
 
 O medidor usa o último total do Codex e respostas únicas do Claude, identificadas
 por mensagem e pedido. Uma medição ausente retorna tokens e modelo nulos com

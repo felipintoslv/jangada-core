@@ -84,6 +84,7 @@ Cada rodada tem:
 | `apontamentos` | Inteiro do campo `itens`; nulo se inválido |
 | `tokens_revisor` | Objeto com `entrada`, `saida`, `cache_lido` e `total`, cada um inteiro ou nulo; nulo quando a linha não tem o campo, gravado desde 17/10/2026 |
 | `parecer_origem` | Sempre nulo nesta versão; ver abaixo |
+| `provedor_unico` | `true`, só na rodada protegida de sessão de [provedor único](../provedor-unico.md): não é revisão independente, seja qual for o resultado; ausente nas outras |
 | `resultado_texto` | `aprovada só pelo próprio provedor`, só na rodada protegida com `aprovado_provedor_unico`; ausente nas outras |
 
 A fonte é o `validar.jsonl` da [seção 1 dos registros](../registros.md),

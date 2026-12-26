@@ -1132,11 +1132,12 @@ class Avisos(Teste):
             forte = PAR['agy'][1]
             resposta = dict(resposta, resposta=dict(corrigidos=0, rejeitados=1, sem_classificar=0),
                             responde_a=dict(rodada=1, revisor='agy', modelo=forte))
-            linhas += [linha(1, 'revisar', 'agy', forte), linha(2, 'aprovado_provedor_unico', 'agy', forte, **resposta)]
+            linhas += [linha(1, 'revisar', 'agy', forte, provedor_unico=True),
+                       linha(2, 'aprovado_provedor_unico', 'agy', forte, provedor_unico=True, **resposta)]
         else:
             linhas += [linha(1, 'aprovado', 'claude', 'opus')]
         (m.estado / 'revisoes/validar.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in linhas))
-        # O agente diz, no registro dele, que a outra sessão é do modo.
+        # O agente omite o modo na linha dele.
         (m.estado / 'validar.jsonl').write_text(json.dumps(linha(3, 'aprovado', 'codex', 'm')) + '\n')
 
     def indicadores(self, m, *args):
@@ -1148,9 +1149,9 @@ class Avisos(Teste):
         m = self.aberta()
         self.rodadas(m)
         rodadas = [r for r in json.loads(self.consultar(m, '--rodadas-json', 'app--t'))['rodadas'] if r['protegida']]
-        self.assertEqual([(r['resultado'], r.get('resultado_texto')) for r in rodadas],
-                         [('revisar', None), ('aprovado_provedor_unico', self.SO_DELE)])
-        # Encerrada, a sessão não tem mais cópia: a aprovação dela diz de quem são as rodadas.
+        self.assertEqual([(r['resultado'], r['provedor_unico'], r.get('resultado_texto')) for r in rodadas],
+                         [('revisar', True, None), ('aprovado_provedor_unico', True, self.SO_DELE)])
+        # Encerrada, a sessão não tem mais cópia: a linha de cada rodada basta.
         for encerrada in (False, True):
             if encerrada:
                 m.arquivo('copia').unlink()
@@ -1158,24 +1159,25 @@ class Avisos(Teste):
             contas = {(r['revisor'], r['origem'], r.get('provedor_unico', False)):
                       (r['pareceres'], r['procedentes'], r['rejeitados']) for r in dados['revisores']}
             self.assertEqual(contas, {('claude', 'protegida', False): (2, 1, 0), ('agy', 'protegida', True): (2, 0, 1),
-                                      ('codex', 'sessao', True): (1, 0, 0)})
+                                      ('codex', 'sessao', False): (1, 0, 0)})
             self.assertEqual({t['sessao']: t.get('provedor_unico') for t in dados['tarefas']},
                              {'app--t': True, 'app--u': None})
             texto = self.indicadores(m)
             independentes, proprias = texto.split('Revisão só do próprio provedor, fora das contas acima: ')
             self.assertIn('total protegida: 2 pareceres, 1 procedentes, 0 rejeitados, taxa 100% (1 casos)', independentes)
             self.assertNotIn('  agy / ', independentes)
+            self.assertIn('de um provedor só: 1 tarefa(s), 2 rodada(s) sem revisão independente', independentes)
             self.assertIn('total protegida: 2 pareceres, 0 procedentes, 1 rejeitados, taxa 0% (1 casos)', proprias)
             tarefa, = (x for x in independentes.splitlines() if x.startswith('  app--t: '))
             self.assertTrue(tarefa.endswith(', ' + self.SO_DELE), tarefa)
-        # Só com REVISAR, a sessão aberta também fica fora; o filtro de data não muda de quem ela é.
-        m = self.aberta()
-        self.rodadas(m)
+        # Encerrada só com REVISAR.
         arquivo = m.estado / 'revisoes/validar.jsonl'
         arquivo.write_text(''.join(x + '\n' for x in arquivo.read_text().splitlines()[:-1]))
-        self.assertIn('  app--t: ', self.indicadores(m))
-        self.assertIn('revisão só do próprio provedor', self.indicadores(m))
-        self.assertNotIn(self.SO_DELE, self.indicadores(m))
+        texto = self.indicadores(m)
+        tarefa, = (x for x in texto.splitlines() if x.startswith('  app--t: '))
+        self.assertTrue(tarefa.endswith(', sem revisão independente'), tarefa)
+        self.assertNotIn('  agy / ', texto.split('Revisão só do próprio provedor')[0])
+        self.assertNotIn(self.SO_DELE, texto)
 
     def test_agente_que_se_diz_do_modo_nas_rodadas(self):
         """A linha dele não tira a sessão comum das contas nem ganha o texto do Core."""
@@ -1183,13 +1185,16 @@ class Avisos(Teste):
         self.rodadas(m)
         with open(m.estado / 'validar.jsonl') as f:
             propria = json.loads(f.read())
-        propria.update(resultado='aprovado_provedor_unico')
-        (m.estado / 'validar.jsonl').write_text(json.dumps(propria) + '\n')
-        self.assertNotIn('resultado_texto', self.consultar(m, '--rodadas-json', 'app--t'))
-        dados = json.loads(self.indicadores(m, '--json'))
-        conta, = (r for r in dados['revisores'] if r['origem'] == 'protegida')
-        self.assertEqual((conta['pareceres'], 'provedor_unico' in conta), (3, False))
-        self.assertFalse(any('provedor_unico' in t for t in dados['tarefas']))
+        for campos in (dict(resultado='aprovado_provedor_unico'), dict(provedor_unico=True),
+                       dict(resultado='revisar', provedor_unico=True)):
+            (m.estado / 'validar.jsonl').write_text(json.dumps({**propria, **campos}) + '\n')
+            saida = self.consultar(m, '--rodadas-json', 'app--t')
+            self.assertNotIn('resultado_texto', saida)
+            self.assertNotIn('"provedor_unico"', saida)
+            dados = json.loads(self.indicadores(m, '--json'))
+            contas = {r['origem']: (r['pareceres'], 'provedor_unico' in r) for r in dados['revisores']}
+            self.assertEqual(contas, {'protegida': (3, False), 'sessao': (1, True)}, campos)
+            self.assertFalse(any('provedor_unico' in t for t in dados['tarefas']))
 
     def test_sem_modo_saida_igual_a_da_base(self):
         """Os dois Cores leem o mesmo estado: nada do resultado pode mudar."""
