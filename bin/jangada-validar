@@ -162,6 +162,7 @@ fi
 conferir_clone() {
   local rc=0
   jangada_pasta_conferir "$1" "${JANGADA_SESSAO:-}" || rc=$?
+  ((rc)) || jangada_clone_inteiro "$JANGADA_CLONE_PASTA" "$JANGADA_CLONE_RAIZ" || rc=$?
   ((rc == 0 || rc == 2)) || { echo "jangada-validar: $JANGADA_GIT_MOTIVO" >&2; exit 1; }
 }
 
@@ -321,7 +322,7 @@ resumo_subagentes() {
   elif [[ -n "${criada:-}" ]]; then
     desde="$criada"
   elif [[ -n "${ponto:-}" ]]; then
-    desde="$(git -C "$origem_dir" log -1 --format=%cI "$ponto" 2>/dev/null || true)"
+    desde="$(espelho_git log -1 --format=%cI "$ponto" 2>/dev/null || true)"
   fi
   if ! command -v jangada-subagentes >/dev/null 2>&1; then
     ausente=1
@@ -345,15 +346,22 @@ resumo_subagentes() {
 }
 
 dir="$(realpath "${1:-$PWD}")"
-git -C "$dir" rev-parse --show-toplevel >/dev/null 2>&1 \
+jangada_git_seguro -C "$dir" rev-parse --show-toplevel >/dev/null 2>&1 \
   || { echo "jangada-validar: $dir não é um repositório git" >&2; exit 1; }
-dir="$(git -C "$dir" rev-parse --show-toplevel)"
+dir="$(jangada_git_seguro -C "$dir" rev-parse --show-toplevel)"
 conferir_clone "$dir"
 # $dir passa a ser a foto da entrega (congelar); a pasta do agente fica aqui.
 origem_dir="$dir"
+# Da pasta do agente saem só o que existe nela e em mais lugar nenhum: onde fica
+# o .git, o sha do HEAD, a lista do índice e os arquivos. Commits e árvores vão
+# ao espelho por espelhar, e lá se calculam o ponto de partida e a entrega.
+origem_git() { jangada_git_seguro -C "$origem_dir" "$@"; }
+espelho=""
+espelho_git() { jangada_git_seguro -C / --git-dir="$espelho" "$@"; }
 # No worktree de um agente, a pasta tem o nome da tarefa; o repositório vem
 # da pasta .git comum.
-projeto="$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir)"
+comum="$(origem_git rev-parse --path-format=absolute --git-common-dir)"
+projeto="$comum"
 projeto="$(basename "$(dirname "$projeto")")"
 # No clone de uma sessão, o repositório é a raiz da cópia protegida, e a base é
 # a da raiz: o ramo base do clone é do agente, que o move.
@@ -508,28 +516,65 @@ if [[ -n "$pasta_revisor" && -d "$pasta_revisor" && ! -w "$pasta_revisor" ]]; th
 fi
 if [[ -z "$base" ]]; then
   for r in main master; do
-    git -C "${raiz_clone:-$dir}" rev-parse --verify --quiet "refs/heads/$r" >/dev/null && { base="$r"; break; }
+    jangada_git_seguro -C "${raiz_clone:-$dir}" rev-parse --verify --quiet "refs/heads/$r" >/dev/null && { base="$r"; break; }
   done
 fi
-# base_rev: o que se lê como base no repositório da pasta. No clone, o
-# commit da base na raiz, trazido ao clone se ele ainda não o tem.
-base_rev="$base"
+# No clone, a base é a da raiz: o ramo base do clone é do agente, que o move.
+base_sha=""
 if [[ -n "$raiz_clone" && -n "$base" ]]; then
-  base_rev="$(jangada_git_seguro -C "$raiz_clone" rev-parse --verify --quiet "refs/heads/$base^{commit}")" \
+  base_sha="$(jangada_git_seguro -C "$raiz_clone" rev-parse --verify --quiet "refs/heads/$base^{commit}")" \
     || { echo "jangada-validar: a base $base não existe em $raiz_clone" >&2; exit 1; }
-  git -C "$dir" cat-file -e "$base_rev^{commit}" 2>/dev/null \
-    || jangada_git_seguro -C "$dir" -c transfer.fsckObjects=true fetch -q --no-tags "$raiz_clone" "$base_rev" \
-    || { echo "jangada-validar: não foi possível levar a base $base ao clone $dir" >&2; exit 1; }
+elif [[ -n "$base" ]]; then
+  base_sha="$(origem_git rev-parse --verify --quiet "$base^{commit}" || true)"
+fi
+cabeca="$(origem_git rev-parse --verify 'HEAD^{commit}')"
+
+# O agente grava em .git/objects, e o git não reconfere o hash ao ler um objeto
+# solto; grava também refs/replace, info/grafts, shallow e o commit-graph, que
+# trocam a história. A base e o commit do agente passam por um fetch para um
+# espelho em revisoes/, que recalcula cada hash e confere a história inteira.
+# Um espelho por repositório: o do clone é o da raiz, que já tem a história e
+# recebe só o que a entrega traz.
+espelhar() {
+  # O agente pode ter trocado o alternates desde a primeira conferência.
+  conferir_clone "$origem_dir"
+  local comum_base trocas=()
+  comum_base="$(realpath -e -- "$(jangada_git_seguro -C "${raiz_clone:-$origem_dir}" rev-parse --path-format=absolute --git-common-dir)")" \
+    && espelho="$(jangada_espelho "$comum_base")" || return 1
+  chave="$(printf '%s' "$rotulo" | sha256sum | cut -c1-16)"
+  if ! { { [[ -z "$base_sha" ]] || trazer "$comum_base" "$base_sha" base; } && trazer "$comum" "$cabeca" cabeca; }; then
+    if [[ -e "$comum_base/shallow" ]]; then
+      echo "jangada-validar: ${raiz_clone:-$origem_dir} é um repositório raso, e a revisão precisa da história inteira: git -C ${raiz_clone:-$origem_dir} fetch --unshallow" >&2
+    fi
+    echo "jangada-validar: o espelho recusou os objetos da entrega (objeto adulterado ou repositório corrompido)" >&2
+    return 1
+  fi
+  [[ -z "$(origem_git for-each-ref --count=1 refs/replace)" ]] || trocas+=(refs/replace)
+  [[ ! -e "$comum/info/grafts" ]] || trocas+=(info/grafts)
+  [[ ! -e "$comum/shallow" ]] || trocas+=(shallow)
+  if ((${#trocas[@]})); then
+    echo "jangada-validar: aviso: $comum tem ${trocas[*]}, que muda a história que o git mostra ali; a revisão ignora e lê os commits como foram gravados" >&2
+  fi
+}
+# Uso: trazer REPOSITÓRIO SHA NOME. Confere a ref: o fetch que recusa um commit
+# por causa do shallow sai com 0.
+trazer() {
+  local ref="refs/jangada/$chave/$3"
+  espelho_git fetch -q --no-tags --upload-pack "$JANGADA_GIT_ENVIO" "$1" "+$2:$ref" \
+    && [[ "$(espelho_git rev-parse --verify --quiet "$ref")" == "$2" ]]
+}
+if ! espelhar; then
+  echo "jangada-validar: não foi possível congelar a entrega para a revisão" >&2
+  exit 1
 fi
 ponto=""
-[[ -n "$base" ]] && ponto="$(git -C "$dir" merge-base "$base_rev" HEAD 2>/dev/null || true)"
+[[ -n "$base_sha" ]] && ponto="$(espelho_git merge-base "$base_sha" "$cabeca" 2>/dev/null || true)"
 # No próprio ramo base (trabalho direto no repositório, --direto), o merge-base
 # é o HEAD. Aí vale o commit em que a sessão começou, gravado pelo
 # jangada-agente, para os commits do agente entrarem na revisão; sem ele, só o
 # que está sem commit.
-cabeca="$(git -C "$dir" rev-parse HEAD)"
 if [[ -z "$ponto" || "$ponto" == "$cabeca" ]] && [[ -n "$inicio" ]] \
-   && git -C "$dir" merge-base --is-ancestor "$inicio" HEAD 2>/dev/null; then
+   && espelho_git merge-base --is-ancestor "$inicio" "$cabeca" 2>/dev/null; then
   ponto="$inicio"
 fi
 [[ -n "$ponto" ]] || ponto="$cabeca"
@@ -552,11 +597,11 @@ if ((fora)) && [[ -f "$arq_aprovado" ]]; then
   fi
   [[ "$aprovado_num" =~ ^[0-9]+$ ]] || aprovado_num=0
   if [[ "$aprovado_estado" != sujo && -n "$aprovado_commit" ]] \
-     && [[ "$(jq -r '.candidate_tree' "$arq_aprovado")" == "$(git -C "$dir" rev-parse --verify "$aprovado_commit^{tree}" 2>/dev/null)" ]] \
-     && [[ "$(jq -r '.base_sha' "$arq_aprovado")" == "$(git -C "$dir" rev-parse --verify "${base_rev:-HEAD}^{commit}" 2>/dev/null)" ]] \
-     && git -C "$dir" merge-base --is-ancestor "$ponto" "$aprovado_commit" 2>/dev/null \
-     && git -C "$dir" merge-base --is-ancestor "$aprovado_commit" HEAD 2>/dev/null; then
-    ponto="$(git -C "$dir" rev-parse "$aprovado_commit")"
+     && [[ "$(jq -r '.candidate_tree' "$arq_aprovado")" == "$(espelho_git rev-parse --verify "$aprovado_commit^{tree}" 2>/dev/null)" ]] \
+     && [[ "$(jq -r '.base_sha' "$arq_aprovado")" == "${base_sha:-$cabeca}" ]] \
+     && espelho_git merge-base --is-ancestor "$ponto" "$aprovado_commit" 2>/dev/null \
+     && espelho_git merge-base --is-ancestor "$aprovado_commit" "$cabeca" 2>/dev/null; then
+    ponto="$(espelho_git rev-parse "$aprovado_commit")"
   else
     aprovado_num=0
   fi
@@ -565,10 +610,7 @@ fi
 # A revisão não lê a pasta do agente, que ele altera enquanto o revisor
 # trabalha. A entrega vira um commit candidato (o HEAD, ou um commit sem ramo
 # com as alterações sem commit e os arquivos novos) e é extraída numa foto;
-# diff, portão local e revisor leem só a foto. Fora do isolamento, os objetos
-# passam antes por um fetch para um espelho em revisoes/: o agente grava em
-# .git/objects, o git não reconfere o hash ao ler um objeto solto, e o fetch
-# recalcula o hash de cada objeto que traz.
+# diff, portão local e revisor leem só a foto, cujos objetos são os do espelho.
 foto=""; foto_exec=""
 # shellcheck disable=SC2329  # chamada pelo trap
 limpar_fotos() {
@@ -576,66 +618,86 @@ limpar_fotos() {
   [[ -z "$foto_exec" ]] || rm -rf "$foto_exec"
 }
 trap limpar_fotos EXIT
+# git na pasta do agente, com um índice temporário e gravando no espelho: o
+# conteúdo dos arquivos é lido e resumido aqui, sem passar por .git/objects. A
+# configuração e os atributos do repositório valem, porque dizem como o arquivo
+# vira blob. Sem o sparse-checkout, o add não pula arquivo fora do cone.
+pasta_git() {
+  GIT_INDEX_FILE="$indice/indice" GIT_OBJECT_DIRECTORY="$espelho/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES='' \
+    jangada_git_seguro -C "$origem_dir" -c core.sparseCheckout=false "$@"
+}
+# Monta em $indice/indice o índice do agente só com modo, blob e caminho: o que
+# ele pôs com git add conta como rastreado. Ficam para trás as marcas
+# assume-unchanged e skip-worktree, os tempos e as extensões (árvores prontas,
+# arquivos novos já vistos), que fariam o git dar por igual o arquivo mudado.
+copiar_indice() {
+  local marcados
+  if [[ ! -e "$(origem_git rev-parse --path-format=absolute --git-path index)" ]]; then
+    pasta_git read-tree "$cabeca"
+    return
+  fi
+  # O arquivo que o sparse-checkout deixou fora da pasta não foi apagado.
+  origem_git ls-files -s -z >"$indice/lista" \
+    && pasta_git update-index -z --index-info <"$indice/lista" \
+    && pasta_git update-index -z --skip-worktree --stdin < <(jangada_indice_marcas "$origem_dir" ausentes) || return 1
+  marcados="$(jangada_indice_marcas "$origem_dir" | tr '\0' ' ' | tr -d '\000-\037\177' | head -c 300)"
+  if [[ -n "$marcados" ]]; then
+    echo "jangada-validar: aviso: marca assume-unchanged ou skip-worktree no índice, que a revisão ignora: $marcados" >&2
+  fi
+}
+# Arquivo igual ao que o checkout do blob do índice grava não mudou, mesmo que o
+# add dê outro blob: é o que acontece com CRLF gravado antes do atributo text.
+# Sem os tempos do índice, ele apareceria como alterado. Lista em $indice/iguais
+# as linhas do índice a repor depois de cada add.
+achar_iguais() {
+  local linha arq
+  : >"$indice/iguais"
+  while IFS= read -r -d '' linha; do
+    arq="${linha#*$'\t'}"
+    [[ "$linha" == 100* && -f "$origem_dir/$arq" && ! -L "$origem_dir/$arq" ]] || continue
+    linha="${linha%%$'\t'*}"
+    [[ "$linha" == *" 0" ]] || continue
+    linha="${linha% 0}"
+    if pasta_git cat-file --filters --path="$arq" "${linha#* }" >"$indice/blob" 2>/dev/null \
+       && cmp -s "$indice/blob" "$origem_dir/$arq"; then
+      printf '%s 0\t%s\0' "$linha" "$arq" >>"$indice/iguais"
+    fi
+  done < <(LC_ALL=C comm -z -23 <(LC_ALL=C sort -z "$indice/lista") <(pasta_git ls-files -s -z | LC_ALL=C sort -z))
+}
+arvore_do_indice() { pasta_git update-index -z --index-info <"$indice/iguais" && pasta_git write-tree; }
+# Identidade e data fixas: o candidato depende só da árvore e do pai.
+commit_da_arvore() (
+  export GIT_AUTHOR_NAME=jangada GIT_AUTHOR_EMAIL=jangada@localhost GIT_AUTHOR_DATE='@0 +0000' \
+    GIT_COMMITTER_NAME=jangada GIT_COMMITTER_EMAIL=jangada@localhost GIT_COMMITTER_DATE='@0 +0000'
+  espelho_git commit-tree "$1" -p "$cabeca" -m "candidato do jangada-validar"
+)
 congelar() {
-  # O agente pode ter trocado o alternates desde a primeira conferência.
-  conferir_clone "$origem_dir"
-  local indice comum chave arvore_rastreados rastreados fotos
-  # Identidade e data fixas: o candidato depende só da árvore e do pai.
-  local -a fixo=(env GIT_AUTHOR_NAME=jangada GIT_AUTHOR_EMAIL=jangada@localhost
-    GIT_COMMITTER_NAME=jangada GIT_COMMITTER_EMAIL=jangada@localhost
-    GIT_AUTHOR_DATE='@0 +0000' GIT_COMMITTER_DATE='@0 +0000')
-  comum="$(git -C "$origem_dir" rev-parse --path-format=absolute --git-common-dir)"
-  indice="$(mktemp -d)"
-  # Parte do índice do agente: o que ele pôs com git add conta como rastreado.
-  cp "$(git -C "$origem_dir" rev-parse --path-format=absolute --git-path index)" "$indice/indice" 2>/dev/null \
-    || GIT_INDEX_FILE="$indice/indice" git -C "$origem_dir" read-tree HEAD || { rm -rf "$indice"; return 1; }
-  arvore_rastreados="$(export GIT_INDEX_FILE="$indice/indice"
-    git -C "$origem_dir" add -u && git -C "$origem_dir" write-tree)" \
-    && arvore_candidato="$(export GIT_INDEX_FILE="$indice/indice"
-    git -C "$origem_dir" add -A && git -C "$origem_dir" write-tree)" \
-    || { rm -rf "$indice"; return 1; }
+  local indice arvore_rastreados rastreados fotos rc=0
+  indice="$(mktemp -d)" || return 1
+  : >"$indice/lista"; : >"$indice/iguais"
+  { copiar_indice && pasta_git add -u && achar_iguais && arvore_rastreados="$(arvore_do_indice)" \
+      && pasta_git add -A && arvore_candidato="$(arvore_do_indice)"; } || rc=1
   rm -rf "$indice"
+  ((!rc)) || return 1
   limpo=sujo; candidato="$cabeca"; rastreados="$cabeca"
-  if [[ "$arvore_candidato" == "$(git -C "$origem_dir" rev-parse "$cabeca^{tree}")" ]]; then
+  if [[ "$arvore_candidato" == "$(espelho_git rev-parse "$cabeca^{tree}")" ]]; then
     limpo=limpo
   else
-    candidato="$("${fixo[@]}" git -C "$origem_dir" commit-tree "$arvore_candidato" -p "$cabeca" -m "candidato do jangada-validar")" \
-      && rastreados="$("${fixo[@]}" git -C "$origem_dir" commit-tree "$arvore_rastreados" -p "$cabeca" -m "candidato do jangada-validar")" \
-      || return 1
+    candidato="$(commit_da_arvore "$arvore_candidato")" && rastreados="$(commit_da_arvore "$arvore_rastreados")" || return 1
   fi
-  base_sha=""
-  [[ -z "$base" ]] || base_sha="$(git -C "$origem_dir" rev-parse --verify --quiet "$base_rev^{commit}" || true)"
-
-  local objetos="$comum/objects"
-  if ((fora)); then
-    local espelho
-    # Um espelho por repositório: o do clone é o da raiz, que já tem a
-    # história e recebe só o que a entrega traz de novo.
-    if [[ -n "$raiz_clone" ]]; then
-      espelho="$(jangada_espelho "$(realpath -e -- "$(jangada_git_seguro -C "$raiz_clone" rev-parse --path-format=absolute --git-common-dir)")")" || return 1
-    else
-      espelho="$(jangada_espelho "$comum")" || return 1
-    fi
-    chave="$(printf '%s' "$rotulo" | sha256sum | cut -c1-16)"
-    git -C / --git-dir="$espelho" fetch -q --no-tags "$comum" \
-      "+$candidato:refs/jangada/$chave/candidato" "+$rastreados:refs/jangada/$chave/rastreados" \
-      ${base_sha:+"+$base_sha:refs/jangada/$chave/base"} \
-      || { echo "jangada-validar: o espelho recusou os objetos da entrega (objeto adulterado ou repositório corrompido)" >&2; return 1; }
-    # Uma rodada posterior troca a ref operacional. As refs por conteúdo
-    # mantêm os candidatos e bases anteriores recuperáveis mesmo após gc.
-    git -C / --git-dir="$espelho" update-ref "refs/jangada/historico/$candidato" "$candidato" || return 1
-    [[ -z "$base_sha" ]] || git -C / --git-dir="$espelho" update-ref "refs/jangada/historico/$base_sha" "$base_sha" || return 1
-    objetos="$espelho/objects"
-    # Fora de revisoes/: a foto leva os links versionados da entrega, e o
-    # jangada-isolar recusa lançamento com link dentro de revisoes/.
-    fotos="$(python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" pasta-entrega "$JANGADA_ESTADO" fotos)" \
-      && foto="$(mktemp -d "$fotos/XXXXXX")" || return 1
-  else
-    foto="$(mktemp -d)" || return 1
-  fi
+  # Uma rodada posterior troca as refs operacionais. As refs por conteúdo
+  # mantêm os candidatos e bases anteriores recuperáveis mesmo após gc.
+  espelho_git update-ref "refs/jangada/$chave/candidato" "$candidato" \
+    && espelho_git update-ref "refs/jangada/$chave/rastreados" "$rastreados" \
+    && espelho_git update-ref "refs/jangada/historico/$candidato" "$candidato" || return 1
+  [[ -z "$base_sha" ]] || espelho_git update-ref "refs/jangada/historico/$base_sha" "$base_sha" || return 1
+  # Fora de revisoes/: a foto leva os links versionados da entrega, e o
+  # jangada-isolar recusa lançamento com link dentro de revisoes/.
+  fotos="$(python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" pasta-entrega "$JANGADA_ESTADO" fotos)" \
+    && foto="$(mktemp -d "$fotos/XXXXXX")" || return 1
   git -C / init -q -b foto --template= "$foto" || return 1
   mkdir -p "$foto/.git/objects/info"
-  printf '%s\n' "$objetos" >"$foto/.git/objects/info/alternates"
+  printf '%s\n' "$espelho/objects" >"$foto/.git/objects/info/alternates"
   # Sai com HEAD no commit do agente, índice nos arquivos rastreados e a
   # pasta com tudo: o diff contra a base e a lista de arquivos novos saem
   # como sairiam da pasta do agente.
