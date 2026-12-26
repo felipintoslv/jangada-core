@@ -14,6 +14,7 @@ Saída: 0 feito; 1 recusado; 2 uso errado.
 
 import argparse
 from datetime import datetime
+import errno
 import fcntl
 import hashlib
 import json
@@ -403,14 +404,33 @@ def listar(estado, sessao, pendentes, em_json):
         print('nenhuma pergunta ' + ('aberta' if pendentes else 'registrada') + f' na sessão {sessao}')
 
 
-def ler_arquivo(caminho):
-    """Texto de um arquivo regular que não passa por link.
+def abrir_sem_link(caminho):
+    """Abre CAMINHO a partir de /, um componente por vez, sem seguir link.
 
-    O arquivo pode estar na pasta que o autor grava: um link posto ali levaria à
-    resposta um arquivo que ele não alcança."""
-    caminho = os.path.abspath(caminho)
-    exigir(os.path.realpath(caminho) == caminho, 'o arquivo da resposta passa por link; use o caminho real')
-    fd = os.open(caminho, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    O arquivo pode estar na pasta que o autor grava: um link posto em qualquer
+    ponto do caminho, a qualquer momento, levaria à resposta um arquivo que ele
+    não alcança."""
+    exigir('..' not in caminho.split('/'), 'o caminho do arquivo da resposta tem ".."; use o caminho direto')
+    partes = [p for p in os.path.join(os.getcwd(), caminho).split('/') if p not in ('', '.')]
+    exigir(partes, 'o arquivo da resposta não é regular ou tem outra ligação')
+    pasta = os.open('/', PASTA | os.O_PATH)
+    try:
+        for parte in partes[:-1]:
+            proxima = os.open(parte, PASTA | os.O_PATH, dir_fd=pasta)
+            os.close(pasta)
+            pasta = proxima
+        return os.open(partes[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=pasta)
+    except OSError as erro:
+        if erro.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise Recusada('o arquivo da resposta passa por link ou por algo que não é pasta; use o caminho real') from None
+        raise
+    finally:
+        os.close(pasta)
+
+
+def ler_arquivo(caminho):
+    """Texto de um arquivo regular que não passa por link."""
+    fd = abrir_sem_link(caminho)
     with os.fdopen(fd, 'rb') as arquivo:
         info = os.fstat(fd)
         exigir(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, 'o arquivo da resposta não é regular ou tem outra ligação')

@@ -244,6 +244,9 @@ grupo_responder() {
   recusa "texto vazio" "vazio" de_fora "$agentes" --responder t --pergunta msg-0001 --mensagem " "
   ln -s "$estado/revisoes/t.json" "$wt/ligado"; head -c 9000 /dev/zero | tr '\0' a >"$t/grande"
   recusa "arquivo que é link" "passa por link" de_fora "$agentes" --responder t --pergunta msg-0001 --arquivo "$wt/ligado"
+  mkdir "$wt/real"; echo x >"$wt/real/a"; ln -s real "$wt/pasta"
+  recusa "arquivo em pasta que é link" "passa por link" de_fora "$agentes" --responder t --pergunta msg-0001 --arquivo "$wt/pasta/a"
+  recusa "arquivo com .. no caminho" 'tem "\.\."' de_fora "$agentes" --responder t --pergunta msg-0001 --arquivo "$wt/real/../real/a"
   recusa "arquivo grande" "passa de 8 KiB" de_fora "$agentes" --responder t --pergunta msg-0001 --arquivo "$t/grande"
   conferir "responder: nenhuma recusa gravou" mensagens 'length == 1'
   for caso in "--responder t" "--responder t --pergunta msg-0001" "--responder t --pergunta msg-0001 --mensagem a --arquivo b" \
@@ -576,6 +579,48 @@ def caso_cadeia():
     yield 'cadeia: agente de ambiente ilegível é achado sem ele', msg.agentes_da_cadeia(str(proc)) == [('codex', None)]
 
 
+def recusado(funcao, *args):
+    try:
+        funcao(*args)
+        return ''
+    except msg.Recusada as erro:
+        return str(erro)
+
+
+def caso_arquivo():
+    # A pasta do meio vira link depois que a abertura já começou a descer.
+    base = pathlib.Path(os.path.realpath(tmp)) / 'arquivo'
+    for pasta, texto in (('autor/meio', 'do autor'), ('fora', 'segredo')):
+        (base / pasta).mkdir(parents=True)
+        (base / pasta / 'a').write_text(texto)
+    alvo, abrir = str(base / 'autor/meio/a'), os.open
+    yield 'arquivo: caminho sem link é lido', msg.ler_arquivo(alvo) == 'do autor'
+
+    def trocar(antes_de):
+        def aberto(parte, *args, **opcoes):
+            if parte == antes_de and not (base / 'autor/meio').is_symlink():
+                (base / 'autor/meio').rename(base / 'autor/velho')
+                (base / 'autor/meio').symlink_to(base / 'fora')
+            return abrir(parte, *args, **opcoes)
+        return aberto
+    os.open = trocar('meio')
+    try:
+        r = recusado(msg.ler_arquivo, alvo)
+    finally:
+        os.open = abrir
+    yield 'arquivo: pasta trocada por link antes de abri-la é recusada', 'passa por link' in r
+    (base / 'autor/meio').unlink()
+    (base / 'autor/velho').rename(base / 'autor/meio')
+    os.open = trocar('a')
+    try:
+        texto = msg.ler_arquivo(alvo)
+    finally:
+        os.open = abrir
+    yield 'arquivo: pasta trocada depois de aberta não muda o arquivo lido', texto == 'do autor'
+    os.mkfifo(base / 'cano')
+    yield 'arquivo: FIFO é recusado sem travar', 'não é regular' in recusado(msg.ler_arquivo, str(base / 'cano'))
+
+
 falhas, trava = [], threading.Lock()
 
 
@@ -590,11 +635,12 @@ def rodar(caso):
         print('\n'.join(linhas), flush=True)
 
 
-# O caso_registro troca o os.write do processo: roda sozinho.
+# Estes trocam funções do os no processo inteiro: rodam sozinhos.
 with concurrent.futures.ThreadPoolExecutor(8) as fila:
-    list(fila.map(rodar, [v for k, v in list(globals().items()) if k.startswith('caso_') and k not in ('caso_registro', 'caso_teto')]))
+    list(fila.map(rodar, [v for k, v in list(globals().items()) if k.startswith('caso_') and k not in ('caso_registro', 'caso_teto', 'caso_arquivo')]))
 rodar(caso_registro)
 rodar(caso_teto)
+rodar(caso_arquivo)
 PY
 }
 
