@@ -912,7 +912,7 @@ class Provedores(unittest.TestCase):
                     catalogo.unlink()
                 resultados = []
                 for isolar, versao in ((base, "base"), (REPO / "bin/jangada-isolar", "nova")):
-                    sessao = f"{versao}-{len(resultados)}-{nome.replace(' ', '-')}"
+                    sessao = f"{versao}-{len(resultados)}-{nome.replace(' ', '-').replace('á', 'a')}"
                     env = {**self.env, "JANGADA_SONDA_ARQUIVOS": json.dumps({k: str(v) for k, v in self.arquivos.items()})}
                     if provedor:
                         env["JANGADA_SESSAO"] = sessao

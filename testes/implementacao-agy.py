@@ -641,6 +641,10 @@ pasta=Path(next(c["pasta"] for c in contas if c["nome"]=="conta2"))
              f"--ro-bind\n/dev/null\n/tmp/.jangada-sem-autoridade\n--bind\n{ref}/agy-principal/sintetica\n{cli}\n"
              f"--ro-bind\n{cli}/bin\n{cli}/bin\n"),
         ]
+        # Registros das outras sessões, ocultos em todo isolamento (25/12/2026).
+        sessoes = "${TMP}/estado/jangada/sessoes"
+        painel = "--tmpfs\n${TMP}/estado/jangada/painel-chave\n"
+        trocas.append((painel, f"--tmpfs\n{sessoes}\n--remount-ro\n{sessoes}\n" + painel))
         # O jangada-isolar só cobre /run/user e os sockets do laço de /run onde
         # eles existem: o esperado depende da máquina que roda o teste.
         trocas.append((trecho_de_run(RUN_DO_CONTRATO), trecho_de_run(run)))
