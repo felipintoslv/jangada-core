@@ -533,11 +533,199 @@ done <<'CASOS'
 1|124|bare com HEAD ruim|mv "$g"/* "$f/"; rm -rf "$g"; echo ruim >"$f/HEAD"
 1|124|subpasta do pai|mkdir "$p/a"; echo "$p/a" >"$caso/alvo"
 1|124|GIT_CEILING_DIRECTORIES na própria pasta|echo ruim >"$g/HEAD"; echo "GIT_CEILING_DIRECTORIES=$f" >"$caso/amb"
+0|0|filho com HEAD ruim e FIFO, pai são|rm "$p/.git/objects/info/alternates"; echo ruim >"$g/HEAD"; mkfifo "$g/objects/info/alternates"
+0|0|filho sem refs e com FIFO no segundo nível, pai são|rm "$p/.git/objects/info/alternates"; rm -rf "$g/refs"; mkdir -p "$caso/o/objects/info"; mkfifo "$caso/o/objects/info/alternates"; echo "$caso/o/objects" >"$g/objects/info/alternates"
+0|0|filho com HEAD ruim e commondir FIFO, pai são|rm "$p/.git/objects/info/alternates"; echo ruim >"$g/HEAD"; mkfifo "$g/commondir"
+1|124|filho com HEAD bom e commondir FIFO, pai são|rm "$p/.git/objects/info/alternates"; mkfifo "$g/commondir"
 1|128|na dúvida: .git arquivo com destino inválido|rm -rf "$g"; echo "gitdir: nada" >"$g"
 1|128|na dúvida: .git arquivo com destino sem refs|mv "$g" "$f/g"; rm -rf "$f/g/refs"; echo "gitdir: g" >"$g"
 1|128|na dúvida: .git arquivo que não é do git|rm -rf "$g"; echo ruim >"$g"
 CASOS
 recolher
+# Limites da conferência, que o git não tem: ele lê estes sem travar.
+while IFS='|' read -r d comando; do
+  r="$(mktemp -d "$tmp/limite.XXXXXX")/r"; repositorio "$r"
+  a="$r/.git/objects/info/alternates" bash -c "$comando"
+  git -C "$r" rev-parse -q --verify HEAD >/dev/null 2>&1; rg=$?
+  bash -c 'source "$1/jangada-config"; jangada_alternates_regular "$2"' _ "$b" "$r" >"$tmp/saida" 2>&1; rc=$?
+  conferir "limite: $d ($rc, git $rg)" test "$rc$rg" = 10
+done <<'CASOS'
+alternates que é pasta|mkdir "$a"
+alternates acima de 64 KiB|seq -f "/nao/existe/%05g/objects" 3000 >"$a"
+mais de mil pastas citadas|seq -f "/n/%g" 1100 >"$a"
+CASOS
+
+# Toda forma de filho e de pai, com o FIFO em cada lugar. A semente é fixa: ela
+# escolhe, em cada caso, a escrita do HEAD e dos caminhos, o .git que leva o
+# FIFO e a subpasta. O git preso é provado, sem depender de prazo: abrir o FIFO para
+# escrita, sem esperar, só dá certo se há alguém parado na leitura dele.
+cat >"$tmp/concordancia.py" <<'PY'
+import collections, concurrent.futures, os, random, shutil, subprocess, sys, threading, time
+base, bin_jangada = sys.argv[1:]
+SEMENTE, TRABALHADORES, ESPERA = 20261226, 8, 20
+modelo = base + "/modelo"
+subprocess.run(["git", "init", "-q", "--template=", "-b", "main", modelo], check=True)
+subprocess.run(["git", "-C", modelo, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+sha = open(modelo + "/.git/refs/heads/main").read().strip()
+
+HEAD_BOM = ["ref: refs/heads/main\n", "ref:refs/heads/main", "ref: \t\r\n refs/heads/nada\n", "ref: " + " " * 200 + "refs/x",
+            sha + "\n", sha.upper(), sha + "lixo", "0" * 64]
+HEAD_RUIM = ["", "ruim\n", "ref: heads/main\n", " ref: refs/heads/main\n", "Ref: refs/heads/main\n", "ref: \vrefs/x\n",
+             "ref: " + " " * 260 + "refs/x", " " + sha, sha[:39] + "\n"]
+# Formas que o git usa, que ele pula e em que ele dá erro: a dúvida da
+# conferência, que pode recusar mesmo com o git respondendo.
+USADAS = "pasta commondir head-link arquivo arquivo-commondir link bare ruim-e-bare".split()
+PULADAS = ("ausente head-ruim head-ausente head-link-ruim head-pasta sem-refs sem-objects objects-sem-acesso refs-sem-acesso "
+           "commondir-para-o-nada vazio link-pendente bare-head-ruim").split()
+DUVIDA = "arquivo-para-o-nada arquivo-head-ruim arquivo-sem-refs arquivo-lixo commondir-vazio".split()
+FORMAS = USADAS + PULADAS + DUVIDA
+FIFOS = ["nenhum"] + [q + "-" + onde for q in ("filho", "pai") for onde in ("alternates", "segundo-nivel", "commondir")]
+
+def escrever(caminho, texto):
+    if os.path.lexists(caminho):
+        os.unlink(caminho)
+    with open(caminho, "w", newline="") as f:
+        f.write(texto)
+
+def montar(d, forma, fifo, r):
+    """Deixa em d a forma pedida, com o FIFO; devolve o caminho dele e o que fechar no fim."""
+    os.makedirs(d, exist_ok=True)
+    g, fechar, lugares = d + "/.git", [], []
+    if forma in ("ausente", "vazio", "link-pendente", "arquivo-para-o-nada", "arquivo-lixo"):
+        if forma == "vazio":
+            os.mkdir(g)
+        elif forma == "link-pendente":
+            os.symlink("nada", g)
+        elif forma != "ausente":
+            escrever(g, "gitdir: nada\n" if forma == "arquivo-para-o-nada" else r.choice(["ruim\n", "", "gitdir:g\n"]))
+        return None, fechar
+    real = g
+    if forma.startswith("arquivo"):
+        real = d + "/g"
+        escrever(g, "gitdir: " + r.choice(["g\n", "g", "g\r\n", "./g/\n", real + "\n"]))
+    elif forma == "link":
+        real = d + "/g"
+        os.symlink("g", g)
+    elif forma.startswith("bare"):
+        real = d
+    shutil.copytree(modelo + "/.git", real, dirs_exist_ok=True)
+    lugares.append(real)
+    if forma == "ruim-e-bare":
+        shutil.copytree(modelo + "/.git", d, dirs_exist_ok=True)
+        lugares.append(d)
+    escrever(real + "/HEAD", r.choice(HEAD_RUIM if "head-ruim" in forma or forma == "ruim-e-bare" else HEAD_BOM))
+    if forma.startswith("head-") and forma != "head-ruim":
+        os.unlink(real + "/HEAD")
+        if forma == "head-pasta":
+            os.mkdir(real + "/HEAD")
+        elif forma != "head-ausente":
+            os.symlink("refs/heads/main" if forma == "head-link" else r.choice(["nada", "./refs/heads/main", real + "/refs/heads/main"]), real + "/HEAD")
+    comum = {}
+    if forma in ("commondir", "arquivo-commondir"):
+        os.mkdir(real + "/k")
+        for nome in ("objects", "refs", "config"):
+            os.rename(real + "/" + nome, real + "/k/" + nome)
+        escrever(real + "/commondir", r.choice(["k\n", "k", "k\r\n", "./k/\n", real + "/k\n"]))
+        comum[real] = real + "/k"
+    elif forma == "commondir-para-o-nada":
+        escrever(real + "/commondir", r.choice(["nada\n", " \n"]))
+    elif forma == "commondir-vazio":
+        escrever(real + "/commondir", r.choice(["", "\n"]))
+    if forma.endswith("sem-refs"):
+        shutil.rmtree(real + "/refs")
+    if forma == "sem-objects":
+        shutil.rmtree(real + "/objects")
+    for nome in ("objects", "refs"):
+        if forma == nome + "-sem-acesso":
+            fechar.append(real + "/" + nome)
+    if not fifo:
+        return None, fechar
+    alvo = r.choice(lugares)
+    if fifo == "commondir":
+        caminho = alvo + "/commondir"
+    else:
+        objetos = comum.get(alvo, alvo) + "/objects"
+        if not os.path.isdir(objetos):
+            return None, fechar
+        caminho = objetos + "/info/alternates"
+        os.makedirs(objetos + "/info", exist_ok=True)
+        if fifo == "segundo-nivel":
+            escrever(caminho, d + "/outro/objects\n")
+            caminho = d + "/outro/objects/info/alternates"
+            os.makedirs(os.path.dirname(caminho))
+    if os.path.lexists(caminho):
+        os.unlink(caminho)
+    os.mkfifo(caminho)
+    return caminho, fechar
+
+def git_prende(pasta, fifos):
+    p = subprocess.Popen(["git", "-C", pasta, "rev-parse", "--git-dir"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    fim = time.monotonic() + ESPERA
+    while p.poll() is None:
+        for f in fifos:
+            try:
+                fd = os.open(f, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError:
+                continue
+            p.kill()
+            p.wait()
+            os.close(fd)
+            return True
+        if time.monotonic() > fim:
+            p.kill()
+            raise RuntimeError("o git não respondeu nem parou no FIFO")
+        time.sleep(0.002)
+    return False
+
+# Um bash por trabalhador, com o jangada-config carregado uma vez.
+local = threading.local()
+def conferencia_recusa(pasta):
+    if not hasattr(local, "p"):
+        local.p = subprocess.Popen(["bash", "-c", """source "$1/jangada-config"
+            while IFS= read -r p; do rc=0; jangada_pasta_conferir "$p" || rc=$?; echo "$rc"; done""", "_", bin_jangada],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    local.p.stdin.write(pasta + "\n")
+    local.p.stdin.flush()
+    return {"1": True, "2": False}[local.p.stdout.readline().strip()]
+
+def caso(numero, filho, pai, fifo):
+    r = random.Random(SEMENTE * 10000 + numero)
+    raiz = "%s/%d" % (base, numero)
+    quem, _, onde = fifo.partition("-")
+    f1, x1 = montar(raiz + "/pai", pai, onde if quem == "pai" else "", r)
+    f2, x2 = montar(raiz + "/pai/filho", filho, onde if quem == "filho" else "", r)
+    pasta = raiz + "/pai/filho" + r.choice(["", "", "/a/b"])
+    os.makedirs(pasta, exist_ok=True)
+    for p in x1 + x2:
+        os.chmod(p, 0o600)
+    prende = git_prende(pasta, [f for f in (f1, f2) if f])
+    recusa = conferencia_recusa(pasta)
+    for p in x1 + x2:
+        os.chmod(p, 0o700)
+    shutil.rmtree(raiz)
+    duvida = filho in DUVIDA or (filho in PULADAS and pai in DUVIDA)
+    if prende == recusa:
+        return "prende e recusa" if prende else "responde e aceita", None
+    if duvida and recusa:
+        return "dúvida: responde e recusa", None
+    return "difere", "filho %s, pai %s, FIFO %s, caso %d: git %s, conferência %s" % (
+        filho, pai, fifo, numero, "prende" if prende else "responde", "recusa" if recusa else "aceita")
+
+casos = [(f, p, x) for f in FORMAS for p in FORMAS for x in FIFOS]
+contagem = collections.Counter()
+with concurrent.futures.ThreadPoolExecutor(TRABALHADORES) as grupo:
+    for resultado, detalhe in grupo.map(lambda c: caso(c[0], *c[1]), enumerate(casos)):
+        contagem[resultado] += 1
+        if detalhe:
+            print(detalhe)
+print("total %d: %s" % (len(casos), "; ".join("%s %d" % c for c in sorted(contagem.items()))))
+# Sem casos dos dois lados, a concordância não provaria nada.
+sys.exit(contagem["difere"] > 0 or min(contagem["prende e recusa"], contagem["responde e aceita"]) < 100)
+PY
+mkdir "$tmp/concordancia"
+timeout 90 python3 -I -B "$tmp/concordancia.py" "$tmp/concordancia" "$b" >"$tmp/saida" 2>&1; rc=$?
+conferir "a conferência e o git concordam em toda forma de pai e filho ($(tail -n 1 "$tmp/saida" | head -c 200))" test "$rc" = 0
+
 # O git também não passa do ponto de montagem.
 if bwrap --bind / / --dev /dev --proc /proc true 2>/dev/null; then
   prende_pai "$tmp/montado"; mkdir "$tmp/montado/disco"
@@ -580,6 +768,14 @@ for comando in isolar mostrar validar projeto sessao restaurar; do
     validar) echo novo >"$f/novo.txt"; texto="revisando 1 arquivo(s)" ;;
   esac
   comando_no_filho "filho válido, FIFO no pai" "$f" "$comando" "$codigo" "$texto"
+done
+# O contrário: o git pula o filho e usa o pai. O jangada-validar o segue; os que
+# abrem sessão recusam pelo dono do .git, como antes, e não pelo FIFO.
+for comando in isolar mostrar validar projeto restaurar; do
+  pai="$casa/projetos/pai-bom-$comando"; repositorio "$pai"; f="$pai/filho"; repositorio "$f"
+  echo ruim >"$f/.git/HEAD"; mkfifo "$f/.git/objects/info/alternates"; echo novo >"$pai/novo.txt"
+  texto="não registra"; [[ "$comando" != validar ]] || texto="arquivo(s)..."
+  comando_no_filho "HEAD ruim e FIFO no filho, pai válido" "$f" "$comando" 1 "$texto"
 done
 recolher
 for comando in isolar mostrar validar projeto restaurar; do
