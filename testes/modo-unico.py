@@ -8,6 +8,8 @@ anota o que receberia. Sem o modo, o comando montado, os registros e o
 conferidos no bwrap de verdade, com credenciais falsas; onde ele não abre, esses
 casos se pulam, e com JANGADA_TESTES_EXIGIR_ISOLAMENTO=1 pular vira falha.
 
+Os avisos das consultas são comparados, sem o modo, com o commit BASE_AVISOS.
+
 Cada caso tem configuração, estado e projeto próprios, e os casos de uma matriz
 rodam em paralelo. JANGADA_TESTES_BASE troca a pasta dos casos reais (/var/tmp),
 que não pode ficar em /tmp.
@@ -32,6 +34,8 @@ REPO = pathlib.Path(__file__).resolve().parents[1]
 EXIGIR = os.environ.get('JANGADA_TESTES_EXIGIR_ISOLAMENTO') == '1'
 # Commit anterior à abertura obedecer ao modo.
 BASE = 'ec73bd5'
+# Commit anterior às consultas mostrarem o modo.
+BASE_AVISOS = 'b3457e6'
 PROVEDORES = ('agy', 'claude', 'codex')
 PAR = {'agy': ('gemini-4-neon-high', 'gemini-4-hydrogen-high'), 'claude': ('sonnet', 'opus'),
        'codex': ('gpt-6-luna', 'gpt-6.1-sol')}
@@ -240,16 +244,16 @@ class Teste(unittest.TestCase):
             arquivo.chmod(0o755)
 
     @classmethod
-    def anterior(cls):
-        """Core do commit BASE, com os mesmos falsos."""
-        pasta = cls.pasta / 'base'
+    def anterior(cls, commit=BASE):
+        """Core do commit, com os mesmos falsos."""
+        pasta = cls.pasta / f'base-{commit}'
         if not pasta.exists():
             try:
-                dados = git('-C', REPO, 'archive', BASE)
+                dados = git('-C', REPO, 'archive', commit)
             except subprocess.CalledProcessError:
                 if EXIGIR:
                     raise
-                raise unittest.SkipTest(f'commit {BASE} indisponível')
+                raise unittest.SkipTest(f'commit {commit} indisponível')
             (pasta / 'core').mkdir(parents=True)
             subprocess.run(['tar', '-x', '-C', str(pasta / 'core')], input=dados, check=True)
             shutil.copytree(pasta / 'core', pasta / 'real', symlinks=True)
@@ -817,6 +821,407 @@ class Restauracao(Teste):
         m.perfil(COMANDO='claude', ARGS='--model opus', DO_PERFIL='certo')
         self.assertEqual(m.restaurar(), 0, m.saida)
         self.assertEqual(m.tmux, limpa)
+
+
+class Avisos(Teste):
+    """O que as consultas mostram da sessão do modo. Todas só leem."""
+
+    SO_DELE = 'aprovada só pelo próprio provedor'
+    DESCONHECIDA = 'provedor único: situação desconhecida'
+    INDEPENDENTE = ('aprovação vale', 'a aceita', 'autorrevisão', 'passou na foto')
+
+    def aberta(self, provedor='agy', modo=True, nucleo=None):
+        m = self.mundo(nucleo)
+        if modo:
+            m.modo(provedor)
+        self.assertEqual(m.abrir('--agente', provedor), 0, m.saida)
+        self.commitar(m, 'agente/t')
+        return m
+
+    def commitar(self, m, ramo):
+        """Commit novo e vazio no ramo do projeto, sem passar pelo clone."""
+        def g(*args):
+            return git('-C', m.raiz, *args, env=m.env).decode().strip()
+        novo = g('commit-tree', '-p', ramo, '-m', 'novo', f'{ramo}^{{tree}}')
+        g('update-ref', f'refs/heads/{ramo}', novo)
+        return novo
+
+    def marcar(self, m, **campos):
+        """A .unico que o jangada-validar gravaria agora, com CAMPOS por cima."""
+        def g(ramo):
+            return git('-C', m.raiz, 'rev-parse', ramo, env=m.env).decode().strip()
+        modo = m.ler('copia')['modo_unico']
+        p = modo['provedor']
+        marca = dict(cabeca=g('agente/t'), num=1, limpo=True, base='main', base_sha=g('main'), ponto=g('main'),
+                     candidate_sha=g('agente/t'), candidate_tree=g('agente/t^{tree}'), reviewer=p, model=PAR[p][1],
+                     author=p, local_verified=True, independent=False, **modo)
+        self.unica(m).write_text(json.dumps({**marca, **campos}))
+        (m.estado / 'revisoes/validacao-app--t-r1.md').write_text('STATUS: APROVADO_PROVEDOR_UNICO\n')
+        return {**marca, **campos}
+
+    @staticmethod
+    def unica(m):
+        return m.estado / 'revisoes/validacao-app--t.unico'
+
+    def consultar(self, m, *args, **env):
+        """Saída da consulta, que não altera nada no estado nem na configuração."""
+        def retrato():
+            return {str(p): (p.lstat().st_mode, p.lstat().st_mtime_ns, p.read_bytes() if p.is_file() else b'')
+                    for pasta in (m.estado, m.config) for p in pasta.rglob('*')}
+        antes = retrato()
+        self.assertEqual(m.rodar('jangada-agentes', *args, **env), 0, m.saida)
+        # O --previa e o --integracao-json já criavam agentes/ na base.
+        depois = {k: v for k, v in retrato().items() if k in antes or not k.endswith('/agentes')}
+        self.assertEqual(depois, antes, args)
+        return m.saida
+
+    def linha(self, m, **env):
+        linha, = self.consultar(m, '--lista', **env).splitlines()
+        return linha.split('\t')
+
+    def na_lista(self, m):
+        sessao, = json.loads(self.consultar(m, '--lista-json'))['sessoes']
+        return sessao.get('provedor_unico')
+
+    def na_previa(self, m):
+        return json.loads(self.consultar(m, '--integracao-json', 'app--t'))
+
+    def conferir(self, m, vale, motivo, texto, marca_atual=False):
+        """A mesma situação na lista, no detalhe e nos dois JSON."""
+        modo = m.ler('copia')['modo_unico']
+        lista, previa, detalhe = self.na_lista(m), self.na_previa(m), self.consultar(m, '--previa', 'app--t')
+        self.assertEqual({k: lista[k] for k in ('provedor', 'ate', 'vale')},
+                         dict(provedor=modo['provedor'], ate=modo['ate'], vale=vale))
+        self.assertIn(motivo, lista['motivo'])
+        self.assertEqual(bool(lista['motivo']), not vale)
+        self.assertEqual(set(lista), {'provedor', 'ate', 'vale', 'motivo'})
+        unico = previa['provedor_unico']
+        self.assertEqual({k: v for k, v in unico.items() if k not in ('marca', 'marca_atual')}, lista)
+        self.assertIs(unico['marca_atual'], marca_atual)
+        # A Central que não conhece o campo novo lê só estes, e mostra "sem marca".
+        self.assertEqual((previa['marca'], previa['marca_atual']), ({}, False))
+        coluna = self.linha(m)[6]
+        self.assertEqual(coluna, detalhe.splitlines()[0])
+        self.assertIn(texto, coluna)
+        self.assertEqual(self.SO_DELE in detalhe, marca_atual)
+        for palavras in self.INDEPENDENTE:
+            self.assertNotIn(palavras, detalhe + json.dumps(previa, ensure_ascii=False))
+        return unico['marca']
+
+    def test_ativo(self):
+        def caso(provedor):
+            m = self.aberta(provedor)
+            fim = time.strftime('%d/%m/%Y %H:%M', time.gmtime(m.ler('copia')['modo_unico']['ate']))
+            self.assertEqual(self.conferir(m, True, '', f'provedor único ({provedor}) até {fim}'), {})
+            self.consultar(m, '--waybar')
+            self.assertIn(f'provedor único ({provedor}) até {fim}', json.loads(m.saida)['tooltip'])
+            self.assertNotIn('\x1f', json.loads(m.saida)['tooltip'])
+            (m.tmp / 'viva').touch()
+            self.assertEqual(self.consultar(m, '--previa', 'app--t'), f'provedor único ({provedor}) até {fim}\n')
+        em_paralelo(caso, [(p,) for p in PROVEDORES])
+
+    def test_modo_que_nao_vale_mais(self):
+        def vencer(m):
+            m.mudar('copia', modo_unico=dict(m.ler('copia')['modo_unico'], ate=int(time.time()) - 60))
+            m.modo('agy', ate=int(time.time()) - 60)
+        situacoes = {
+            'venceu em': vencer,
+            'foi desligado': lambda m: (m.config / 'modos/app.json').unlink(),
+            'foi ligado de novo': lambda m: m.modo('agy', ativacao='c' * 32),
+            'está inválido': lambda m: m.modo('agy', versao=2),
+        }
+
+        def caso(motivo):
+            m = self.aberta()
+            marca = self.marcar(m)
+            self.assertEqual(self.conferir(m, True, '', 'provedor único (agy)', marca_atual=True), marca)
+            situacoes[motivo](m)
+            # A marca continua lá, mas é de um modo que não vale mais.
+            self.assertEqual(self.conferir(m, False, motivo, 'provedor único: não vale mais'), marca)
+            self.assertIn(motivo, self.linha(m)[6])
+        em_paralelo(caso, [(s,) for s in situacoes])
+
+    def test_copia_ilegivel(self):
+        """Só a sessão dela fica desconhecida, e a lista sai inteira."""
+        m = self.aberta()
+        self.assertEqual(m.abrir('--agente', 'agy', nome='u'), 0, m.saida)
+        self.marcar(m)
+        original, copia = m.arquivo('copia').read_text(), m.arquivo('copia')
+        dados = json.loads(original)
+
+        def link():
+            copia.unlink()
+            (m.tmp / 'fora.json').write_text(original)
+            copia.symlink_to(m.tmp / 'fora.json')
+
+        def escrever(texto):
+            return lambda: copia.write_text(texto)
+        for estrago in (escrever('{'), escrever('[]'), escrever('[' * 100000), escrever(''),
+                        escrever(json.dumps(dict(dados, modo_unico=None))), escrever(json.dumps(dict(dados, revisor='codex'))),
+                        escrever(original.rstrip()[:-1] + ', "modo_unico": {}}'), link):
+            estrago()
+            sessoes = {s['nome']: s.get('provedor_unico') for s in json.loads(self.consultar(m, '--lista-json'))['sessoes']}
+            self.assertEqual(set(sessoes), {'app--t', 'app--u'})
+            self.assertTrue(sessoes['app--u']['vale'])
+            ruim = sessoes['app--t']
+            self.assertEqual((ruim['provedor'], ruim['ate'], ruim['vale']), (None, None, None))
+            self.assertIn('não serve', ruim['motivo'])
+            self.assertLessEqual(len(ruim['motivo']), 500)
+            avisos = {c[1]: c[6] for c in (x.split('\t') for x in self.consultar(m, '--lista').splitlines())}
+            self.assertIn(self.DESCONHECIDA, avisos['app--t'])
+            self.assertNotIn('desconhecida', avisos['app--u'])
+            detalhe = self.consultar(m, '--previa', 'app--t')
+            self.assertIn(self.DESCONHECIDA, detalhe)
+            self.assertNotIn(self.SO_DELE, detalhe)
+        # A prévia ainda lê raiz e ramo desta, e a marca não conta.
+        copia.unlink()
+        copia.write_text(json.dumps(dict(dados, revisor='codex')))
+        unico = self.na_previa(m)['provedor_unico']
+        self.assertEqual((unico['vale'], unico['marca_atual']), (None, False))
+        # Pasta protegida trocada por link: ninguém é conhecido, e a lista sai.
+        (m.estado / 'revisoes').rename(m.tmp / 'outra')
+        (m.estado / 'revisoes').symlink_to(m.tmp / 'outra')
+        self.assertEqual([s['provedor_unico']['vale'] for s in json.loads(self.consultar(m, '--lista-json'))['sessoes']],
+                         [None, None])
+
+    def test_marca_atual_e_de_outra_entrega(self):
+        def outra_base(m):
+            self.commitar(m, 'main')
+        mudancas = {
+            'outro commit': lambda m: self.commitar(m, 'agente/t'), 'outra base': outra_base,
+            'ativação anterior': lambda m: self.marcar(m, ativacao='b' * 32),
+            'outro fim': lambda m: self.marcar(m, ate=int(time.time()) + 60),
+            'outro provedor': lambda m: self.marcar(m, provedor='claude'),
+            'outro revisor': lambda m: self.marcar(m, reviewer='claude'),
+            'outro modelo': lambda m: self.marcar(m, model='x'),
+        }
+
+        def caso(nome):
+            m = self.aberta()
+            marca = self.marcar(m)
+            self.assertEqual(self.conferir(m, True, '', 'provedor único (agy)', marca_atual=True), marca)
+            self.assertIn(f"{self.SO_DELE} (commit {marca['candidate_sha'][:12]})", self.consultar(m, '--previa', 'app--t'))
+            mudancas[nome](m)
+            marca = json.loads(self.unica(m).read_text())
+            self.assertEqual(self.conferir(m, True, '', 'provedor único (agy)'), marca)
+            self.assertIn('não é do commit, da base e do modo de agora', self.consultar(m, '--previa', 'app--t'))
+        em_paralelo(caso, [(n,) for n in mudancas])
+
+    def test_marca_malformada_conta_como_ausente(self):
+        m = self.aberta()
+        marca = self.marcar(m)
+        sem_num = {k: v for k, v in marca.items() if k != 'num'}
+        for texto in ('', '{', '[]', '{}', json.dumps(sem_num), json.dumps(dict(marca, extra=1)),
+                      json.dumps(dict(marca, independent=True)), json.dumps(dict(marca, local_verified=False)),
+                      json.dumps(dict(marca, num='1')), json.dumps(marca) * 2):
+            with self.subTest(texto[:200]):
+                self.unica(m).write_text(texto)
+                self.assertEqual(self.conferir(m, True, '', 'provedor único (agy)'), {})
+        self.unica(m).unlink()
+        (m.tmp / 'fora').write_text(json.dumps(marca))
+        self.unica(m).symlink_to(m.tmp / 'fora')
+        self.assertEqual(self.conferir(m, True, '', 'provedor único (agy)'), {})
+
+    def test_forma_da_marca_e_a_do_contrato(self):
+        tabela = json.loads((REPO / 'testes/contratos/registros.json').read_text())['validacao-SESSAO.unico']['campos']
+        r = subprocess.run(['python3', '-B', '-c', 'import json, modos; print(json.dumps({k: v.__name__ for k, v in modos.MARCA.items()}))'],
+                           cwd=REPO / 'nucleo', capture_output=True, text=True, check=True)
+        nomes = {'texto': 'str', 'inteiro': 'int', 'booleano': 'bool'}
+        self.assertEqual(json.loads(r.stdout), {k: nomes[v['tipo'][0]] for k, v in tabela.items()})
+
+    def test_registro_do_agente_nao_liga_nem_desliga(self):
+        """Nem os campos, nem uma marca plantada na pasta que ele grava."""
+        falso = {'provedor': 'claude', 'ate': 9999999999}
+        for modo in (True, False):
+            m = self.aberta(modo=modo)
+            limpa = [self.na_lista(m), self.na_previa(m), self.linha(m)[6:]]
+            pasta = m.arquivo('registro').parent
+            (pasta / 'validacao-app--t.unico').write_text(json.dumps({'independent': True}))
+            for campos in ({'provedor_unico': falso}, {'modo_unico': dict(falso, ativacao='a' * 32)},
+                           {'provedor_unico': None}, {'validacao': 'r1: APROVADO (codex)'}):
+                m.mudar('registro', **campos)
+                self.assertEqual([self.na_lista(m), self.na_previa(m), self.linha(m)[6:]], limpa, campos)
+            m.mudar('registro', 'provedor_unico', 'modo_unico')
+            self.assertEqual([self.na_lista(m), self.na_previa(m), self.linha(m)[6:]], limpa)
+            self.assertEqual(limpa[0] is None, not modo)
+
+    def test_consulta_do_projeto_nao_repassa_o_campo_do_agente(self):
+        m = self.aberta()
+        self.assertIn('provedor_unico', m.ler('registro'))
+        r = subprocess.run(['python3', '-B', '-c', 'import json, sys; sys.path.insert(0, "nucleo"); import consultas; '
+                            'print(json.dumps(consultas.consultar(sys.argv[1])))', str(m.estado)], cwd=REPO,
+                           capture_output=True, text=True, check=True)
+        sessao, = json.loads(r.stdout)['sessoes']
+        self.assertEqual(sessao['sessao'], 'app--t')
+        self.assertNotIn('provedor_unico', sessao)
+
+    def test_no_isolamento_nada_vira_aviso(self):
+        m = self.aberta()
+        self.assertEqual(len(self.linha(m, JANGADA_ISOLADO='1')), 6)
+        self.assertNotIn('provedor_unico', self.consultar(m, '--lista-json', JANGADA_ISOLADO='1'))
+        self.assertNotIn('provedor único', self.consultar(m, '--previa', 'app--t', JANGADA_ISOLADO='1'))
+
+    def test_core_sem_o_modos(self):
+        nucleo = self.pasta / 'sem-modos/core'
+        shutil.copytree(self.novo, nucleo, symlinks=True)
+        self.falsificar(nucleo.parent)
+        for modo in (True, False):
+            m = self.aberta(modo=modo)
+            limpa = self.consultar(m, '--lista'), self.consultar(m, '--previa', 'app--t'), self.na_previa(m)
+            m.nucleo = nucleo
+            m.env.update(JANGADA_CORE_PATH=str(nucleo), PATH=f'{nucleo.parent}/bin:/usr/bin:/bin')
+            (nucleo / 'nucleo/modos.py').unlink(missing_ok=True)
+            if modo:
+                self.assertEqual(self.linha(m)[6], self.DESCONHECIDA)
+                self.assertIsNone(self.na_lista(m)['vale'])
+                self.assertEqual(self.consultar(m, '--previa', 'app--t').splitlines()[0], self.DESCONHECIDA)
+                self.assertIsNone(self.na_previa(m)['provedor_unico']['vale'])
+            else:
+                self.assertEqual((self.consultar(m, '--lista'), self.consultar(m, '--previa', 'app--t'), self.na_previa(m)), limpa)
+
+    def test_lista_nao_abre_um_python_por_sessao(self):
+        m = self.aberta()
+        (m.tmp / 'bin').mkdir()
+        (m.tmp / 'bin/python3').write_text(f'#!/bin/sh\necho x >>{m.tmp}/pythons\nexec /usr/bin/python3 "$@"\n')
+        (m.tmp / 'bin/python3').chmod(0o755)
+
+        def abertos(sessoes):
+            contas = []
+            for forma, trecho in (('--lista', 'provedor único (agy)'), ('--lista-json', 'provedor_unico')):
+                (m.tmp / 'pythons').write_text('')
+                saida = self.consultar(m, forma, PATH=f"{m.tmp}/bin:{m.env['PATH']}")
+                self.assertEqual(saida.count(trecho), sessoes)
+                contas.append((m.tmp / 'pythons').read_text())
+            return contas
+        com_uma = abertos(1)
+        for tipo in ('copia', 'registro'):
+            dados = m.ler(tipo)
+            for i in range(19):
+                arquivo = m.arquivo(tipo, f's{i}')
+                arquivo.parent.mkdir(exist_ok=True, mode=0o700)
+                arquivo.write_text(json.dumps(dict(dados, sessao=f'app--s{i}')))
+        self.assertEqual(abertos(20), com_uma)
+
+    def test_seletor(self):
+        """O fzf recebe o aviso como quarto campo, e nada a mais sem o modo."""
+        for modo in (True, False):
+            m = self.aberta(modo=modo)
+            (m.tmp / 'bin').mkdir()
+            (m.tmp / 'bin/fzf').write_text(f'#!/bin/sh\ncat >{m.tmp}/lido\nexit 130\n')
+            (m.tmp / 'bin/fzf').chmod(0o755)
+            m.rodar('jangada-agentes', PATH=f"{m.tmp}/bin:{m.env['PATH']}")
+            campos = (m.tmp / 'lido').read_text().rstrip('\n').split('\t')
+            self.assertEqual(campos[:3], ['interrompido', 'app--t', str(m.clone)])
+            self.assertEqual(len(campos), 4 if modo else 3)
+            if modo:
+                self.assertIn('provedor único (agy)', campos[3])
+
+    def rodadas(self, m):
+        """Rodadas da execução da sessão, com respostas, e as de outra sem o modo."""
+        exe = m.ler('copia').get('execucao')
+
+        def linha(n, resultado, revisor, modelo, sessao='app--t', execucao=exe, **campos):
+            return dict(data=f'2026-12-26T1{n}:00:00+00:00', projeto='app', rotulo=sessao, rodada=n, etapa='revisor',
+                        resultado=resultado, revisor=revisor, modelo=modelo, autor='agy', execucao=execucao,
+                        itens=1, segundos=5, **campos)
+        resposta = dict(resposta=dict(corrigidos=1, rejeitados=0, sem_classificar=0),
+                        responde_a=dict(rodada=1, revisor='claude', modelo='opus'))
+        linhas = [linha(1, 'revisar', 'claude', 'opus', 'app--u', 'e2'),
+                  linha(2, 'aprovado', 'claude', 'opus', 'app--u', 'e2', **resposta)]
+        if 'modo_unico' in m.ler('copia'):
+            forte = PAR['agy'][1]
+            resposta = dict(resposta, resposta=dict(corrigidos=0, rejeitados=1, sem_classificar=0),
+                            responde_a=dict(rodada=1, revisor='agy', modelo=forte))
+            linhas += [linha(1, 'revisar', 'agy', forte), linha(2, 'aprovado_provedor_unico', 'agy', forte, **resposta)]
+        else:
+            linhas += [linha(1, 'aprovado', 'claude', 'opus')]
+        (m.estado / 'revisoes/validar.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in linhas))
+        # O agente diz, no registro dele, que a outra sessão é do modo.
+        (m.estado / 'validar.jsonl').write_text(json.dumps(linha(3, 'aprovado', 'codex', 'm')) + '\n')
+
+    def indicadores(self, m, *args):
+        r = subprocess.run(['python3', '-B', str(m.nucleo / 'orquestracao/indicadores.py'), '--estado', str(m.estado), *args],
+                           capture_output=True, text=True, env=m.env, check=True)
+        return r.stdout
+
+    def test_rodadas_e_indicadores(self):
+        m = self.aberta()
+        self.rodadas(m)
+        rodadas = [r for r in json.loads(self.consultar(m, '--rodadas-json', 'app--t'))['rodadas'] if r['protegida']]
+        self.assertEqual([(r['resultado'], r.get('resultado_texto')) for r in rodadas],
+                         [('revisar', None), ('aprovado_provedor_unico', self.SO_DELE)])
+        # Encerrada, a sessão não tem mais cópia: a aprovação dela diz de quem são as rodadas.
+        for encerrada in (False, True):
+            if encerrada:
+                m.arquivo('copia').unlink()
+            dados = json.loads(self.indicadores(m, '--json'))
+            contas = {(r['revisor'], r['origem'], r.get('provedor_unico', False)):
+                      (r['pareceres'], r['procedentes'], r['rejeitados']) for r in dados['revisores']}
+            self.assertEqual(contas, {('claude', 'protegida', False): (2, 1, 0), ('agy', 'protegida', True): (2, 0, 1),
+                                      ('codex', 'sessao', True): (1, 0, 0)})
+            self.assertEqual({t['sessao']: t.get('provedor_unico') for t in dados['tarefas']},
+                             {'app--t': True, 'app--u': None})
+            texto = self.indicadores(m)
+            independentes, proprias = texto.split('Revisão só do próprio provedor, fora das contas acima: ')
+            self.assertIn('total protegida: 2 pareceres, 1 procedentes, 0 rejeitados, taxa 100% (1 casos)', independentes)
+            self.assertNotIn('  agy / ', independentes)
+            self.assertIn('total protegida: 2 pareceres, 0 procedentes, 1 rejeitados, taxa 0% (1 casos)', proprias)
+            tarefa, = (x for x in independentes.splitlines() if x.startswith('  app--t: '))
+            self.assertTrue(tarefa.endswith(', ' + self.SO_DELE), tarefa)
+        # Só com REVISAR, a sessão aberta também fica fora; o filtro de data não muda de quem ela é.
+        m = self.aberta()
+        self.rodadas(m)
+        arquivo = m.estado / 'revisoes/validar.jsonl'
+        arquivo.write_text(''.join(x + '\n' for x in arquivo.read_text().splitlines()[:-1]))
+        self.assertIn('  app--t: ', self.indicadores(m))
+        self.assertIn('revisão só do próprio provedor', self.indicadores(m))
+        self.assertNotIn(self.SO_DELE, self.indicadores(m))
+
+    def test_agente_que_se_diz_do_modo_nas_rodadas(self):
+        """A linha dele não tira a sessão comum das contas nem ganha o texto do Core."""
+        m = self.aberta('claude', modo=False)
+        self.rodadas(m)
+        with open(m.estado / 'validar.jsonl') as f:
+            propria = json.loads(f.read())
+        propria.update(resultado='aprovado_provedor_unico')
+        (m.estado / 'validar.jsonl').write_text(json.dumps(propria) + '\n')
+        self.assertNotIn('resultado_texto', self.consultar(m, '--rodadas-json', 'app--t'))
+        dados = json.loads(self.indicadores(m, '--json'))
+        conta, = (r for r in dados['revisores'] if r['origem'] == 'protegida')
+        self.assertEqual((conta['pareceres'], 'provedor_unico' in conta), (3, False))
+        self.assertFalse(any('provedor_unico' in t for t in dados['tarefas']))
+
+    def test_sem_modo_saida_igual_a_da_base(self):
+        """Os dois Cores leem o mesmo estado: nada do resultado pode mudar."""
+        antigo = self.anterior(BASE_AVISOS)
+
+        def caso(provedor, modo_ligado_depois):
+            m = self.aberta(provedor, modo=False)
+            if modo_ligado_depois:
+                m.modo(provedor)
+            self.assertEqual(m.abrir('--agente', provedor, nome='u') if not modo_ligado_depois else 0, 0, m.saida)
+            self.rodadas(m)
+            cabeca = git('-C', m.raiz, 'rev-parse', 'agente/t', env=m.env).decode().strip()
+            base = git('-C', m.raiz, 'rev-parse', 'main', env=m.env).decode().strip()
+            arvore = git('-C', m.raiz, 'rev-parse', 'agente/t^{tree}', env=m.env).decode().strip()
+            (m.estado / 'revisoes/validacao-app--t-r1.md').write_text('STATUS: APROVADO\n')
+            (m.estado / 'revisoes/validacao-app--t.aprovado').write_text(json.dumps(dict(
+                candidate_sha=cabeca, base_sha=base, candidate_tree=arvore, limpo=True, independent=True, local_verified=True)))
+            self.unica(m).write_text('{"provedor": "agy"}')
+            saidas = []
+            for nucleo in (antigo, self.novo):
+                m.nucleo = nucleo
+                m.env.update(JANGADA_CORE_PATH=str(nucleo), PATH=f'{nucleo.parent}/bin:/usr/bin:/bin')
+                saidas.append([m.fixo(x) for x in (
+                    *(self.consultar(m, *a) for a in (
+                        ['--lista'], ['--lista-json'], ['--waybar'], ['--previa', 'app--t'], ['--previa', 'nao-existe'],
+                        ['--integracao-json', 'app--t'], ['--rodadas-json', 'app--t'], ['--rodadas-json', 'app--u'])),
+                    self.indicadores(m), self.indicadores(m, '--json'))])
+            self.assertEqual(*saidas)
+            self.assertIn('aprovação vale', saidas[1][3])
+            self.assertIn('"marca_atual": true', saidas[1][5])
+            self.assertNotIn('nico', ''.join(saidas[1][:7]))
+        em_paralelo(caso, list(itertools.product(PROVEDORES, (False, True))))
 
 
 SONDA = '''#!/usr/bin/env python3
