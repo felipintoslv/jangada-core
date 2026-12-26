@@ -275,6 +275,24 @@ agente em `JANGADA_ISOLAR_CONCEDIDOS`; dentro da sessão, o `jangada-isolar`
 recusa abrir o comando de um provedor que não está nela, em vez de abri-lo
 sem login. O `jangada-delegar` abre o agy com `--provedor agy`.
 
+Numa sessão aberta com o projeto num [provedor só](provedor-unico.md), só o
+provedor congelado em `revisoes/SESSAO.json` é concedido:
+
+- `--delegar`, `JANGADA_ISOLAR_PROVEDORES` e os modelos do Codex econômico não
+  acrescentam nenhum;
+- comando ou `--provedor` de outro é recusado, e `--provedor nenhum` continua sem
+  login;
+- `JANGADA_ISOLAR_KEYRING=servico` vale como `itens`, com aviso, porque abriria o
+  login dos outros;
+- somem também `~/.codex`, quando `CODEX_HOME` aponta para outra pasta, e as
+  cópias `~/.claude.json*`.
+
+A cópia só é lida fora do isolamento, pela marca montada: dentro, `revisoes/` é
+uma pasta vazia que o agente grava. Cópia ilegível, de outra sessão ou com
+`modo_unico` malformado recusa a abertura. Antes de a cópia existir, o
+`jangada-agente` passa o provedor em `JANGADA_ISOLAR_UNICO` às consultas da
+abertura; a variável só restringe.
+
 Com o agy concedido e o catálogo de contas, só a pasta da conta escolhida é
 montada; as outras contas do catálogo ficam vazias.
 
@@ -913,6 +931,12 @@ Nem o perfil nem a configuração desligam o isolamento na restauração: todo
 agente recebe o prefixo.
 O protocolo é refeito numa gravação por `mv -fT`, que não segue um link plantado.
 
+A sessão aberta com o projeto num provedor só é refeita da cópia protegida, e
+não do estado: autor, perfil, revisor, delegação, modelos, raiz e pasta. Do
+estado sai só o id da conversa. Ela não reabre depois que o modo vence, é
+desligado, fica inválido ou é ligado de novo
+([provedor único](provedor-unico.md#sessões-do-modo)).
+
 ## Testes
 
 O processo externo também observa as gravações do arquivo de estado da
@@ -932,6 +956,7 @@ e o processo de `inotifywait` são encerrados junto com o isolamento.
 | `testes/rodar.sh` | `--p3` com bwrap real e `jangada.conf` hostil, `.git` forjado, links em `--cwd` e no script, protocolo, `proibir_flags`, prazo, corte, registro e teto, sinais, encerramento com execução ativa e códigos do `jangada-rodar` |
 | `testes/restaurar.sh` | comando gravado e `.isolar: false` ignorados, `JANGADA_AGENTE_ISOLAR=0` mantém o isolamento, campos inválidos recusados, perfil não desliga o isolamento, protocolo refeito sem seguir link, delegação passada ao isolamento |
 | `testes/isolar-provedores.py` | isolamento real com credenciais fictícias: cada provedor lê só o próprio login, comando comum não recebe nenhum, delegação concede só o destino, conta do agy só a escolhida, transição com aviso, execuções simultâneas separadas, sessão aninhada recusa provedor não concedido, modos inválidos recusados |
+| `testes/modo-unico.py` | projeto num provedor só: autor, revisor, delegação e modelos por origem da escolha e estado do modo, uma recusa por caso, estado adulterado sem efeito na restauração, comando, registros e `--mostrar` iguais aos de antes sem o modo e, com bwrap real, só o login do provedor congelado |
 | `testes/dados-provedores.sh` | isolamento real com cliente fictício: duas sessões simultâneas não veem conversa, histórico nem memória uma da outra, a restauração retoma a própria conversa, execução efêmera apagada, `CLAUDE_CONFIG_DIR` e `CODEX_HOME` alternativos, recusas (variável de caminho do agy, caminho relativo, pasta trocada por link), conta do catálogo, renovação do login chega a fora, transição copia só a conversa da própria sessão e só na primeira abertura |
 
 Dentro de uma sessão do agente, o `testes/isolar.sh` passa, mas pula o caso

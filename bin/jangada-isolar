@@ -148,6 +148,33 @@ case "$casa_modo" in minima | inteira) ;; *) echo "jangada-isolar: JANGADA_ISOLA
 case "$ambiente_modo" in minimo | herdado) ;; *) echo "jangada-isolar: JANGADA_ISOLAR_AMBIENTE aceita minimo ou herdado, não $ambiente_modo" >&2; exit 1 ;; esac
 case "$keyring_modo" in itens | servico) ;; *) echo "jangada-isolar: JANGADA_ISOLAR_KEYRING aceita itens ou servico, não $keyring_modo" >&2; exit 1 ;; esac
 
+# Sessão aberta com o projeto num provedor só: o provedor sai da cópia protegida
+# e nada mais acrescenta login. A cópia só é lida fora do isolamento, pela marca
+# montada: dentro, revisoes/ é uma pasta que o agente grava. Antes de a cópia
+# existir, o jangada-agente diz o provedor em JANGADA_ISOLAR_UNICO, que só
+# restringe.
+unico=""
+if ((!p3)) && [[ "$perfil" == agente || "$perfil" == implementacao ]] && ! JANGADA_ISOLADO=1 ja_isolado; then
+  # Nome inválido não tem cópia e é recusado adiante, com os registros.
+  if [[ "${JANGADA_SESSAO:-}" =~ ^[A-Za-z0-9_.-]{1,255}$ && "$JANGADA_SESSAO" != . && "$JANGADA_SESSAO" != .. ]]; then
+    unico="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" congelado "$JANGADA_ESTADO" "$JANGADA_SESSAO")" \
+      || { echo "jangada-isolar: sem registro protegido confiável da sessão $JANGADA_SESSAO. Nada foi aberto." >&2; exit 1; }
+  fi
+  case "${JANGADA_ISOLAR_UNICO:-}" in
+    "") ;;
+    claude | codex | agy)
+      [[ -z "$unico" || "$unico" == "$JANGADA_ISOLAR_UNICO" ]] \
+        || { echo "jangada-isolar: JANGADA_ISOLAR_UNICO=$JANGADA_ISOLAR_UNICO difere do provedor da sessão ($unico)" >&2; exit 1; }
+      unico="$JANGADA_ISOLAR_UNICO" ;;
+    *) echo "jangada-isolar: JANGADA_ISOLAR_UNICO aceita claude, codex ou agy, não $JANGADA_ISOLAR_UNICO" >&2; exit 1 ;;
+  esac
+fi
+unset JANGADA_ISOLAR_UNICO
+if [[ -n "$unico" && "$keyring_modo" == servico ]]; then
+  echo "jangada-isolar: JANGADA_ISOLAR_KEYRING=servico não vale com um provedor só, porque abriria o login dos outros; o agy precisa de JANGADA_ISOLAR_KEYRING_ITEM ou de conta do catálogo" >&2
+  keyring_modo=itens
+fi
+
 # Provedores cujo login o comando recebe. O principal vem de --provedor ou do
 # nome do comando; um comando que não é de provedor não recebe nenhum. Com
 # --delegar (a sessão de agente), entra também o destino da delegação. JANGADA_ISOLAR_PROVEDORES acrescenta outros, separados por ":".
@@ -167,8 +194,15 @@ else
     *) principal=nenhum ;;
   esac
 fi
+if [[ -n "$unico" ]] && { [[ "$principal" != nenhum && "$principal" != "$unico" ]] || [[ "$perfil" == implementacao && "$unico" != agy ]]; }; then
+  [[ "$perfil" != implementacao ]] || principal=agy
+  echo "jangada-isolar: o projeto está só com $unico; o login de $principal não é concedido. Nada foi aberto." >&2
+  exit 1
+fi
 concedidos=" "
-if [[ "$perfil" == agente ]]; then
+if [[ -n "$unico" ]]; then
+  [[ "$perfil" != agente || "$principal" == nenhum ]] || concedidos+="$unico "
+elif [[ "$perfil" == agente ]]; then
   [[ "$principal" == nenhum ]] || concedidos+="$principal "
   if [[ -n "$delegar_opt" && "$principal" != nenhum ]]; then
     destino="$(jangada_delegacao "$principal" "$delegar_opt")"
@@ -721,6 +755,11 @@ listar_ocultos() {
   concedido claude || ocultos+=("$HOME/.claude" "$claude_casa" "$HOME/.claude.json" "$HOME/.config/claude")
   concedido codex || ocultos+=("${CODEX_HOME:-$HOME/.codex}")
   concedido agy || ocultos+=("$HOME/.gemini")
+  # Com um provedor só, somem também os lugares padrão que uma variável desvia.
+  if [[ -n "$unico" ]]; then
+    concedido claude || ocultos+=("$HOME"/.claude.json*)
+    concedido codex || ocultos+=("$HOME/.codex")
+  fi
 }
 montar_ocultos() {
   local p
