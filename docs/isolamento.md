@@ -568,7 +568,8 @@ do clone, e um commit podia ficar fora do diff que o revisor lia.
 | `objects/info/commit-graph` | pais e árvore de um commit | não é lido (`core.commitGraph=false`) |
 | `shallow` | corta a história | no clone, recusa, salvo se a raiz também é rasa; no repositório direto, aviso, e o corte não vale |
 | objeto solto trocado | conteúdo de um commit ou arquivo | o fetch para o espelho recalcula o hash; a base vem da raiz, não do clone |
-| marcas `assume-unchanged` e `skip-worktree`, tempos e árvores prontas do índice | alteração sem commit fora da revisão e da lista de pendências | o `jangada-validar` refaz o índice só com modo, blob e caminho, relê os arquivos e avisa; o `jangada-agente-fim` tira as marcas numa cópia |
+| marcas `assume-unchanged` e `skip-worktree`, tempos e árvores prontas do índice | alteração sem commit fora da revisão e da lista de pendências | os dois comandos refazem o índice num temporário só com modo, blob e caminho e releem os arquivos (`jangada_indice_refazer`); o `jangada-validar` avisa das marcas |
+| árvore ou commit de `HEAD` trocado, índice ilegível | alteração sem commit fora da lista de pendências | o `jangada-agente-fim` recalcula o hash do commit e das árvores numa pasta temporária; falha do `git status` conta como alteração |
 | `info/attributes`, `info/exclude` | nada do que entra no commit | valem para o que está sem commit, como o `.gitattributes` e o `.gitignore`: arquivo novo citado no `info/exclude` não vai ao revisor, e só entra na base por um commit, que é revisado |
 
 O que cada comando lê, e de onde:
@@ -600,8 +601,27 @@ O manual do git documenta `GIT_NO_REPLACE_OBJECTS` e `core.commitGraph`. Para os
 documentar, num caminho que não pode existir. O `testes/diff-revisado.sh` falha se
 uma versão nova deixar de aceitá-la.
 
+Os dois comandos dizem o que diria um clone novo do mesmo commit que recebesse os
+arquivos da pasta e um `git add -A`. A matriz do `testes/diff-revisado.sh` compara
+cada combinação de conteúdo, modo, tipo, marca, tempos, `git add` e
+sparse-checkout, com estas exceções:
+
+- fora do cone: arquivo ausente com `skip-worktree`, sob sparse-checkout, não
+  conta como apagado, e vale o que está no índice;
+- só no índice: arquivo ignorado incluído com `git add -f` ou tirado com
+  `git rm --cached` segue o índice, e o encerramento também lista o conteúdo que
+  só o `git add` guardou;
+- CRLF anterior ao atributo `text`: o arquivo parado não aparece; depois de um
+  `git add`, o git o normaliza, e ele aparece.
+
+O submódulo entra pelo commit em que está. Alteração sem commit dentro dele não
+vai ao revisor nem aparece no encerramento, porque o git de fora não roda ali.
+
 Limites:
 
+- O encerramento lista as pendências antes de parar a sessão e não as confere de
+  novo depois do `kill-session`: o que o agente gravar enquanto você responde
+  some com o clone.
 - Repositório raso não é revisado nem integrado, como antes: falta a história
   que o espelho confere. A mensagem traz o `git fetch --unshallow`.
 - Reler todos os arquivos custa: com 20 mil arquivos e 170 MB, a revisão com
