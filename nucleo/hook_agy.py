@@ -52,8 +52,10 @@ CONTROLE = {'if', 'then', 'else', 'elif', 'fi', 'do', 'done', 'while', 'until', 
 GIT_COM_VALOR = {'-C', '-c', '--git-dir', '--work-tree', '--namespace', '--super-prefix', '--config-env',
                  '--attr-source'}
 # Mesma lista de jangada_agy_permissoes_argumentos: o resto pergunta na janela.
+# Com o canal de perguntas ligado, as duas ganham o jangada-perguntar.
 P1_GIT = {'status', 'diff', 'log', 'show', 'add', 'commit'}
 P1_SIMPLES = {'ls', 'cat', 'jangada-rodar'}
+P1_DO_CANAL = 'jangada-perguntar'
 METACARACTERES = re.compile(r'[&|;<>\\\r\n()`$]')
 ATRIBUICAO = re.compile(r'[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=')
 
@@ -214,7 +216,8 @@ def na_lista_p1(comando):
     except ValueError:
         return False
     if not partes or partes[0] != 'git':
-        return bool(partes) and partes[0] in P1_SIMPLES
+        return bool(partes) and (partes[0] in P1_SIMPLES
+                                 or partes[0] == P1_DO_CANAL and bool(os.environ.get('JANGADA_PERGUNTAR_SOQUETE')))
     if len(partes) < 2 or partes[1] not in P1_GIT:
         return False
     # O git aceita opção longa abreviada; log e show também gravam com --output.

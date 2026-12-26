@@ -308,6 +308,26 @@ conferir "restauração: o perfil do estado não traz ambiente" \
 conferir "restauração: o revisor é o do registro" grep -qx JANGADA_VALIDAR_REVISOR=claude "$tmp/tmux.ambiente"
 intacto perfil; adulterar perfil '.perfil = "outro-agy"'; restaurar perfil
 conferir "restauração: vale o perfil do registro" grep -qx DO_PERFIL=certo "$tmp/tmux.ambiente"
+# Canal de perguntas: a permissão vem da política congelada, na abertura e na
+# restauração, e o estado que o agente grava não a liga.
+mkdir -p "$tmp/config/jangada/projetos"
+(umask 077; jq -n --arg r "$raiz" '{versao:1, raiz:$r, mediacao:true}' >"$tmp/config/jangada/projetos/app.json")
+com_canal="${permissoes/%\]\}\}/,\"command(jangada-perguntar)\"]\}\}}"
+com_canal="${com_canal//\\/}"
+abrir --agente agy --nome canal
+conferir "canal: aberto com mediação, o jangada-perguntar entra na lista" bash -c \
+  'tr "\0" "\n" <"$1" | grep -qxF -- "$2"' _ "$tmp/agy.args" "$com_canal"
+abrir --agente agy --nome semcanal --sem-mediacao
+conferir "canal: --sem-mediacao mantém a lista de antes" bash -c \
+  'tr "\0" "\n" <"$1" | grep -qxF -- "$2"' _ "$tmp/agy.args" "$permissoes"
+rm "$tmp/config/jangada/projetos/app.json"
+restaurar canal
+conferir "canal: a restauração segue a cópia protegida" bash -c \
+  'tr "\0" "\n" <"$1" | grep -qxF -- "$2"' _ "$tmp/agy.args" "$com_canal"
+intacto t1; adulterar t1 '.mediacao = true | .politica_sessao = {mediacao:true}'; restaurar t1
+conferir "canal: mediação forjada no estado não vale na restauração" bash -c \
+  'tr "\0" "\n" <"$1" | grep -qxF -- "$2"' _ "$tmp/agy.args" "$permissoes"
+
 intacto t2; restaurar t2
 conferir "restauração: clone sem id de conversa usa --continue, sem protocolo" \
   recebeu --model gemini-4-neon-high --mode accept-edits --settings "$permissoes" --continue

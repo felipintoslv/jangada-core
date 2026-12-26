@@ -812,7 +812,12 @@ finally:
     PERFIL_AMBIENTE=()
     args=" --model $JANGADA_AGY_AUTOR_MODELO"
   fi
-  [[ "$base" != agy ]] || args+="$(jangada_agy_permissoes_argumentos)"
+  # O canal de perguntas vem só da cópia protegida, que o politica.py conferiu.
+  if [[ "$base" == agy ]]; then
+    local mediacao=""
+    ! jq -e '.politica_sessao.mediacao == true' "$copia" >/dev/null 2>&1 || mediacao=mediacao
+    args+="$(jangada_agy_permissoes_argumentos "$mediacao")"
+  fi
   if [[ -n "$conversa" && ! "$conversa" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
     recusa "id de conversa inválido no estado"
     return 1
@@ -1527,7 +1532,7 @@ case "${1:-}" in
     focar "$s"
     ;;
   -h|--ajuda)
-    sed -n '2,30s/^# \{0,1\}//p' "$0"
+    sed -n '2,32s/^# \{0,1\}//p' "$0"
     ;;
   *)
     echo "opção desconhecida: $1" >&2; exit 1

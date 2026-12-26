@@ -1213,7 +1213,8 @@ if ((sessao_nova)); then
     cmd_agente+="$args_modelo"
   fi
   if [[ "$base_agente" == agy ]]; then
-    args_permissoes="$(jangada_agy_permissoes_argumentos)" || { desfazer_abertura; exit 1; }
+    args_mediacao="$(jq -r 'if .politica_sessao.mediacao == true then "mediacao" else "" end' <<<"$politica")" \
+      && args_permissoes="$(jangada_agy_permissoes_argumentos "$args_mediacao")" || { desfazer_abertura; exit 1; }
     dividir_args "$args_permissoes" || { desfazer_abertura; exit 1; }
     agente_argv+=("${dividir_args_res[@]}")
     cmd_agente+="$args_permissoes"

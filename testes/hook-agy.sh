@@ -349,6 +349,12 @@ for comando in ('sh -c "sudo id"', 'eval "sudo id"', 'echo x | xargs sudo', 'pyt
 P1 = ['git status', 'git diff --stat', 'git log -3', 'git show HEAD', 'git add a', 'git commit -m x', 'ls -la', 'cat a b',
       'jangada-rodar --listar', 'jangada-rodar --cwd pacote --timeout 60 -- testes -k caso']
 conferir('os nove comandos P1 ficam na lista', all(pedir(c) == ('ask', False) for c in P1))
+PERGUNTAS = ['jangada-perguntar --mensagem "qual base?"', 'jangada-perguntar --consultar msg-0001']
+conferir('sem o canal, o jangada-perguntar fica fora da lista', all(pedir(c) == ('ask', True) for c in PERGUNTAS))
+with patch.dict(os.environ, JANGADA_PERGUNTAR_SOQUETE='/x'):
+    conferir('com o canal, entra só ele, sem caminho', all(pedir(c) == ('ask', False) for c in PERGUNTAS)
+             and all(pedir(c) == ('ask', True) for c in ('bin/jangada-perguntar --mensagem a', 'jangada-perguntar --mensagem a; ls',
+                                                         'jangada-validar')))
 opcoes = shlex.split(sys.argv[3])
 liberados = json.loads(opcoes[opcoes.index('--settings') + 1])['permissions']['allow']
 do_hook = [f'command({c})' for c in [f'git {s}' for s in h.P1_GIT] + list(h.P1_SIMPLES)]
