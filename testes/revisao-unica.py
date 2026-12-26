@@ -639,6 +639,75 @@ class ComModo(Teste):
                 self.assertEqual(m.rodar(JANGADA_VALIDAR_RODADAS='99'), 3, m.erros)
                 self.assertFalse(m.unica.exists())
 
+    def test_marca_em_cada_saida(self):
+        """Malformada sai; a do mesmo candidato só fica com o parecer dela devolvido; a
+        de outro candidato fica. Com o modo sem valer, nada é retirado."""
+        ruim = 'STATUS: REVISAR\n1. x'
+
+        def reprovado(m):
+            m.responder(ruim)
+            self.assertEqual(m.rodar(), 3, m.erros)
+
+        def novo_commit(m):
+            m.commitar('dois')
+            m.responder(ruim)
+
+        # Saída: preparo, chamada, código, trecho da mensagem, chamadas ao revisor e
+        # marcas que ficam. O preparo parte de uma aprovação já gravada na r1.
+        so_outra = {'outro'}
+        casos = {
+            'guardado que aprova': (lambda m: m.responder(ruim), lambda m: m.pedir(), 6, 'já revisado', 0,
+                                    {'mesmo', 'outro'}),
+            'guardado que reprova': (reprovado, lambda m: m.pedir(), 3, 'já revisado', 0, so_outra),
+            'contestação': (reprovado, lambda m: m.pedir('--resposta', '1 rejeitado: y'), 3, 'a resposta nova vai', 1,
+                            so_outra),
+            # Para o pedido, a marca do HEAD é de outro candidato: o dele inclui o arquivo novo.
+            'pasta com alteração': (lambda m: (m.wt / 'solto.txt').write_text('x'), lambda m: m.pedir(), 1,
+                                    'alterações sem commit', 0, {'mesmo', 'outro'}),
+            'três falhas seguidas': (lambda m: (novo_commit(m), (m.revisoes / 'validacao-app--t.erros').write_text('3\n')),
+                                     lambda m: m.pedir(), 1, 'falhou 3 vezes', 0, so_outra),
+            'nada a revisar': (lambda m: git('-C', m.wt, 'reset', '-q', '--hard', 'main', env=m.env),
+                               lambda m: m.rodar(), 1, 'nada a revisar', 0, so_outra),
+            'limite de rodadas': (novo_commit, lambda m: m.rodar(JANGADA_VALIDAR_RODADAS='1'), 4, 'limite de 1', 0,
+                                  so_outra),
+            'diff que o codex não leria': (novo_commit, lambda m: m.rodar(JANGADA_VALIDAR_DIFF_MAX='10'), 1,
+                                           'revisa sem ferramentas', 0, so_outra),
+            'verificação local que falha': (novo_commit, lambda m: m.rodar(JANGADA_VALIDAR_EM_CURSO='1'), 3,
+                                            'verificação local determinística falhou', 0, so_outra),
+            'falha do revisor': (lambda m: (novo_commit(m), (m.tmp / 'falha-codex').touch()), lambda m: m.rodar(), 1,
+                                 'a chamada ao Codex', 1, so_outra),
+            'revisor que reprova': (novo_commit, lambda m: m.rodar(), 3, 'REVISAR', 1, so_outra),
+            'modo que cai durante a revisão': (lambda m: (novo_commit(m), m.durante(f'rm {m.modo}')),
+                                               lambda m: m.rodar(), 1, 'deixou de valer', 1, so_outra),
+            'modo que não vale': (lambda m: m.modo.unlink(), lambda m: m.rodar(), 1, 'foi desligado', 0,
+                                  {'malformada', 'mesmo', 'outro'}),
+            'modo que não vale, com guardado': (lambda m: (reprovado(m), m.modo.unlink()), lambda m: m.pedir(), 1,
+                                                'foi desligado', 0, {'malformada', 'mesmo', 'outro'}),
+        }
+
+        def caso(nome, estado):
+            m = self.unico('codex')
+            self.assertEqual(m.rodar(), 6, m.erros)
+            marca = json.loads(m.unica.read_text())
+            casos[nome][0](m)
+            alvo = m.cabeca if estado != 'outro' else '0' * 40
+            texto = '{' if estado == 'malformada' else json.dumps(dict(marca, cabeca=alvo, candidate_sha=alvo))
+            m.unica.write_text(texto)
+            casos[nome][1](m)
+            return m, texto
+        for (nome, estado), (m, texto) in em_paralelo(caso, list(itertools.product(casos, ('malformada', 'mesmo', 'outro')))):
+            _, _, codigo, trecho, chamadas, ficam = casos[nome]
+            with self.subTest(nome, marca=estado):
+                # Sem a marca dele, o guardado que aprova não é devolvido: volta ao revisor.
+                if nome == 'guardado que aprova' and estado != 'mesmo':
+                    codigo, trecho, chamadas = 3, 'REVISAR', 1
+                self.assertEqual(m.rc, codigo, m.erros)
+                self.assertIn(trecho, m.erros)
+                self.assertEqual(len(m.clientes()), chamadas)
+                self.assertEqual(m.unica.exists(), estado in ficam)
+                if estado in ficam:
+                    self.assertEqual(m.unica.read_text(), texto)
+
     def test_registros_do_agente_nao_mudam_a_revisao(self):
         m = self.unico()
         proprio = m.estado / 'sessoes/app--t'

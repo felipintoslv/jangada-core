@@ -773,17 +773,13 @@ print(hashlib.sha256(" ".join(sys.argv[1].split()).encode("utf-8", "surrogateesc
 fi
 contestacao=0
 
-if [[ -n "$atendido" ]]; then
-  if [[ "$candidato" != "$atendido" ]]; then
-    echo "jangada-validar: pedido recusado: a pasta da sessão tem alterações sem commit ou arquivos novos fora do .gitignore; faça commit e peça de novo" >&2
-    exit 1
-  fi
-  # O mesmo sha contra a mesma base já revisado: vale o parecer gravado, sem
-  # chamar o revisor e sem gastar rodada. A contestação é a exceção: REVISAR
-  # dado pelo revisor e resposta que nenhuma rodada desse sha e base recebeu
-  # vão ao revisor e contam no limite. Só decide o que está em revisoes/; o
-  # validar.jsonl o agente grava.
-  gravado=""
+# O mesmo sha contra a mesma base já revisado: vale o parecer gravado, sem
+# chamar o revisor e sem gastar rodada. A contestação é a exceção: REVISAR
+# dado pelo revisor e resposta que nenhuma rodada desse sha e base recebeu
+# vão ao revisor e contam no limite. Só decide o que está em revisoes/; o
+# validar.jsonl o agente grava.
+gravado=""; devolver=0; repetida=0
+if [[ -n "$atendido" && "$candidato" == "$atendido" ]]; then
   for f in "$pareceres_dir/validacao-$rotulo-r"[0-9]*.md; do
     [[ -e "$f" && "${f#"$pareceres_dir/validacao-$rotulo-r"}" =~ ^[0-9]+\.md$ ]] && gravado+="$f"$'\n'
   done
@@ -798,12 +794,12 @@ if [[ -n "$atendido" ]]; then
     n="${gravado##*-r}"
     [[ "$linha" == "STATUS: APROVADO_PROVEDOR_UNICO" ]] \
       && marca_unica '.candidate_sha == $c and .base_sha == $b and .num == $n' \
-        --arg c "$candidato" --arg b "$base_sha" --argjson n "${n%.md}"
+        --arg c "$candidato" --arg b "$base_sha" --argjson n "${n%.md}" && guardado_aprova=true
   }
+  guardado_aprova=false
   if [[ -f "$gravado" && ! -L "$gravado" ]] && guardado_serve \
      && jq -e --arg c "$candidato" --arg b "$base_sha" '.candidate_sha == $c and .base_sha == $b' \
           "${gravado%.md}.contexto.json" >/dev/null 2>&1; then
-    repetida=0
     if [[ -n "$resposta_sha256" ]] && jq -e '.resultado == "REVISAR"' "${gravado%.md}.contexto.json" >/dev/null 2>&1; then
       for ctx in "$pareceres_dir/validacao-$rotulo-r"[0-9]*.contexto.json; do
         [[ "${ctx#"$pareceres_dir/validacao-$rotulo-r"}" =~ ^[0-9]+\.contexto\.json$ \
@@ -816,24 +812,45 @@ if [[ -n "$atendido" ]]; then
       done
       ((repetida)) || contestacao=1
     fi
-    if ((!contestacao)); then
-      exigir_unico
-      cat "$gravado"
-      echo >&2
-      if ((repetida)); then
-        echo "jangada-validar: $atendido já revisado com essa resposta; parecer gravado em $gravado, sem chamar o revisor" >&2
-      else
-        echo "jangada-validar: $atendido já revisado; parecer gravado em $gravado, sem chamar o revisor" >&2
-      fi
-      primeira="$(grep -m1 -v '^[[:space:]]*$' "$gravado" || true)"
-      if [[ -n "$unico" ]]; then
-        [[ "$primeira" == "STATUS: APROVADO_PROVEDOR_UNICO" ]] || exit 3
-        avisar_unico
-        exit 6
-      fi
-      [[ "$primeira" =~ ^[#[:space:]*]*STATUS:[[:space:]*]*APROVADO[[:space:]*]*$ ]] && exit 0
-      exit 3
+    ((contestacao)) || devolver=1
+  fi
+fi
+
+# Único lugar que retira a marca do provedor único, antes de qualquer saída que
+# dependa da entrega. A malformada sai sempre; a do mesmo candidato só fica quando
+# o parecer que ela acompanha é o devolvido; a de outro candidato fica.
+if [[ -n "$unico" ]]; then
+  exigir_unico
+  marca_fica=false
+  ((!devolver)) || marca_fica="$guardado_aprova"
+  if [[ -e "$arq_unico" || -L "$arq_unico" ]] \
+     && ! marca_unica '$fica or .candidate_sha != $c' --arg c "$candidato" --argjson fica "$marca_fica"; then
+    rm -f "$arq_unico"
+  fi
+fi
+
+if [[ -n "$atendido" ]]; then
+  if [[ "$candidato" != "$atendido" ]]; then
+    echo "jangada-validar: pedido recusado: a pasta da sessão tem alterações sem commit ou arquivos novos fora do .gitignore; faça commit e peça de novo" >&2
+    exit 1
+  fi
+  if ((devolver)); then
+    exigir_unico
+    cat "$gravado"
+    echo >&2
+    if ((repetida)); then
+      echo "jangada-validar: $atendido já revisado com essa resposta; parecer gravado em $gravado, sem chamar o revisor" >&2
+    else
+      echo "jangada-validar: $atendido já revisado; parecer gravado em $gravado, sem chamar o revisor" >&2
     fi
+    primeira="$(grep -m1 -v '^[[:space:]]*$' "$gravado" || true)"
+    if [[ -n "$unico" ]]; then
+      [[ "$primeira" == "STATUS: APROVADO_PROVEDOR_UNICO" ]] || exit 3
+      avisar_unico
+      exit 6
+    fi
+    [[ "$primeira" =~ ^[#[:space:]*]*STATUS:[[:space:]*]*APROVADO[[:space:]*]*$ ]] && exit 0
+    exit 3
   fi
   # Rodada que termina em erro do revisor não grava parecer e não conta no
   # limite; os erros seguidos contam aqui, e a rodada com parecer zera.
@@ -1134,9 +1151,6 @@ arq_verificacoes="${saida%.md}.verificacoes.tsv"
 if [[ -f "$arq_aprovado" ]] && { ! jq -e 'type == "object" and .local_verified == true and .independent == true' "$arq_aprovado" >/dev/null 2>&1 \
     || [[ "$(jq -r '.candidate_sha' "$arq_aprovado")" == "$candidato" ]]; }; then
   rm -f "$arq_aprovado"
-fi
-if [[ -n "$unico" && ( -e "$arq_unico" || -L "$arq_unico" ) ]] && ! marca_unica '.candidate_sha != $c' --arg c "$candidato"; then
-  rm -f "$arq_unico"
 fi
 registrar_verificacao() {
   if [[ "$2" == PASSED ]] && grep -q "^$1"$'\t' "$arq_verificacoes" 2>/dev/null; then
