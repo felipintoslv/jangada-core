@@ -108,6 +108,7 @@ if command -v git >/dev/null && command -v jq >/dev/null; then
   testes/validar.sh || falha "testes/validar.sh"
   testes/atendente.sh || falha "testes/atendente.sh"
   testes/rodar.sh || falha "testes/rodar.sh"
+  testes/perguntar.sh || falha "testes/perguntar.sh"
   testes/core-independente.sh
   rc_core=$?
   if ((rc_core == 77)); then

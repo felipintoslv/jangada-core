@@ -338,6 +338,7 @@ O `jangada-isolar` a oculta, então o agente isolado não lê nem grava ali.
 | `validar.jsonl` | idem, uma linha por rodada, no formato da seção 1 | ninguém |
 | `validacao-SESSAO.erros` | `bin/jangada-validar --atendido`, quando o revisor falha ou vence o prazo: um inteiro, os erros seguidos; no 3, recusa novos pedidos ([isolamento](isolamento.md#o-atendente-da-revisão)) | `bin/jangada-validar` fora, na rodada com parecer; `bin/jangada-agente-fim`, ao encerrar |
 | `execucoes-SESSAO.jsonl` | `nucleo/atendente.py`, a cada execução pedida pelo `jangada-rodar` (seção 14) | `bin/jangada-agente-fim`, ao encerrar, depois de arquivar |
+| `mensagens/SESSAO.jsonl` | `nucleo/atendente.py`, a cada pergunta do `jangada-perguntar`, e `jangada-agentes --responder`, a cada resposta (seção 15) | `bin/jangada-agente-fim`, ao encerrar, depois de arquivar; `jangada-agentes --limpar-antigos`, se sobrou |
 | `travas-rodar/SESSAO.lock` | `nucleo/atendente.py`, vazio, em sessão com regras de execução | ninguém |
 
 - **Conteúdo do `.unico`:** um objeto JSON com os campos do `.aprovado` (seção
@@ -645,10 +646,16 @@ as regras dele (seção 14); com política que não confere, a sessão não abre
   ou `JANGADA_AGY_CONTA` fixou) e passou ao `jangada-isolar --conta`. Vai
   também para a cópia em `revisoes/`, que vale; nulo ou texto. Sessão
   anterior não tem o campo.
-- `motivo_espera` e `ferramenta_pendente` são gravados a partir de 23/12/2026
-  só pelo hook do agy, e existem enquanto a espera dura:
+- `motivo_espera`, `pergunta_aberta` e `ferramenta_pendente` existem enquanto a
+  espera dura. O hook do agy grava `ask_question` e `ferramenta_pendente` a
+  partir de 23/12/2026; o Core grava `pergunta_coordenador` e
+  `pergunta_aberta`, de fora do isolamento, a partir de 26/12/2026:
   - `motivo_espera`: `ask_question`, com `estado` `aguardando` e a pergunta
-    em `mensagem`, até 100 caracteres. Sai quando o dono responde.
+    em `mensagem`, até 100 caracteres. Sai quando o dono responde. Ou
+    `pergunta_coordenador`, com `pergunta_aberta` igual ao id da pergunta do
+    `jangada-perguntar` (seção 15) e o resumo dela em `mensagem`. Enquanto
+    este vale, os hooks dos três agentes não mudam `estado`, `mensagem` nem
+    `atualizado`. Sai com a resposta, que devolve `estado` a `trabalhando`.
   - `ferramenta_pendente`: o `run_command` que o agy vai rodar. Objeto com
     `nome`, `resumo` (até 100 caracteres do comando), `desde` (data) e
     `fora_da_lista` (booleano: o comando não está entre os liberados sem
@@ -1229,7 +1236,7 @@ bordas para conferir assinaturas não entra nessas contagens.
   - `sessao`: sessão dona dos dados.
   - `tipo`: `codex`, `codex do revisor`, `provedor claude`,
     `provedor agy-CONTA`, `inicios`, `rodadas em agentes`,
-    `rodadas em revisoes` ou `registro do fim`.
+    `rodadas em revisoes`, `mensagens` ou `registro do fim`.
   - `caminhos`: entradas apagadas, relativas a `$JANGADA_ESTADO`.
   - `bytes`: espaço ocupado medido antes de apagar, sem seguir link.
   - `encerrada`: data `fim` da sessão no `consumo-tarefas.jsonl` (seção 11),
@@ -1385,6 +1392,36 @@ bordas para conferir assinaturas não entra nessas contagens.
   as evidências ficam. O arquivo da trava nunca é apagado.
 - **Arquivo:** o histórico em `revisoes/arquivo/` inclui o registro de
   `revisoes/`; um homônimo em `agentes/` fica de fora.
+
+## 15. mensagens/SESSAO.jsonl
+
+- **Caminho:** `$JANGADA_ESTADO/revisoes/mensagens/SESSAO.jsonl`, modo 0600, em
+  pasta 0700. Só existe em sessão aberta com `mediacao` ligada na política.
+- **Quem escreve:** `nucleo/atendente.py`, a pergunta, e
+  `jangada-agentes --responder`, a resposta; os dois fora do isolamento e por
+  `nucleo/mensagens.py` ([isolamento](isolamento.md#perguntas-ao-coordenador)).
+- **Formato:** JSON Lines, com `fsync` a cada linha. O arquivo é aberto sem
+  seguir link e recusado se não for regular ou tiver outra ligação.
+- **Campos**, os mesmos nas duas direções:
+  - `numero`: ordem da linha no arquivo, a partir de 1.
+  - `data`: hora da gravação, com fuso.
+  - `sessao`: nome da sessão.
+  - `execucao`: a execução da sessão no registro protegido.
+  - `direcao`: `autor->coordenador` ou `coordenador->autor`.
+  - `id`: `msg-0001` em diante; a resposta repete o da pergunta.
+  - `remetente`: `autor`, `coordenador` ou `dono`, apurado pelo Core.
+  - `provedor`: do autor ou do coordenador; nulo quando é o dono.
+  - `atuacao_id`: a atuação do coordenador; nulo nos outros.
+  - `tipo`: `duvida`, `aval` ou `bloqueio`; na resposta, `resposta`.
+  - `texto`: até 8 KiB, sem controle além da quebra de linha.
+  - `sha256`: resumo do `texto` em UTF-8.
+- **Leitura:** linha ilegível, partida, com campo a mais ou cujo `sha256` não
+  confere é pulada, e as outras valem. Linha de outra `execucao` não conta:
+  uma sessão nova de mesmo nome não herda perguntas.
+- **Teto:** uma pergunta aberta por vez e 100 por execução.
+- **Trava:** `flock` no próprio arquivo, a cada gravação. O
+  `jangada-agente-fim` a segura do arquivamento até apagar, com espera de 15 s;
+  sem ela, o encerramento para e as evidências ficam.
 
 ## Indicadores e registros
 
