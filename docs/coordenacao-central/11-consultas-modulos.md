@@ -76,7 +76,7 @@ Cada rodada tem:
 | `rodada` | Inteiro do registro, a partir de 1; recomeça depois de um APROVADO; nulo se inválido |
 | `origem` | `sessao` (`validar.jsonl`) ou `protegida` (`revisoes/validar.jsonl`) |
 | `protegida` | Booleano: `true` para a origem `protegida`, a única que conta para limite, soma de tokens e integração; `false` para a linha do `validar.jsonl` do estado, gravável pelo agente. Acrescentado em 17/10/2026, sem mudar a versão |
-| `resultado` | `aprovado` ou `revisar` |
+| `resultado` | `aprovado`, `revisar` ou `aprovado_provedor_unico` |
 | `etapa` | `revisor` |
 | `revisor`, `modelo` | Texto do registro, vazio se gravado vazio; nulo se ausente ou fora de `[A-Za-z0-9_.:/@+[]-]`, até 128 caracteres |
 | `data` | Hora do registro, ISO com fuso; nulo se ilegível. O registro não tem início separado |
@@ -87,7 +87,7 @@ Cada rodada tem:
 
 A fonte é o `validar.jsonl` da [seção 1 dos registros](../registros.md),
 pelas regras do `jangada-indicadores`: mesmo `rotulo` e rodada válida
-(`etapa` `revisor` e resultado `aprovado` ou `revisar`, função
+(`etapa` `revisor` e resultado `aprovado`, `revisar` ou `aprovado_provedor_unico`, função
 `rodada_valida`). Erro, limite e barragem local não entram. Com
 `agentes/SESSAO.json` presente, vale o campo `execucao` dele, inclusive
 nulo. Sem esse registro, a sessão está encerrada e vale a execução da
