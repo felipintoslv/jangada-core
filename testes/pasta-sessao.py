@@ -630,8 +630,12 @@ class Mudancas(Base):
         self.fora.mkdir()
         (self.fora / 'a').write_text('fora')
 
-    def encerrar(self, prazo=0, conferencia='', tmux=None):
-        return Path(pasta_sessao.encerrar(self.estado, 'x', prazo, conferencia, tmux or self.MORTO))
+    def encerrar(self, prazo=0, conferencia='', tmux=None, esperada=None, herdada=None):
+        esperada = esperada or self.identidade()
+        return Path(pasta_sessao.encerrar(self.estado, 'x', prazo, esperada, conferencia, tmux or self.MORTO, herdada))
+
+    def identidade(self):
+        return pasta_sessao.identidade(os.lstat(self.sessoes / 'x'))
 
     def intacta(self, erro, *args, **kw):
         ino = os.lstat(self.sessoes / 'x').st_ino
@@ -698,6 +702,81 @@ class Mudancas(Base):
         self.assertTrue((destino / 'link').is_symlink())
         self.assertEqual(os.listdir(self.sessoes), [])
         pasta_sessao.criar(self.estado, 'x')
+
+    def test_pasta_fechada_pelo_agente_nao_prende_o_nome(self):
+        for modo in (0, 0o100, 0o300, 0o400):
+            with self.subTest(modo=oct(modo)):
+                self.nova('x')
+                (self.sessoes / 'x').chmod(modo)
+                destino = self.encerrar(conferencia='{"sessao": "x"}')
+                self.assertEqual(destino.stat().st_mode & 0o7777, 0o700)
+                self.assertTrue((destino / 'x.json').is_file())
+                self.nova('x')
+                (self.sessoes / 'x').chmod(modo)
+                self.assertEqual(pasta_sessao.liberar(self.estado, 'x'), self.identidade())
+                self.assertTrue((self.sessoes / 'x/x.json').is_file())
+                (self.sessoes / 'x').rename(self.tmp / f'fim-{modo}')
+                destino.rename(self.tmp / f'guardada-{modo}')
+
+    def test_outra_pasta_com_o_mesmo_nome_fica_intacta(self):
+        self.nova('x')
+        antiga = self.identidade()
+        (self.sessoes / 'x').rename(self.sessoes / 'y')
+        self.nova('x')
+        (self.sessoes / 'x/x.json').unlink()
+        (self.sessoes / 'x').chmod(0)
+        self.intacta(pasta_sessao.Mudou, esperada=antiga)
+        self.assertRaises(pasta_sessao.Mudou, pasta_sessao.liberar, self.estado, 'x', antiga)
+        self.assertEqual((self.sessoes / 'x').stat().st_mode & 0o777, 0)
+
+    def test_libera_so_a_pasta_da_sessao(self):
+        self.assertIsNone(pasta_sessao.liberar(self.estado, 'x'))
+        self.sessoes.mkdir()
+        self.assertIsNone(pasta_sessao.liberar(self.estado, 'x'))
+        self.fora.chmod(0o500)
+        (self.sessoes / 'x').symlink_to(self.fora)
+        self.assertRaises(OSError, pasta_sessao.liberar, self.estado, 'x')
+        self.assertEqual(self.fora.stat().st_mode & 0o777, 0o500)
+        self.fora.chmod(0o700)
+        (self.sessoes / 'x').unlink()
+        self.nova('x')
+        (self.sessoes / 'x').chmod(0)
+        with patch.object(pasta_sessao.os, 'geteuid', lambda: os.getuid() + 1):
+            self.assertRaises(PermissionError, pasta_sessao.liberar, self.estado, 'x')
+        os.environ['JANGADA_ISOLADO'] = '1'
+        self.assertRaises(ValueError, pasta_sessao.liberar, self.estado, 'x')
+        self.assertEqual((self.sessoes / 'x').stat().st_mode & 0o777, 0)
+
+    def test_trava_de_quem_chamou(self):
+        self.nova('x')
+        travas = self.estado / 'revisoes/.travas'
+        travas.mkdir(parents=True)
+        fds = [os.open(travas / 'x.lock', os.O_WRONLY | os.O_CREAT, 0o600) for _ in range(2)]
+        outro = os.open(travas / 'y.lock', os.O_WRONLY | os.O_CREAT, 0o600)
+        for fd in (*fds, outro):
+            self.addCleanup(os.close, fd)
+        pasta_sessao.fcntl.flock(fds[0], pasta_sessao.fcntl.LOCK_EX)
+        self.intacta(pasta_sessao.Ocupada)
+        self.intacta(pasta_sessao.Ocupada, herdada=fds[1])
+        self.intacta(ValueError, herdada=outro)
+        self.encerrar(herdada=fds[0])
+        # A trava segue com quem chamou.
+        self.assertRaises(BlockingIOError, pasta_sessao.fcntl.flock, fds[1],
+                          pasta_sessao.fcntl.LOCK_EX | pasta_sessao.fcntl.LOCK_NB)
+
+    def test_apaga_a_pasta_da_chamada_sem_seguir_link(self):
+        pasta = self.tmp / 'apoio-runtime-1'
+        (pasta / 'fechada/dentro').mkdir(parents=True)
+        (pasta / 'link').symlink_to(self.fora)
+        (pasta / 'fechada').chmod(0)
+        pasta.chmod(0)
+        pasta_sessao.apagar_chamada(pasta)
+        self.assertFalse(pasta.exists())
+        pasta_sessao.apagar_chamada(pasta)
+        pasta.symlink_to(self.fora)
+        self.assertRaises(OSError, pasta_sessao.apagar_chamada, pasta)
+        self.assertRaises(ValueError, pasta_sessao.apagar_chamada, self.fora)
+        self.assertEqual(os.listdir(self.fora), ['a'])
 
     def test_nao_encerra_viva_em_uso_ou_isolada(self):
         self.nova('x')

@@ -35,6 +35,15 @@ if [[ -n "$gui_base$gui_candidato" ]]; then
 fi
 [[ -n "$s" ]] || { echo "informe a sessão (veja jangada-agentes --lista)" >&2; exit 1; }
 [[ "$s" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "nome de sessão inválido: $s" >&2; exit 1; }
+# Qual abertura vai ser encerrada, lido antes de tudo e conferido de novo sob as
+# travas: a pasta própria pela identidade (dispositivo:inode) e, nas duas, a
+# cópia protegida. O registro sozinho não serve, porque o agente pode apagá-lo.
+# A permissão que o agente tirou da própria pasta volta antes da leitura.
+identidade_pasta=""
+if [[ -z "${JANGADA_ISOLADO:-}" && ( -e "$JANGADA_ESTADO/sessoes/$s" || -L "$JANGADA_ESTADO/sessoes/$s" ) ]]; then
+  identidade_pasta="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --liberar "$JANGADA_ESTADO" "$s" 2>/dev/null)" \
+    || { jangada_pasta_recusada jangada-agente-fim "$s"; exit 1; }
+fi
 pasta_registros="$(jangada_pasta_sessao "$s")" || { jangada_pasta_recusada jangada-agente-fim "$s"; exit 1; }
 arq="$pasta_registros/$s.json"
 
@@ -57,6 +66,31 @@ identidade_registro() {
 campo() {
   jq -r --arg c "$1" '.[$c] // "" | tostring' <<<"$2" 2>/dev/null
 }
+
+# Imprime a cópia que o jangada-agente gravou em revisoes/; 3 se ela não existe e
+# 1 se é link, está ilegível ou é de outra sessão.
+ler_copia() {
+  python3 -I -B -c 'import json, os, sys
+sys.path.append(sys.argv[1])
+from pasta_sessao import FALHAS, objeto, pasta_leitura
+sessao = sys.argv[3]
+try:
+    with pasta_leitura(os.path.join(sys.argv[2], "revisoes")) as fd:
+        if fd is None:
+            sys.exit(3)
+        try:
+            dados = objeto(fd, sessao + ".json")
+        except FileNotFoundError:
+            sys.exit(3)
+    if dados.get("sessao") not in (None, "", sessao):
+        raise ValueError("cópia de outra sessão")
+    print(json.dumps(dados))
+except FALHAS:
+    sys.exit(1)
+' "$JANGADA_CORE_PY/nucleo" "$JANGADA_ESTADO" "$s"
+}
+copia_rc=0
+copia_lida="$(ler_copia)" || copia_rc=$?
 
 worktree=""; ramo=""; base=""; raiz=""; execucao_sessao=""; registro="{}"; ilegivel=0; tem_registro=0
 if jangada_registro_existe "$pasta_registros" "$s"; then
@@ -100,27 +134,9 @@ recusar() {
 copia="$JANGADA_ESTADO/revisoes/$s.json"
 copia_protegida=0
 conferir_copia() {
-  local texto c valor rc=0
-  texto="$(python3 -I -B -c 'import json, os, sys
-sys.path.append(sys.argv[1])
-from pasta_sessao import FALHAS, objeto, pasta_leitura
-sessao = sys.argv[3]
-try:
-    with pasta_leitura(os.path.join(sys.argv[2], "revisoes")) as fd:
-        if fd is None:
-            sys.exit(3)
-        try:
-            dados = objeto(fd, sessao + ".json")
-        except FileNotFoundError:
-            sys.exit(3)
-    if dados.get("sessao") not in (None, "", sessao):
-        raise ValueError("cópia de outra sessão")
-    print(json.dumps(dados))
-except FALHAS:
-    sys.exit(1)
-' "$(dirname "${BASH_SOURCE[0]}")/../nucleo" "$JANGADA_ESTADO" "$s")" || rc=$?
-  ((rc != 3)) || return 0
-  if ((rc)); then
+  local texto="$copia_lida" c valor
+  ((copia_rc != 3)) || return 0
+  if ((copia_rc)); then
     echo "cópia protegida recusada: $copia é link, está ilegível ou é de outra sessão, ou revisoes/ não é pasta" >&2
     echo "nada foi feito; confira $JANGADA_ESTADO/revisoes" >&2
     exit 1
@@ -635,19 +651,22 @@ limpar() {
   local trava_revisoes
   exec {trava_revisoes}<"$JANGADA_ESTADO/revisoes/travas/$s"
   flock -w 15 "$trava_revisoes" || { echo "revisão ocupada; encerramento adiado" >&2; return 1; }
+  # Daqui ao fim ninguém abre nem restaura outra sessão com este nome: o que se
+  # confere agora vale para o kill-session e para cada remoção.
+  travar_abertura || { echo "a sessão $s está sendo aberta ou restaurada; nada foi feito, repita jangada-agente-fim $s" >&2; return 1; }
   # Enquanto o usuário respondia, esta sessão pode ter sido encerrada por outra
   # chamada e o nome, reaberto: o que vem a seguir atingiria a sessão nova.
-  local lido=""
-  if jangada_registro_existe "$pasta_registros" "$s"; then
-    lido="$(jangada_ler_da_sessao "$pasta_registros" "$s" "$s.json" | identidade_registro)" || lido=ilegível
-  fi
-  if [[ "$(jangada_pasta_sessao "$s" || true)" != "$pasta_registros" || ( -n "$lido" && "$lido" != "$identidade" ) ]]; then
-    echo "o registro de $s mudou durante o encerramento; nada foi feito, confira e repita jangada-agente-fim $s" >&2
-    exec {trava_revisoes}<&-
+  if ! mesma_abertura; then
+    echo "a sessão $s mudou durante o encerramento; nada foi feito, confira e repita jangada-agente-fim $s" >&2
     return 1
   fi
   # Parar o agente não apaga os documentos nem o trabalho produzido.
   "${JANGADA_TMUX[@]}" kill-session -t "=$s" 2>/dev/null || true
+  # O agente estava vivo desde a primeira leitura e pode ter fechado a pasta.
+  if [[ -n "$identidade_pasta" ]] && ! liberar_pasta; then
+    echo "encerramento bloqueado: registros mantidos em $pasta_registros; confira e repita jangada-agente-fim $s" >&2
+    return 1
+  fi
   # O atendente de uma sessão com regras de execução segura esta trava até
   # gravar o fim do que rodava. Segura aqui, nenhum outro grava no registro
   # entre a cópia e a remoção. O arquivo só existe se a sessão teve regras.
@@ -708,19 +727,18 @@ limpar() {
   local parecer registros_rc=0 encerrada=""
   if _jangada_pasta_propria "$pasta_registros" "$s"; then
     encerrada="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --encerrar "$JANGADA_ESTADO" "$s" \
-      15 "$identidade" -- "${JANGADA_TMUX[@]}")" || registros_rc=$?
+      15 "$identidade_pasta" "$TRAVA_ABERTURA" "$identidade" -- "${JANGADA_TMUX[@]}")" || registros_rc=$?
   elif [[ -d "$pasta_registros" ]]; then
     jangada_com_trava_dir "$pasta_registros" apagar_registros || registros_rc=$?
   fi
   if ((registros_rc)); then
     case "$registros_rc" in
       1) echo "registros de $s ocupados por outro processo" >&2 ;;
-      3) echo "o registro de $s mudou durante o encerramento" >&2 ;;
+      3) echo "a sessão $s mudou durante o encerramento" >&2 ;;
       *) echo "falha ao retirar os registros de $s" >&2 ;;
     esac
     echo "encerramento incompleto: registros mantidos em $pasta_registros; confira e repita jangada-agente-fim $s" >&2
     ((!assinar)) || echo "!! a integração ficou sem assinatura; rode jangada-assinar antes do push" >&2
-    exec {trava_revisoes}<&-
     return 1
   fi
   [[ -z "$encerrada" ]] || echo "registros guardados em $encerrada"
@@ -734,6 +752,7 @@ limpar() {
     "$JANGADA_ESTADO/revisoes/execucoes-$s.jsonl" "$JANGADA_ESTADO/revisoes/$s.json"
   # Um gancho pode deixar processo vivo, que herdaria as travas.
   [[ -z "$trava_rodar" ]] || exec {trava_rodar}<&-
+  soltar_abertura
   exec {trava_revisoes}<&-
   echo "sessão encerrada: $s"
   # Só depois do branch -d: assinar reescreve os commits do ramo, e o git
@@ -745,10 +764,60 @@ limpar() {
   "$JANGADA_CORE_PATH/bin/jangada-gancho" pos-agente-fim "$s" "$raiz" "$integrado"
 }
 
+# A trava do jangada-agente e do --restaurar, tomada depois da de
+# revisoes/travas/ e antes da pasta dos registros. Solta pelo flock -u, e não só
+# fechada, porque um processo filho pode ficar vivo com o descritor. Dentro do
+# isolamento, a trava de fora está oculta e não há o que segurar.
+TRAVA_ABERTURA=""
+travar_abertura() {
+  local pasta="$JANGADA_ESTADO/revisoes/.travas" arq
+  [[ -z "${JANGADA_ISOLADO:-}" ]] || return 0
+  arq="$pasta/$s.lock"
+  (umask 077; mkdir -p "$pasta") || return 1
+  [[ ! -L "$pasta" && ! -L "$arq" && ! -e "$arq.d" ]] && { [[ ! -e "$arq" ]] || [[ -f "$arq" && -O "$arq" ]]; } || return 1
+  (umask 077; : >>"$arq") && exec {TRAVA_ABERTURA}>>"$arq" || return 1
+  trap soltar_abertura EXIT
+  flock -w 15 "$TRAVA_ABERTURA"
+}
+soltar_abertura() {
+  [[ -n "$TRAVA_ABERTURA" ]] || return 0
+  flock -u "$TRAVA_ABERTURA" || true
+  exec {TRAVA_ABERTURA}>&-
+  TRAVA_ABERTURA=""
+}
+
+# Devolve ao dono a permissão da pasta própria; falha se ela não é mais a lida.
+liberar_pasta() {
+  [[ "$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --liberar "$JANGADA_ESTADO" "$s" "$identidade_pasta" 2>/dev/null)" \
+    == "$identidade_pasta" ]]
+}
+
+# Diz se o nome ainda é da abertura lida no começo. A pasta própria responde
+# pela identidade, mesmo sem registro. Em agentes/, que é comum, responde a cópia
+# protegida; só a sessão que nunca teve cópia depende do registro.
+mesma_abertura() {
+  local texto rc=0
+  if _jangada_pasta_propria "$pasta_registros" "$s"; then
+    # Confere a identidade antes de mudar a permissão, e o registro precisa dela.
+    [[ -n "$identidade_pasta" ]] && liberar_pasta || return 1
+  else
+    [[ ! -e "$JANGADA_ESTADO/sessoes/$s" && ! -L "$JANGADA_ESTADO/sessoes/$s" ]] || return 1
+  fi
+  texto="$(ler_copia)" || rc=$?
+  [[ "$rc" == "$copia_rc" && "$texto" == "$copia_lida" ]] || return 1
+  if jangada_registro_existe "$pasta_registros" "$s"; then
+    texto="$(jangada_ler_da_sessao "$pasta_registros" "$s" "$s.json" | identidade_registro)" || return 1
+    [[ "$texto" == "$identidade" ]]
+  else
+    ((!tem_registro)) || [[ -n "$identidade_pasta" || "$copia_rc" == 0 ]]
+  fi
+}
+
 # Pasta própria de uma abertura morta antes de gravar: não há o que arquivar, e
-# o arquivamento recusaria para sempre, com o nome preso.
+# o arquivamento recusaria para sempre, com o nome preso. Pasta que não se lê
+# não prova nada: segue para o arquivamento, que recusa.
 sem_documentos() {
-  _jangada_pasta_propria "$pasta_registros" "$s" || return 1
+  _jangada_pasta_propria "$pasta_registros" "$s" && [[ -r "$pasta_registros" && -x "$pasta_registros" ]] || return 1
   local p nome
   for p in "$pasta_registros" "$JANGADA_ESTADO/revisoes"; do
     for nome in "$s.json" "prompt-$s.md" "protocolo-$s.md" "execucoes-$s.jsonl"; do
@@ -764,11 +833,8 @@ sem_documentos() {
 # o conferido fica. Devolve 3 nesse caso e 4 em falha ao apagar; 1 é a trava
 # que não veio.
 apagar_registros() {
-  local parecer atual falha=0
-  if jangada_registro_existe "$pasta_registros" "$s"; then
-    atual="$(jangada_ler_da_sessao "$pasta_registros" "$s" "$s.json" | identidade_registro)" || return 3
-    [[ "$atual" == "$identidade" ]] || return 3
-  fi
+  local parecer falha=0
+  mesma_abertura || return 3
   rm -f "$arq" || falha=4
   # Os pareceres do jangada-validar contam as rodadas: uma sessão nova com o
   # mesmo nome começa da primeira. Só -rN.md, para não levar os de proj--fix-rotas
@@ -866,8 +932,9 @@ if [[ "${JANGADA_SESSAO:-}" == "$s" ]]; then
     echo "!! a integração ficou sem assinatura; rode jangada-assinar num terminal comum antes do push" >&2
     assinar=0
   fi
-  export s worktree ramo raiz arq pasta_registros identidade execucao_sessao forcar apagar_ramo integrado assinar modo_clone fonte
-  export -f limpar registrar_consumo_tarefa apagar_registros sem_documentos identidade_registro
+  export s worktree ramo raiz arq pasta_registros identidade identidade_pasta copia_rc copia_lida tem_registro TRAVA_ABERTURA execucao_sessao forcar apagar_ramo integrado assinar modo_clone fonte
+  export -f limpar registrar_consumo_tarefa apagar_registros sem_documentos identidade_registro ler_copia liberar_pasta mesma_abertura \
+    travar_abertura soltar_abertura
   # shellcheck disable=SC2016
   if ! em_separado "$pasta_registros" "fim-$s.log" bash -c 'sleep 0.5; source "$1"; limpar' _ "$JANGADA_CORE_PATH/bin/jangada-config"; then
     echo "nada foi feito; confira $registro e a pasta $pasta_registros, ou encerre de fora da sessão" >&2

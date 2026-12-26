@@ -127,7 +127,7 @@ listar() {
 # em "concluido" ou "aguardando" não é órfão: é resultado, e fica até alguém
 # encerrar a sessão no seletor ou até vencer o prazo.
 limpar_orfaos() {
-  local arq s vivas pasta rc=0 ORFAO_OCUPADA="" ORFAO_ESTADO="" ORFAO_LIDO=""
+  local arq s vivas pasta rc=0 ORFAO_OCUPADA="" ORFAO_ESTADO="" ORFAO_LIDO="" ORFAO_PASTA="" viva
   jangada_sessoes_conferir || rc=$?
   if ((rc == 1)); then
     echo "jangada-agentes: $JANGADA_ESTADO/sessoes não é uma pasta confiável (link, arquivo ou sem permissão); limpeza interrompida, nada foi apagado" >&2
@@ -141,6 +141,14 @@ limpar_orfaos() {
     for pasta in "$JANGADA_ESTADO/sessoes"/{*,.[!.]*,..?*}; do
       [[ -e "$pasta" || -L "$pasta" ]] || continue
       s="${pasta##*/}"
+      viva=0
+      ! grep -qxF -- "$s" <<<"$vivas" || viva=1
+      # Qual pasta decidiu, antes de ler qualquer coisa dela: só essa é movida. A
+      # permissão que o agente tirou volta, ou a pasta prenderia o nome.
+      ORFAO_PASTA="$(stat -c %d:%i -- "$pasta" 2>/dev/null)" || continue
+      if ((!viva)) && [[ -z "${JANGADA_ISOLADO:-}" && -d "$pasta" && ! -L "$pasta" && ! ( -r "$pasta" && -w "$pasta" && -x "$pasta" ) ]]; then
+        python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --liberar "$JANGADA_ESTADO" "$s" "$ORFAO_PASTA" >/dev/null 2>&1 || true
+      fi
       if [[ "$(jangada_pasta_sessao "$s")" != "$pasta" ]]; then
         printf 'jangada-agentes: sessoes/%q ignorada na limpeza: nome inválido, link ou pasta sem permissão\n' "$s" >&2
         continue
@@ -148,7 +156,7 @@ limpar_orfaos() {
       arq="$pasta/$s.json"
       if [[ -L "$arq" || ( -e "$arq" && ! -d "$arq" ) ]]; then
         limpar_orfao "$pasta" "$s" "$vivas"
-      elif ! grep -qxF -- "$s" <<<"$vivas"; then
+      elif ((!viva)); then
         guardar_sem_registro "$pasta" "$s"
       fi
     done
@@ -189,7 +197,8 @@ destino_orfao() {
 
 # Tira sessoes/SESSAO do caminho, para encerradas/. Sessão que está abrindo,
 # viva ou ainda montada fica para a próxima limpeza. LIDO são os campos do
-# registro que decidiu: se mudaram, um hook gravou no meio e a pasta fica.
+# registro que decidiu: se mudaram, um hook gravou no meio e a pasta fica. Fica
+# também a que não é mais ORFAO_PASTA, de outra abertura com o mesmo nome.
 # Uso: guardar_encerrada SESSAO LIDO
 guardar_encerrada() {
   local erro rc=0 trava="$JANGADA_ESTADO/revisoes/travas/$1" trava_fd=""
@@ -200,7 +209,7 @@ guardar_encerrada() {
     exec {trava_fd}<"$trava"
     flock -n "$trava_fd" || { exec {trava_fd}<&-; return 0; }
   fi
-  erro="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --encerrar "$JANGADA_ESTADO" "$1" 0 "$2" \
+  erro="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --encerrar "$JANGADA_ESTADO" "$1" 0 "$ORFAO_PASTA" - "$2" \
     -- "${JANGADA_TMUX[@]}" 2>&1 >/dev/null)" || rc=$?
   [[ -z "$trava_fd" ]] || exec {trava_fd}<&-
   case "$rc" in
@@ -237,6 +246,7 @@ limpar_orfao() {
   fi
   _limpar_sob_trava() {
     local destino=0
+    ! _jangada_pasta_propria "$1" "$2" || [[ "$(stat -c %d:%i -- "$1" 2>/dev/null)" == "$ORFAO_PASTA" ]] || return 0
     jangada_registro_existe "$1" "$2" || return 0
     destino_orfao "$1" "$2" || destino=$?
     case "$destino" in

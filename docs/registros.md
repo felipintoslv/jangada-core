@@ -65,8 +65,17 @@ confere que as duas dão a mesma resposta.
   processo com a pasta montada; espera 15 s. Se algo falha, avisa, sai com
   código 1 e nada é apagado: as marcas de `revisoes/` só saem depois do
   movimento, e o comando pode ser repetido. Sem o registro, que o agente pode
-  apagar, o clone a remover sai da cópia protegida `revisoes/X.json`. Registro
-  que mudou enquanto o usuário respondia para tudo antes de fechar o tmux.
+  apagar, o clone a remover sai da cópia protegida `revisoes/X.json`.
+- **Qual abertura é encerrada:** o `jangada-agente-fim` guarda, antes da
+  primeira leitura, a identidade da pasta (dispositivo e inode) e o conteúdo da
+  cópia protegida. Confere os dois de novo com a trava de abertura na mão, antes
+  de fechar o tmux, e segura a trava até o fim: ninguém reabre nem restaura o
+  nome no meio. Se mudaram, sai com código 1 sem alterar nada. Em `agentes/`, que
+  é comum, vale a cópia protegida; ali, `sessoes/X` criada no meio também recusa.
+- **Pasta fechada pelo agente:** ele é dono da pasta e pode tirar a permissão
+  dela. O encerramento e a limpeza de órfãos a devolvem (0700), pelo descritor e
+  só na pasta do mesmo dono, antes de ler. A limpeza não mexe na da sessão viva.
+  Os outros comandos recusam a pasta fechada.
 - **`encerradas/`:** criada com 0700 e oculta em todo isolamento. Nenhuma
   consulta lista o que está ali; só a limpeza da seção 13 apaga.
 - **Nos dois lugares:** vale `sessoes/X`, uma vez na lista. Se ela existe sem

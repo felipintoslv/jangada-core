@@ -424,18 +424,92 @@ rodar jangada-agente-fim proj--t
 conferir "sem o registro, o encerramento ainda remove o clone ($rc)" \
   igual "$rc $(ls "$sessoes") $(guardada proj--t | wc -l) $(ls -d "$wts/proj/t" 2>/dev/null)" "0  1 "
 # Enquanto a pergunta espera, o nome é encerrado e reaberto por outra chamada.
-limpar_t; abrir_t; echo pendente >"$wts/proj/t/novo.txt"
-echo proj--t >"$tmp/vivas"; rm -f "$tmp/resposta"; mkfifo "$tmp/resposta"
-timeout 20 "$nucleo_teste/bin/jangada-agente-fim" proj--t <"$tmp/resposta" >"$tmp/saida" 2>&1 &
-pid=$!
-exec 7>"$tmp/resposta"
-for ((i = 0; i < 100; i++)); do grep -q novo.txt "$tmp/saida" && break; sleep 0.1; done
-jq '.desde = "2001-01-01T00:00:00-03:00"' "$sessoes/proj--t/proj--t.json" >"$tmp/outra.json"
-cp "$tmp/outra.json" "$sessoes/proj--t/proj--t.json"
-echo s >&7; exec 7>&-; wait "$pid"; rc=$?
-conferir "nome reaberto durante a pergunta: a sessão nova fica inteira ($rc)" \
-  igual "$rc $(cat "$tmp/vivas") $(cat "$wts/proj/t/novo.txt") $(ls "$sessoes" "$estado/revisoes/proj--t.json" | wc -l)" "1 proj--t pendente 4"
-conferir "e o encerramento diz que o registro mudou" grep -q 'mudou durante o encerramento' "$tmp/saida"
+fim_na_pergunta() { # MUDANÇA: roda enquanto o encerramento espera a resposta
+  echo pendente >"$wts/proj/t/novo.txt"
+  echo proj--t >"$tmp/vivas"; rm -f "$tmp/resposta"; mkfifo "$tmp/resposta"
+  timeout 40 "$nucleo_teste/bin/jangada-agente-fim" proj--t <"$tmp/resposta" >"$tmp/saida-fim" 2>&1 &
+  pid=$!
+  exec 7>"$tmp/resposta"
+  for ((i = 0; i < 100; i++)); do grep -q novo.txt "$tmp/saida-fim" && break; sleep 0.1; done
+  "$1" 7>&-
+  lista_t >"$tmp/retrato-lista"
+  echo s >&7; exec 7>&-; wait "$pid"; rc=$?
+}
+# Sem as travas, que o encerramento cria. A pasta fechada aparece pelo próprio modo.
+lista_t() {
+  { find "$estado" "$wts" "$proj" ! -name '*.lock' ! -path '*/revisoes/travas*' ! -path '*/revisoes' \
+    -printf '%p %y %m %i %s %T@ %l\n' 2>/dev/null || true; } | sort
+}
+nada_mudou() { # a sessão nova segue viva e nada no disco mudou
+  igual "$rc $(cat "$tmp/vivas") $(cat "$wts/proj/t/novo.txt")" "1 proj--t pendente" \
+    && lista_t | cmp -s "$tmp/retrato-lista" - \
+    && grep -q 'mudou durante o encerramento' "$tmp/saida-fim"
+}
+reabrir() { # encerra e abre de novo com o mesmo nome; o clone tem trabalho novo
+  : >"$tmp/vivas"
+  rm "$wts/proj/t/novo.txt"
+  rodar jangada-agente-fim proj--t
+  git -C "$proj" branch -D agente/t >/dev/null 2>&1
+  abrir_t
+  echo pendente >"$wts/proj/t/novo.txt"; echo proj--t >"$tmp/vivas"
+}
+reabrir_sem_registro() { reabrir; rm "$sessoes/proj--t/proj--t.json"; }
+reabrir_fechada() { reabrir_sem_registro; chmod 000 "$sessoes/proj--t"; }
+trocar_registro() {
+  jq '.desde = "2001-01-01T00:00:00-03:00"' "$sessoes/proj--t/proj--t.json" >"$tmp/outra.json"
+  cp "$tmp/outra.json" "$sessoes/proj--t/proj--t.json"
+}
+# A mesma abertura com os registros em agentes/, como a versão anterior deixava.
+para_agentes() { mv "$sessoes/proj--t/"* "$agentes/"; rmdir "$sessoes/proj--t"; }
+trocar_copia() { rm "$agentes/proj--t.json"; jq '.execucao = "exe-0123456789abcdef"' "$estado/revisoes/proj--t.json" >"$tmp/outra.json"; cp "$tmp/outra.json" "$estado/revisoes/proj--t.json"; }
+sumir_copia() { rm "$agentes/proj--t.json" "$estado/revisoes/proj--t.json"; }
+for mudanca in trocar_registro reabrir reabrir_sem_registro reabrir_fechada; do
+  limpar_t; abrir_t; fim_na_pergunta "$mudanca"
+  conferir "$mudanca durante a pergunta: a sessão nova fica inteira ($rc)" nada_mudou
+done
+for mudanca in reabrir reabrir_sem_registro trocar_copia sumir_copia; do
+  limpar_t; abrir_t; para_agentes; fim_na_pergunta "$mudanca"
+  conferir "sessão antiga, $mudanca durante a pergunta: a sessão nova fica inteira ($rc)" nada_mudou
+done
+limpar_t; abrir_t; para_agentes; fim_na_pergunta true
+conferir "sessão antiga, sem mudança: encerra ($rc)" igual "$rc $(cat "$tmp/vivas") $(find "$agentes" -name '*proj--t*' ! -path '*/.travas*') $(ls -d "$wts/proj/t" 2>/dev/null)" "0   "
+apagar_registro() { rm "$agentes/proj--t.json"; }
+limpar_t; abrir_t; para_agentes; fim_na_pergunta apagar_registro
+conferir "sessão antiga que só apagou o registro: encerra pela cópia ($rc)" igual "$rc $(cat "$tmp/vivas") $(ls -d "$wts/proj/t" 2>/dev/null)" "0  "
+limpar_t; abrir_t
+exec 7>>"$estado/revisoes/.travas/proj--t.lock"; flock 7; echo proj--t >"$tmp/vivas"
+timeout 40 "$nucleo_teste/bin/jangada-agente-fim" proj--t >"$tmp/saida" 2>&1 7>&-; rc=$?; exec 7>&-
+conferir "em abertura ou restauração, o encerramento não fecha o tmux ($rc)" \
+  igual "$rc $(cat "$tmp/vivas") $(grep -c 'sendo aberta ou restaurada' "$tmp/saida") $(ls "$sessoes")" "1 proj--t 1 proj--t"
+rodar jangada-agente-fim proj--t
+conferir "com a trava solta, encerra e não a deixa presa ($rc)" \
+  igual "$rc $(ls "$sessoes") $(flock -n "$estado/revisoes/.travas/proj--t.lock" echo livre)" "0  livre"
+
+# O agente é dono da pasta e pode tirar a permissão dela.
+if [[ "$(id -u)" != 0 ]]; then
+  vencido='{"agente": "", "dir": "/nada", "atualizado": "2001-01-01T00:00:00Z"}'
+  for modo in 000 100 300; do
+    limpar_t; abrir_t; chmod "$modo" "$sessoes/proj--t"
+    rodar jangada-agente-fim proj--t
+    conferir "pasta em $modo: encerra, remove o clone e guarda os registros ($rc)" \
+      igual "$rc $(ls "$sessoes") $(guardados proj--t) $(ls -d "$wts/proj/t" 2>/dev/null)" "0  proj--t.json prompt-proj--t.md protocolo-proj--t.md "
+    conferir "pasta em $modo: as evidências da pasta foram arquivadas" \
+      jq -se 'any(.[]; .sessao == "proj--t" and (.documentos | has("agentes/proj--t.json") and has("agentes/prompt-proj--t.md")))' "$estado/revisoes/arquivo"/*.json
+    limpar_t; abrir_t; fechar() { chmod "$modo" "$sessoes/proj--t"; }; fim_na_pergunta fechar
+    conferir "pasta em $modo durante a pergunta: encerra ($rc)" igual "$rc $(ls "$sessoes") $(guardados proj--t)" "0  proj--t.json prompt-proj--t.md protocolo-proj--t.md"
+
+    novo_estado
+    gravar "$sessoes/velha" velha V "$vencido"; gravar "$sessoes/recente" recente R '{"estado": "interrompido"}'
+    gravar "$sessoes/viva" viva V "$vencido"; echo viva >"$tmp/vivas"
+    mkdir "$sessoes/vazia" "$sessoes/semreg"; touch -d '8 days ago' "$sessoes/semreg"
+    chmod "$modo" "$sessoes"/*
+    rodar jangada-agentes --limpar-orfaos
+    conferir "pasta em $modo: a limpeza move só as vencidas ($rc)" \
+      igual "$rc $(ls "$sessoes" | paste -sd' ') $(ls "$encerradas" | sed 's/\..*//' | paste -sd' ')" "0 recente vazia viva semreg velha"
+    conferir "pasta em $modo: a limpeza não mexe na viva" igual "$(stat -c %a "$sessoes/viva")" "${modo#00}"
+    conferir "pasta em $modo: a guardada fica inteira" igual "$(ls "$(guardada velha)" | wc -l)" 5
+  done
+fi
 limpar_t; gravar "$agentes" proj--t ANTIGA; antes="$(retrato_t)"; abrir_t
 conferir "registro em agentes/ com o mesmo nome: recusa sem mudar nada" igual "$rc $(retrato_t)" "1 $antes"
 conferir "a recusa diz o que fazer" grep -q 'jangada-agentes --restaurar proj--t' "$tmp/saida"
