@@ -1020,7 +1020,7 @@ done
 montar clone; mkdir "$log"
 intacto "log: pasta" iso--a 'nada foi feito'
 # Com os registros em sessoes/SESSAO, o log nasce ali e vai com a pasta.
-em_pasta_propria() { mkdir -p -m 700 "$est/sessoes/iso--a"; mv "$est/agentes/iso--a.json" "$est/sessoes/iso--a/"; }
+em_pasta_propria() { (umask 077; mkdir -p "$est/sessoes/iso--a"); mv "$est/agentes/iso--a.json" "$est/sessoes/iso--a/"; }
 montar clone; em_pasta_propria; mkdir "$est/sessoes/iso--a/fim-iso--a.log"
 intacto "log: pasta em sessoes/" iso--a 'nada foi feito'
 sleep 1

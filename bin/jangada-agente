@@ -515,7 +515,7 @@ recusar_pasta_propria() {
     jangada_pasta_recusada jangada-agente "$1"
     exit 1
   elif [[ "$pasta" != "$JANGADA_ESTADO/agentes" ]]; then
-    echo "jangada-agente: já há registros da sessão $1 em $pasta; encerre-a com jangada-agente-fim $1 ou use outro nome. Nada foi alterado." >&2
+    echo "jangada-agente: já há registros da sessão $1 em $pasta; retome-a com jangada-agentes --restaurar $1, encerre-a com jangada-agente-fim $1 ou use outro nome. Nada foi alterado." >&2
     exit 1
   elif [[ -z "${JANGADA_ISOLADO:-}" && ( -e "$pasta/$1.json" || -L "$pasta/$1.json" ) ]]; then
     echo "jangada-agente: já há o registro da sessão $1 em $pasta; retome-a com jangada-agentes --restaurar $1, encerre-a com jangada-agente-fim $1 ou use outro nome. Nada foi alterado." >&2

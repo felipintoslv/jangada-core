@@ -356,7 +356,7 @@ mkdir -p "$tmp/config/jangada/projetos"
 politica_arq="$tmp/config/jangada/projetos/app.json"
 # Sem política, opções redutoras preservam comando e campos dos registros.
 abrir --agente agy --direto
-for pasta in agentes revisoes; do
+for pasta in sessoes/app revisoes; do
   for campo in politica_projeto mediacao politica_sessao politica_sha256; do
     jqok --arg campo "$campo" 'has($campo) | not' "$estado/$pasta/app.json"
   done
@@ -366,18 +366,20 @@ if tr '\0' '\n' <"$tmp/tmux.cmd" | grep -Fx -e --sem-mediacao -e --sem-politica-
   exit 1
 fi
 cp "$tmp/tmux.cmd" "$tmp/comando-base"
-jq 'del(.desde,.atualizado,.execucao)' "$estado/agentes/app.json" >"$tmp/estado-base"
+jq 'del(.desde,.atualizado,.execucao)' "$estado/sessoes/app/app.json" >"$tmp/estado-base"
 jq 'del(.desde,.execucao)' "$estado/revisoes/app.json" >"$tmp/revisao-base"
+# Com a pasta de pé, a segunda abertura do mesmo nome seria recusada.
+rm -r "$estado/sessoes/app"
 abrir --agente agy --direto --sem-mediacao --sem-politica-projeto
 cmp "$tmp/comando-base" "$tmp/tmux.cmd"
-jq 'del(.desde,.atualizado,.execucao)' "$estado/agentes/app.json" | cmp - "$tmp/estado-base"
+jq 'del(.desde,.atualizado,.execucao)' "$estado/sessoes/app/app.json" | cmp - "$tmp/estado-base"
 jq 'del(.desde,.execucao)' "$estado/revisoes/app.json" | cmp - "$tmp/revisao-base"
 ok "sem política: comando, settings e registros preservados"
 
 jq -n --arg raiz "$raiz" '{versao:1,raiz:$raiz,mediacao:true,executar:[{id:"python",binario:"python3"}]}' >"$politica_arq"
 abrir --agente agy --nome congelada
 jqok '.politica_sessao.mediacao and (.politica_sessao.executar | length == 1) and (.politica_sha256 | length == 64)' "$estado/revisoes/app--congelada.json"
-jqok '.politica_projeto and .mediacao and (has("politica_sessao") | not) and (has("politica_sha256") | not)' "$estado/agentes/app--congelada.json"
+jqok '.politica_projeto and .mediacao and (has("politica_sessao") | not) and (has("politica_sha256") | not)' "$estado/sessoes/app--congelada/app--congelada.json"
 cp "$estado/revisoes/app--congelada.json" "$tmp/congelada"
 cat >"$tmp/bin/jangada-terminal" <<'EOF'
 #!/usr/bin/env bash
@@ -413,6 +415,7 @@ recusou_sem_restos() {
   if abrir --agente agy --nome recusada "$@"; then return 1; fi
   test ! -e "$wts/recusada"
   test ! -e "$estado/agentes/app--recusada.json"
+  test ! -e "$estado/sessoes/app--recusada"
   test ! -e "$estado/revisoes/app--recusada.json"
   ! git -C "$raiz" show-ref --quiet refs/heads/agente/recusada
 }
@@ -433,7 +436,8 @@ for ponto in 1 2 3; do
   for opcao in --sem-mediacao --sem-politica-projeto; do
     antes=(FALSO_TMUX_JA_EXISTE_NA_TRAVA="$ponto")
     if abrir --agente agy --nome congelada "$opcao"; then falha "anexo no ponto $ponto aceitou $opcao"; fi
-    grep -q 'opções de política' "$tmp/saida"
+    # No terceiro ponto a pasta da sessão, de pé sem tmux, já recusou o nome.
+    if ((ponto < 3)); then grep -q 'opções de política' "$tmp/saida"; else grep -q "$estado/sessoes/app--congelada" "$tmp/saida"; fi
     cmp "$tmp/congelada" "$estado/revisoes/app--congelada.json"
   done
 done
@@ -449,8 +453,8 @@ ok "abertura: congelamento, homônimo, isolamento e anexo nos três pontos"
 # A configuração editada não participa da restauração; só a cópia protegida.
 for provedor in claude codex agy; do
   jq --arg agente "$provedor" '.agente=$agente | del(.modelos_tarefa)' "$tmp/congelada" >"$estado/revisoes/app--congelada.json"
-  jq --arg agente "$provedor" --arg dir "$wts/congelada" '.dir=$dir | .agente=$agente | del(.modelos_tarefa) | .politica_sessao="adulterada" | .politica_sha256="falso"' "$estado/agentes/app--congelada.json" >"$tmp/estado"
-  cp "$tmp/estado" "$estado/agentes/app--congelada.json"
+  jq --arg agente "$provedor" --arg dir "$wts/congelada" '.dir=$dir | .agente=$agente | del(.modelos_tarefa) | .politica_sessao="adulterada" | .politica_sha256="falso"' "$estado/sessoes/app--congelada/app--congelada.json" >"$tmp/estado"
+  cp "$tmp/estado" "$estado/sessoes/app--congelada/app--congelada.json"
   rodar "$core/bin/jangada-agentes" --restaurar app--congelada || { cat "$tmp/saida"; exit 1; }
   test -e "$tmp/tmux.cmd"
   for campo in agente perfil; do
@@ -460,12 +464,12 @@ for provedor in claude codex agy; do
     else
       trocado=outro-perfil
     fi
-    jq --arg campo "$campo" --arg valor "$trocado" '.[$campo]=$valor' "$tmp/estado" >"$estado/agentes/app--congelada.json"
+    jq --arg campo "$campo" --arg valor "$trocado" '.[$campo]=$valor' "$tmp/estado" >"$estado/sessoes/app--congelada/app--congelada.json"
     if rodar "$core/bin/jangada-agentes" --restaurar app--congelada; then falha "restauração aceitou troca de $campo"; fi
     test ! -e "$tmp/tmux.cmd"
     grep -q 'difere do registro protegido' "$tmp/saida"
   done
-  cp "$tmp/estado" "$estado/agentes/app--congelada.json"
+  cp "$tmp/estado" "$estado/sessoes/app--congelada/app--congelada.json"
   copia="$estado/revisoes/app--congelada.json"
   if [[ "$provedor" != agy ]]; then
   for tipo in ausente symlink pasta grande json; do
@@ -492,7 +496,7 @@ for provedor in claude codex agy; do
   test ! -e "$tmp/tmux.cmd"
   jq --arg agente "$provedor" '.agente=$agente | del(.modelos_tarefa)' "$tmp/congelada" >"$estado/revisoes/app--congelada.json"
   mkdir -p "$tmp/outro/app"
-  jq --arg dir "$tmp/outro/app" '.dir=$dir' "$tmp/estado" >"$estado/agentes/app--congelada.json"
+  jq --arg dir "$tmp/outro/app" '.dir=$dir' "$tmp/estado" >"$estado/sessoes/app--congelada/app--congelada.json"
   if rodar "$core/bin/jangada-agentes" --restaurar app--congelada; then falha "restauração aceitou outra pasta"; fi
   test ! -e "$tmp/tmux.cmd"
 done

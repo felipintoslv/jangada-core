@@ -400,7 +400,7 @@ exec "$(command -v python3)" "\$@"
 FIM
 chmod +x "$tmp/falhas/python3"
 sed -i '/^gravar_atomico() {$/a\  [[ "$1" != *"${FALSO_FALHAR:-/nada/}"* ]] || return 1' "$nucleo_teste/bin/jangada-agente"
-abrir_t() { (cd "$proj" && PATH="$tmp/falhas:$PATH" rodar jangada-agente --projeto "$proj" --nome t --agente claude --prompt pedido "$@"; echo "$rc" >"$tmp/rc"); rc="$(cat "$tmp/rc")"; }
+abrir_t() { (cd "$proj" && PATH="$tmp/falhas:$PATH" rodar jangada-agente --projeto "$proj" --nome t --agente claude --prompt pedido; echo "$rc" >"$tmp/rc"); rc="$(cat "$tmp/rc")"; }
 sem_sobra() { # nem pasta, nem clone, nem ramo, nem arquivo com o nome da sessão
   [[ -z "$(ls -A "$sessoes" 2>/dev/null)" && ! -e "$wts/proj/t" && ! -e "$encerradas" ]] \
     && ! git -C "$proj" show-ref --verify --quiet refs/heads/agente/t \
