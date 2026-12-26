@@ -13,6 +13,13 @@ JANGADA_SESSOES="$JANGADA_ESTADO/agentes"
 # JANGADA_CORE_PATH, para um valor herdado de outra cópia não trocar o código lido.
 JANGADA_CORE_PY="$JANGADA_CORE_PATH"
 
+# O git que o Core roda abre o repositório da pasta, que é o conferido. Estas
+# variáveis o levariam a outro repositório, índice, refs ou objetos: saem aqui,
+# antes do primeiro git, e quem precisa de uma a define só para o comando.
+unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE GIT_IMPLICIT_WORK_TREE GIT_PREFIX GIT_INDEX_FILE \
+  GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_OBJECT_STORAGE_FORMAT GIT_REF_STORAGE_FORMAT \
+  GIT_REFERENCE_BACKEND GIT_NAMESPACE GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE GIT_GRAFT_FILE GIT_CONFIG
+
 # Valores padrão, substituídos pelo arquivo do usuário se ele existir.
 JANGADA_AGENTE=claude
 JANGADA_AGENTE_ARGS=
@@ -556,8 +563,9 @@ jangada_git_seguro() {
 # a cadeia dele conta. O .git que o git pula não conta nem encerra a busca, senão
 # um falso esconderia o FIFO do repositório de cima. O que deixa dúvida, como o
 # .git arquivo com destino inválido, em que o git dá erro, conta e não a encerra.
-# Sem repositório, para onde o git para: no disco montado e no
-# GIT_CEILING_DIRECTORIES.
+# Sem repositório, para onde o git para: no GIT_CEILING_DIRECTORIES e no disco
+# montado, se GIT_DISCOVERY_ACROSS_FILESYSTEM é falsa para ele. As variáveis que
+# trocariam o repositório ou os objetos saem do ambiente no começo deste arquivo.
 # shellcheck disable=SC2034 # JANGADA_ALTERNATES_* são lidas por quem carrega este arquivo
 jangada_alternates_regular() {
   local saida rc=0
@@ -628,6 +636,12 @@ def disco(pasta):
     except OSError:
         return None
 
+def atravessa():
+    # Falso para o git: vazio, false, no, off ou zero. No valor que ele não
+    # entende, e em que dá erro, a busca segue subindo.
+    valor = os.environb.get(b"GIT_DISCOVERY_ACROSS_FILESYSTEM", b"")
+    return not re.fullmatch(rb"(?i:|false|no|off|\s*[+-]?(0x)?0+[kmg]?)", valor)
+
 def tetos():
     vazio = False
     for teto in os.environb.get(b"GIT_CEILING_DIRECTORIES", b"").split(b":"):
@@ -652,7 +666,7 @@ def alvos(dados, base):
             yield from {alvo, os.path.normpath(alvo)}
 
 nivel, d = [], os.fsencode(os.path.realpath(sys.argv[1]))
-partida = None if b"GIT_DISCOVERY_ACROSS_FILESYSTEM" in os.environb else disco(d)
+partida = None if atravessa() else disco(d)
 paradas = set(tetos()) - {b"/"}
 while True:
     ponto, achou = os.path.join(d, b".git"), False
