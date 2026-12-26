@@ -339,7 +339,7 @@ def somar_revisor(estado, sessao, execucao=None, inicio=None):
             continue
         if (not isinstance(d, dict) or d.get('rotulo') != sessao
                 or (d.get('execucao') or None) != (execucao or None)
-                or d.get('etapa') != 'revisor' or d.get('resultado') not in {'aprovado', 'revisar'}):
+                or d.get('etapa') != 'revisor' or d.get('resultado') not in {'aprovado', 'revisar', 'aprovado_provedor_unico'}):
             continue
         if inicio:
             data = instante(d.get('data'))

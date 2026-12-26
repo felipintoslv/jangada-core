@@ -32,7 +32,9 @@ O objeto JSON tem `versao: 1` e três listas:
   `procedentes`, `rejeitados`, `sem_classificacao`, `casos`, `casos_taxa` e
   `taxa_procedencia`. A taxa divide procedentes por procedentes mais rejeitados.
   `null` indica que não há casos classificados. Linhas antigas sem `resposta`
-  não entram nos totais de classificação.
+  não entram nos totais de classificação. A aprovação dada só pelo próprio
+  provedor (`aprovado_provedor_unico`) conta em `pareceres` e em `rodadas`, e
+  aparece com esse nome em `ultimo_resultado`, nunca como `aprovado`.
 - `local_vs_agy`: uma entrada por papel e destino, com `chamadas`, `sucesso`,
   `recusas`, `segundos_medianos`, `tokens_entrada`, `tokens_saida`,
   `mudancas_local` e `origem: "sessao"`. Tokens sem divisão por entrada e saída

@@ -57,9 +57,13 @@ def carregar(estado, projeto, desde):
     return consumos, validacoes, delegacoes
 
 
+# O último é a aprovação do modelo do próprio provedor (docs/provedor-unico.md):
+# conta como rodada, mas não é revisão independente.
+COM_PARECER = ('aprovado', 'revisar', 'aprovado_provedor_unico')
+
+
 def rodada_valida(registro):
-    return (registro.get('etapa') == 'revisor'
-            and registro.get('resultado') in ('aprovado', 'revisar'))
+    return registro.get('etapa') == 'revisor' and registro.get('resultado') in COM_PARECER
 
 
 def montar(estado, projeto='', desde=''):
@@ -133,7 +137,7 @@ def montar_com_datas(estado, projeto='', desde=''):
                     if isinstance(x.get('segundos'), (int, float))))
     grupos = {}
     for v in validacoes:
-        if v.get('etapa') != 'revisor' or v.get('resultado') not in ('aprovado', 'revisar'): continue
+        if not rodada_valida(v): continue
         revisor = v.get('revisor') if isinstance(v.get('revisor'), str) else '?'
         modelo = v.get('modelo') if isinstance(v.get('modelo'), str) else '?'
         origem = v.get('origem')
