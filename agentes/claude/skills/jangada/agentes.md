@@ -378,6 +378,7 @@ O agente aberto pelo `jangada-agente` roda no bubblewrap, com
   `git rev-parse` e `git config -f OUTRO`, e segue a cadeia por sete níveis. Um
   FIFO em qualquer elo prende o comando: chame `jangada_pasta_conferir` antes do
   primeiro git numa pasta de agente, e use `git -C /` no que não depende dela.
+  `testes/git-alternates.sh` falha se um dos seis comandos ganha git sem `-C`.
 - Um soquete numa pasta montada com `--ro-bind` continua aceitando conexão.
 - Sessão antiga em worktree (aberta antes do clone, `.git` como arquivo):
   segue assim até o fim, com aviso ao reabrir. O `.git` comum é somente leitura, menos `objects`,
