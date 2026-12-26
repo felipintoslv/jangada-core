@@ -17,7 +17,7 @@
 #   jangada-agentes --observacao-json  caminhos públicos para avisos de mudança
 #   jangada-agentes --lista    lista simples: estado, sessão, diretório
 #   jangada-agentes --lista-atualizada  o mesmo que --lista; não limpa órfãos
-#   jangada-agentes --limpar-orfaos  remove os estados de sessões que já não existem
+#   jangada-agentes --limpar-orfaos  retira os estados de sessões que já não existem
 #   jangada-agentes --previa S conteúdo do painel de prévia da sessão S
 #   jangada-agentes --proximo  foca o próximo agente ativo ou que espera (SUPER+N)
 #   jangada-agentes --anterior volta ao agente focado antes do atual (SUPER+SHIFT+N)
@@ -127,7 +127,7 @@ listar() {
 # em "concluido" ou "aguardando" não é órfão: é resultado, e fica até alguém
 # encerrar a sessão no seletor ou até vencer o prazo.
 limpar_orfaos() {
-  local arq s vivas pasta rc=0 ORFAO_OCUPADA="" ORFAO_ESTADO=""
+  local arq s vivas pasta rc=0 ORFAO_OCUPADA="" ORFAO_ESTADO="" ORFAO_LIDO=""
   jangada_sessoes_conferir || rc=$?
   if ((rc == 1)); then
     echo "jangada-agentes: $JANGADA_ESTADO/sessoes não é uma pasta confiável (link, arquivo ou sem permissão); limpeza interrompida, nada foi apagado" >&2
@@ -135,6 +135,8 @@ limpar_orfaos() {
   fi
   vivas="$(sessoes_vivas)"
   if ((rc == 0)); then
+    # Nada em sessoes/X é apagado aqui: no prazo em que o registro sairia de
+    # agentes/, a pasta vai inteira para encerradas/, e o nome fica livre.
     # O "*" não casa com nome começado por ponto, que é nome de sessão válido.
     for pasta in "$JANGADA_ESTADO/sessoes"/{*,.[!.]*,..?*}; do
       [[ -e "$pasta" || -L "$pasta" ]] || continue
@@ -144,9 +146,11 @@ limpar_orfaos() {
         continue
       fi
       arq="$pasta/$s.json"
-      # Pasta com o nome do registro: o rm falharia, e não é registro.
-      [[ -L "$arq" || ( -e "$arq" && ! -d "$arq" ) ]] || continue
-      limpar_orfao "$pasta" "$s" "$vivas"
+      if [[ -L "$arq" || ( -e "$arq" && ! -d "$arq" ) ]]; then
+        limpar_orfao "$pasta" "$s" "$vivas"
+      elif ! grep -qxF -- "$s" <<<"$vivas"; then
+        guardar_sem_registro "$pasta" "$s"
+      fi
     done
   fi
   for arq in "$estado_dir"/*.json; do
@@ -158,7 +162,8 @@ limpar_orfaos() {
   done
 }
 
-# Diz em ORFAO_ESTADO o estado gravado e devolve o que fazer com o registro de
+# Diz em ORFAO_ESTADO o estado gravado, em ORFAO_LIDO os campos da decisão
+# (vazio se o registro não se lê), e devolve o que fazer com o registro de
 # sessão que não está viva: 0 mantém, 2 apaga, 3 marca como interrompida.
 # Uso: destino_orfao PASTA SESSAO
 destino_orfao() {
@@ -169,6 +174,7 @@ destino_orfao() {
     return 0
   fi
   ORFAO_ESTADO="$(jq -r '.estado // ""' <<<"$registro" 2>/dev/null || true)"
+  ORFAO_LIDO="$(jq -c '{worktree, ramo, base, raiz, execucao, desde, estado, atualizado}' <<<"$registro" 2>/dev/null || true)"
   atualizado="$(jq -r '.atualizado // ""' <<<"$registro" 2>/dev/null || true)"
   if guardado "$ORFAO_ESTADO" "$atualizado"; then
     return 0
@@ -181,6 +187,40 @@ destino_orfao() {
   return 2
 }
 
+# Tira sessoes/SESSAO do caminho, para encerradas/. Sessão que está abrindo,
+# viva ou ainda montada fica para a próxima limpeza. LIDO são os campos do
+# registro que decidiu: se mudaram, um hook gravou no meio e a pasta fica.
+# Uso: guardar_encerrada SESSAO LIDO
+guardar_encerrada() {
+  local erro rc=0 trava="$JANGADA_ESTADO/revisoes/travas/$1" trava_fd=""
+  [[ -z "${JANGADA_ISOLADO:-}" ]] || return 0
+  # O jangada-agente-fim segura esta trava desde antes de fechar o tmux: a pasta
+  # de uma sessão que está encerrando é dele.
+  if [[ -d "$trava" && ! -L "$trava" ]]; then
+    exec {trava_fd}<"$trava"
+    flock -n "$trava_fd" || { exec {trava_fd}<&-; return 0; }
+  fi
+  erro="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --encerrar "$JANGADA_ESTADO" "$1" 0 "$2" \
+    -- "${JANGADA_TMUX[@]}" 2>&1 >/dev/null)" || rc=$?
+  [[ -z "$trava_fd" ]] || exec {trava_fd}<&-
+  case "$rc" in
+    0) jangada_avisar_interface estado-sessao ;;
+    1) printf 'jangada-agentes: registros de %q ocupados por outro processo; sessão pulada na limpeza\n' "$1" >&2 ;;
+    3) ;;
+    *) printf 'jangada-agentes: registros de %q mantidos na limpeza: %s\n' "$1" "${erro#pasta_sessao: }" >&2 ;;
+  esac
+}
+
+# Pasta sem registro que se leia, porque a abertura não chegou a gravar ou o
+# agente o apagou ou trocou: a data dela conta o prazo das interrompidas.
+# Uso: guardar_sem_registro PASTA SESSAO
+guardar_sem_registro() {
+  local data
+  data="$(stat -c %Y -- "$1" 2>/dev/null)" || return 0
+  (( $(date +%s) - data > guardar_interrompido_horas * 3600 )) || return 0
+  guardar_encerrada "$2" ""
+}
+
 # A decisão sem trava só poupa a espera de quem fica. A que vale é refeita sob
 # a trava, porque o hook pode ter gravado um resultado no meio.
 # Uso: limpar_orfao PASTA SESSAO VIVAS
@@ -191,12 +231,18 @@ limpar_orfao() {
   fi
   destino_orfao "$1" "$2" || rc=$?
   ((rc)) || return 0
+  if ((rc == 2)) && _jangada_pasta_propria "$1" "$2"; then
+    if [[ -n "$ORFAO_LIDO" ]]; then guardar_encerrada "$2" "$ORFAO_LIDO"; else guardar_sem_registro "$1" "$2"; fi
+    return 0
+  fi
   _limpar_sob_trava() {
     local destino=0
     jangada_registro_existe "$1" "$2" || return 0
     destino_orfao "$1" "$2" || destino=$?
     case "$destino" in
-      2) rm -f "$1/$2.json" || return 4 ;;
+      2) # Mudou de destino no meio: a próxima limpeza decide.
+         ! _jangada_pasta_propria "$1" "$2" || return 0
+         rm -f "$1/$2.json" || return 4 ;;
       3) marcar "$1/$2.json" interrompido "tmux encerrado com o agente em $ORFAO_ESTADO" || return 4
          return 3 ;;
     esac
@@ -436,7 +482,8 @@ refazer_protocolo() {
       "$revisor")"
   fi
   printf '%s\n' "$texto" | gravar_atomico "$pasta/protocolo-$s.md" 2>/dev/null || return 1
-  PROTOCOLO_ARQ="$pasta/protocolo-$s.md"
+  # O caminho que o Codex abre é o de dentro do isolamento.
+  PROTOCOLO_ARQ="$JANGADA_ESTADO/agentes/protocolo-$s.md"
   PROTOCOLO_TEXTO="$texto"
 }
 

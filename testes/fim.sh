@@ -998,7 +998,7 @@ conferir "registro ausente: pasta e ramo ficam, sem chamar o jangada-projeto" \
 montar clone; echo '{"sessao":' >"$est/agentes/iso--a.json"
 intacto "registro ilegível" iso--a 'estado inválido'
 
-# Log do encerramento feito da própria sessão. O agente grava em agentes/.
+# Log do encerramento feito da própria sessão antiga, que grava em agentes/.
 log="$est/agentes/fim-iso--a.log"
 propria=1
 for tipo in link 'link quebrado' fifo 'arquivo com outro nome'; do
@@ -1019,13 +1019,10 @@ for tipo in link 'link quebrado' fifo 'arquivo com outro nome'; do
 done
 montar clone; mkdir "$log"
 intacto "log: pasta" iso--a 'nada foi feito'
-# Com os registros em sessoes/SESSAO, agentes/ só guarda o log.
-for alvo in "$so/fora" "$so/fora/nada"; do
-  montar clone
-  mkdir -p "$est/sessoes/iso--a"; mv "$est/agentes/iso--a.json" "$est/sessoes/iso--a/"
-  rm -r "$est/agentes"; ln -s "$alvo" "$est/agentes"
-  intacto "log: agentes/ como link para ${alvo##*/}" iso--a 'nada foi feito'
-done
+# Com os registros em sessoes/SESSAO, o log nasce ali e vai com a pasta.
+em_pasta_propria() { mkdir -p -m 700 "$est/sessoes/iso--a"; mv "$est/agentes/iso--a.json" "$est/sessoes/iso--a/"; }
+montar clone; em_pasta_propria; mkdir "$est/sessoes/iso--a/fim-iso--a.log"
+intacto "log: pasta em sessoes/" iso--a 'nada foi feito'
 sleep 1
 conferir "log: na recusa nenhum processo separado roda" test ! -s "$tmp/mortas"
 propria=""

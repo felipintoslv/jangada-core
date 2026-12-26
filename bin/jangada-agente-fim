@@ -40,7 +40,10 @@ arq="$pasta_registros/$s.json"
 
 # Sem arquivo de estado e sem sessão no tmux não há o que encerrar. Sem esta
 # conferência um nome errado terminava em "sessão encerrada" sem ter feito nada.
-if ! jangada_registro_existe "$pasta_registros" "$s" && ! "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null; then
+# A pasta própria conta mesmo sem registro, que o agente pode apagar: enquanto
+# ela existe, o nome fica preso.
+if ! _jangada_pasta_propria "$pasta_registros" "$s" && ! jangada_registro_existe "$pasta_registros" "$s" \
+    && ! "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null; then
   echo "sessão não encontrada: $s (veja jangada-agentes --lista)" >&2
   exit 1
 fi
@@ -638,9 +641,13 @@ limpar() {
   # O histórico protegido é publicado e conferido antes de qualquer remoção.
   # Falha de leitura, integridade, espaço ou publicação mantém os originais.
   local arquivo_historico
-  arquivo_historico="$(python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" arquivar "$JANGADA_ESTADO" "$s")" \
-    || { echo "encerramento bloqueado: evidências originais mantidas" >&2; return 1; }
-  echo "evidências preservadas: $arquivo_historico"
+  if sem_documentos; then
+    echo "a pasta $pasta_registros não tem documentos a arquivar"
+  else
+    arquivo_historico="$(python3 "$JANGADA_CORE_PATH/orquestracao/confianca.py" arquivar "$JANGADA_ESTADO" "$s")" \
+      || { echo "encerramento bloqueado: evidências originais mantidas" >&2; return 1; }
+    echo "evidências preservadas: $arquivo_historico"
+  fi
   registrar_consumo_tarefa || true
   if ((modo_clone)) && [[ -d "$worktree" ]]; then
     # O ramo da sessão vai para a raiz por fetch, que confere cada objeto, e
@@ -679,21 +686,25 @@ limpar() {
   fi
   # Com a trava de revisoes/ na mão, como o jangada-validar ao gravar o
   # resultado: a ordem é sempre revisoes/ antes da pasta dos registros.
-  local parecer registros_rc=0
-  if [[ -d "$pasta_registros" ]]; then
+  local parecer registros_rc=0 encerrada=""
+  if _jangada_pasta_propria "$pasta_registros" "$s"; then
+    encerrada="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --encerrar "$JANGADA_ESTADO" "$s" \
+      15 "$identidade" -- "${JANGADA_TMUX[@]}")" || registros_rc=$?
+  elif [[ -d "$pasta_registros" ]]; then
     jangada_com_trava_dir "$pasta_registros" apagar_registros || registros_rc=$?
   fi
   if ((registros_rc)); then
     case "$registros_rc" in
       1) echo "registros de $s ocupados por outro processo" >&2 ;;
       3) echo "o registro de $s mudou durante o encerramento" >&2 ;;
-      *) echo "falha ao apagar registros de $s" >&2 ;;
+      *) echo "falha ao retirar os registros de $s" >&2 ;;
     esac
     echo "encerramento incompleto: registros mantidos em $pasta_registros; confira e repita jangada-agente-fim $s" >&2
     ((!assinar)) || echo "!! a integração ficou sem assinatura; rode jangada-assinar antes do push" >&2
     exec {trava_revisoes}<&-
     return 1
   fi
+  [[ -z "$encerrada" ]] || echo "registros guardados em $encerrada"
   # As revisões feitas fora, pelo mesmo motivo. Dentro do isolamento a pasta
   # é a vazia que o oculta, e nada sai do disco; a marca que sobra vale só
   # para o commit dela.
@@ -715,9 +726,24 @@ limpar() {
   "$JANGADA_CORE_PATH/bin/jangada-gancho" pos-agente-fim "$s" "$raiz" "$integrado"
 }
 
-# Sob a trava da pasta dos registros. Outra abertura com o mesmo nome pode ter
-# publicado o registro dela desde a conferência: o que não é mais o conferido
-# fica. Devolve 3 nesse caso e 4 em falha ao apagar; 1 é a trava que não veio.
+# Pasta própria de uma abertura morta antes de gravar: não há o que arquivar, e
+# o arquivamento recusaria para sempre, com o nome preso.
+sem_documentos() {
+  _jangada_pasta_propria "$pasta_registros" "$s" || return 1
+  local p nome
+  for p in "$pasta_registros" "$JANGADA_ESTADO/revisoes"; do
+    for nome in "$s.json" "prompt-$s.md" "protocolo-$s.md" "execucoes-$s.jsonl"; do
+      [[ ! -e "$p/$nome" && ! -L "$p/$nome" ]] || return 1
+    done
+    ! compgen -G "$p/validacao-${s}[-.]*" >/dev/null || return 1
+  done
+}
+
+# Só para a sessão antiga, com registros em agentes/; a pasta própria sai
+# inteira para encerradas/. Sob a trava da pasta. Outra abertura com o mesmo
+# nome pode ter publicado o registro dela desde a conferência: o que não é mais
+# o conferido fica. Devolve 3 nesse caso e 4 em falha ao apagar; 1 é a trava
+# que não veio.
 apagar_registros() {
   local parecer atual falha=0
   if jangada_registro_existe "$pasta_registros" "$s"; then
@@ -727,7 +753,7 @@ apagar_registros() {
   rm -f "$arq" || falha=4
   # Os pareceres do jangada-validar contam as rodadas: uma sessão nova com o
   # mesmo nome começa da primeira. Só -rN.md, para não levar os de proj--fix-rotas
-  # junto com os de proj--fix. A pasta de sessoes/ fica.
+  # junto com os de proj--fix.
   for parecer in "$pasta_registros/validacao-$s-r"[0-9]*.md; do
     [[ "${parecer#"$pasta_registros/validacao-$s-r"}" =~ ^[0-9]+\.md$ ]] || continue
     rm -f "$parecer" || falha=4
@@ -793,18 +819,14 @@ registrar_consumo_tarefa() {
 }
 
 # Roda COMANDO num processo separado, que não cai com a sessão do tmux, com a
-# saída em agentes/NOME. O agente grava em agentes/: a entrada que estiver ali
-# sai, o arquivo é criado de novo com O_EXCL e o processo recebe o descritor já
-# aberto. Falha sem iniciar o processo. Uso: em_separado NOME COMANDO...
+# saída em PASTA/NOME, a dos registros da sessão. O agente grava nela: a entrada
+# que estiver ali sai, o arquivo é criado de novo com O_EXCL e o processo recebe
+# o descritor já aberto, que segue o arquivo quando a pasta muda de lugar. Falha
+# sem iniciar o processo. Uso: em_separado PASTA NOME COMANDO...
 em_separado() {
   python3 -I -B -c 'import os, subprocess, sys
-pasta = os.path.join(sys.argv[1], "agentes")
-nome = sys.argv[2]
+pasta, nome = sys.argv[1:3]
 try:
-    try:
-        os.mkdir(pasta)
-    except FileExistsError:
-        pass
     pasta_fd = os.open(pasta, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         os.unlink(nome, dir_fd=pasta_fd)
@@ -814,24 +836,26 @@ try:
     subprocess.Popen(sys.argv[3:], stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, start_new_session=True)
 except OSError as erro:
     sys.exit(f"registro do encerramento não criado: {erro}")
-' "$JANGADA_ESTADO" "$@"
+' "$@"
 }
 
 if [[ "${JANGADA_SESSAO:-}" == "$s" ]]; then
-  registro="$JANGADA_ESTADO/agentes/fim-$s.log"
+  registro="$pasta_registros/fim-$s.log"
+  [[ -d "$pasta_registros" ]] || mkdir -p "$pasta_registros"
   # A limpeza em processo separado não tem terminal para a confirmação.
   if ((assinar)); then
     echo "!! a integração ficou sem assinatura; rode jangada-assinar num terminal comum antes do push" >&2
     assinar=0
   fi
   export s worktree ramo raiz arq pasta_registros identidade execucao_sessao forcar apagar_ramo integrado assinar modo_clone fonte
-  export -f limpar registrar_consumo_tarefa apagar_registros identidade_registro
+  export -f limpar registrar_consumo_tarefa apagar_registros sem_documentos identidade_registro
   # shellcheck disable=SC2016
-  if ! em_separado "fim-$s.log" bash -c 'sleep 0.5; source "$1"; limpar' _ "$JANGADA_CORE_PATH/bin/jangada-config"; then
-    echo "nada foi feito; confira $registro e a pasta agentes/, ou encerre de fora da sessão" >&2
+  if ! em_separado "$pasta_registros" "fim-$s.log" bash -c 'sleep 0.5; source "$1"; limpar' _ "$JANGADA_CORE_PATH/bin/jangada-config"; then
+    echo "nada foi feito; confira $registro e a pasta $pasta_registros, ou encerre de fora da sessão" >&2
     exit 1
   fi
   echo "encerrando a partir da própria sessão; registro em $registro"
+  ! _jangada_pasta_propria "$pasta_registros" "$s" || echo "no fim, ele vai com a pasta para $JANGADA_ESTADO/encerradas"
   exit 0
 fi
 

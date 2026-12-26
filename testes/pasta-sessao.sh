@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Testa os comandos de bin/ e os hooks com a pasta sessoes/SESSAO, que nada no
-# Core cria ainda: aqui ela é montada à mão. Os casos de "sem sessoes/" passam
-# também no código anterior a ela.
+# Testa os comandos de bin/ e os hooks com a pasta sessoes/SESSAO: a abertura
+# que a cria e desfaz, o encerramento e a limpeza que a movem para encerradas/,
+# e a sessão antiga, com registros em agentes/, que segue como era. Fora da
+# seção de abertura, a pasta é montada à mão.
 #
 # Os comandos rodam de uma cópia do Core em que só a conferência do isolamento
 # responde "fora": assim o resultado é o mesmo dentro e fora do jangada-isolar.
@@ -43,7 +44,9 @@ cat >"$tmp/bin/tmux" <<'FIM'
 case " $* " in
   *" list-sessions "*) cat "$FALSO_DIR/vivas" ;;
   *" has-session "*) s="${*: -1}"; grep -qxF "${s#=}" "$FALSO_DIR/vivas" ;;
-  *" new-session "*) echo "$*" >>"$FALSO_DIR/abertas"; [[ " $* " != *" -P "* ]] || echo '$9' ;;
+  *" new-session "*) echo "$*" >>"$FALSO_DIR/abertas"; [[ ! -e "$FALSO_DIR/falhar-new" ]] || exit 1
+    [[ " $* " != *" -P "* ]] || echo '$9' ;;
+  *" kill-session "*) s="${*: -1}"; grep -vxF "${s#=}" "$FALSO_DIR/vivas" >"$FALSO_DIR/vivas.novo"; mv "$FALSO_DIR/vivas.novo" "$FALSO_DIR/vivas" ;;
 esac
 FIM
 cat >"$tmp/bin/claude" <<'FIM'
@@ -89,6 +92,10 @@ antiga_intacta() { digitais "$agentes" | cmp -s "$tmp/antes" -; }
 sem_antiga() { nao grep -q ANTIGA "$tmp/saida"; }
 campo() { jq -r ".$2 // \"\"" "$1/x.json"; }
 igual() { [ "$1" = "$2" ]; }
+# Os arquivos de encerradas/SESSAO.*, com a única pasta que a sessão pode ter ali.
+encerradas="$estado/encerradas"
+guardada() { find "$encerradas" -mindepth 1 -maxdepth 1 -name "$1.*" 2>/dev/null; }
+guardados() { find "$(guardada "$1")" -type f ! -name 'fim-*' -printf '%f\n' 2>/dev/null | sort | paste -sd' '; }
 hook() { # NOME EVENTO JSON [AMBIENTE...]
   printf '%s' "$3" | timeout 20 env JANGADA_SESSAO=x "${@:4}" "$nucleo_teste/bin/jangada-hook-$1" "$2" >"$tmp/saida" 2>&1
   rc=$?
@@ -157,9 +164,28 @@ conferir "a prévia não lê agentes/x.json" sem_antiga
 
 dois '{"agente": "", "dir": "/nada"}'
 rodar jangada-agentes --limpar-orfaos
-conferir "a limpeza apaga só X.json em sessoes/x" igual "$rc $(find "$sessoes/x" -type f -printf '%f\n' | sort | paste -sd' ')" \
-  "0 prompt-x.md protocolo-x.md validacao-x-r1.md validacao-x.aprovado"
-conferir "a limpeza pula agentes/x.json" antiga_intacta
+conferir "a limpeza move sessoes/x inteira para encerradas/" igual "$rc $(ls "$sessoes") $(guardados x)" \
+  "0  prompt-x.md protocolo-x.md validacao-x-r1.md validacao-x.aprovado x.json"
+conferir "encerradas/ é só do dono" igual "$(stat -c %a "$encerradas")" 700
+conferir "a limpeza não apaga nada de agentes/x" igual "$(find "$agentes" -name '*x*' -type f ! -path '*/.travas*' | wc -l)" 5
+for modo in lista vazio ausente; do
+  dois
+  case "$modo" in lista) echo '[]' >"$sessoes/x/x.json" ;; vazio) : >"$sessoes/x/x.json" ;; *) rm "$sessoes/x/x.json" ;; esac
+  rodar jangada-agentes --limpar-orfaos
+  conferir "registro $modo: a pasta recente fica" igual "$rc $(ls "$sessoes") $(guardada x)" "0 x "
+  touch -d '-167 hours' "$sessoes/x"; rodar jangada-agentes --limpar-orfaos
+  conferir "registro $modo: no prazo, ainda fica" test -d "$sessoes/x"
+  touch -d '-169 hours' "$sessoes/x"; rodar jangada-agentes --limpar-orfaos
+  conferir "registro $modo: vencida, a pasta vai para encerradas/" igual "$(ls "$sessoes") $(guardada x | wc -l)" " 1"
+done
+dois '{"agente": "", "dir": "/nada"}'; echo x >"$tmp/vivas"
+rodar jangada-agentes --limpar-orfaos
+conferir "a limpeza não move sessão viva" test -f "$sessoes/x/x.json"
+dois '{"agente": "", "dir": "/nada"}'; mkdir -p "$estado/revisoes/travas/x"
+exec {preso_fim}<"$estado/revisoes/travas/x"; flock "$preso_fim"
+rodar jangada-agentes --limpar-orfaos
+conferir "a limpeza não move a pasta de um encerramento em curso" test -f "$sessoes/x/x.json"
+exec {preso_fim}<&-
 dois
 rodar jangada-agentes --limpar-orfaos
 conferir "a limpeza marca a restaurável em sessoes/x" igual "$rc $(campo "$sessoes/x" estado)" "0 interrompido"
@@ -172,7 +198,8 @@ for s in .x ..a ...b; do gravar "$sessoes/$s" "$s" ORFA '{"agente": "", "dir": "
 for s in .p ..q; do gravar "$sessoes/$s" "$s" PARADA; done
 gravar "$agentes" .z ORFA '{"agente": "", "dir": "/nada"}'
 rodar jangada-agentes --limpar-orfaos
-conferir "a limpeza apaga os registros de .x, ..a e ...b" \
+conferir "a limpeza move .x, ..a e ...b" igual "$(find "$encerradas" -name '*.json' -printf '%f\n' | sort | paste -sd' ')" "...b.json ..a.json .x.json"
+conferir "e só elas saem de sessoes/" \
   igual "$rc $(find "$sessoes" -name '*.json' -printf '%f\n' | sort | paste -sd' ')" "0 ..q.json .p.json"
 conferir "a limpeza marca .p e ..q como interrompidas" \
   igual "$(jq -r .estado "$sessoes/.p/.p.json" "$sessoes/..q/..q.json" | paste -sd' ')" "interrompido interrompido"
@@ -189,11 +216,14 @@ for propria in "" x; do
   dois
   JANGADA_SESSAO="$propria" rodar jangada-agente-fim x
   modo="${propria:+em processo separado}"; modo="${modo:-direto}"
-  for ((i = 0; i < 50; i++)); do [[ -z "$(ls -A "$sessoes/x")" ]] && break; sleep 0.1; done
-  conferir "encerramento $modo limpa sessoes/x e mantém a pasta" igual "$rc $(ls -A "$sessoes/x") $(ls "$sessoes")" "0  x"
+  for ((i = 0; i < 80; i++)); do [[ ! -e "$sessoes/x" ]] && break; sleep 0.1; done
+  conferir "encerramento $modo move sessoes/x inteira" igual "$rc $(ls "$sessoes") $(guardados x)" \
+    "0  prompt-x.md protocolo-x.md validacao-x-r1.md validacao-x.aprovado x.json"
   conferir "encerramento $modo não toca agentes/" antiga_intacta
 done
-conferir "o registro do encerramento fica em agentes/" test -f "$agentes/fim-x.log"
+terminou() { local i; for ((i = 0; i < 80; i++)); do grep -q '^sessão encerrada' "$(guardada x)/fim-x.log" 2>/dev/null && return; sleep 0.1; done; return 1; }
+conferir "o registro do encerramento vai com a pasta, até a última linha" terminou
+conferir "e nenhum fica em agentes/" test ! -e "$agentes/fim-x.log"
 
 # A recusa do jangada-delegar tem uma frase a mais quando a sessão é do Codex.
 dois '{"agente": "codex"}'
@@ -259,12 +289,16 @@ soltar() { local fd; for fd in "${presos[@]}"; do exec {fd}<&-; done; presos=();
 presos=()
 # Espera haver N processos parados na trava da PASTA: já fizeram a primeira
 # leitura. O /proc/locks não mostra a fila dentro do isolamento; o flock do
-# jangada_com_trava_dir se acha pelo descritor 9.
+# jangada_com_trava_dir se acha pelo descritor 9, e o pasta_sessao.py, que tenta
+# de novo a cada 0,1 s, por qualquer um.
 na_fila() {
-  local i p n
+  local i p n fd
   for ((i = 0; i < 40; i++)); do
     n=0
     for p in $(pgrep -x flock); do [[ "/proc/$p/fd/9" -ef "$1" ]] && n=$((n + 1)); done
+    for p in $(pgrep -f "pasta_sessao.py --encerrar $estado "); do
+      for fd in "/proc/$p/fd"/*; do [[ "$fd" -ef "$1" ]] && { n=$((n + 1)); break; }; done
+    done
     ((n >= $2)) && return 0
     sleep 0.1
   done
@@ -313,7 +347,7 @@ for lugar in agentes sessoes; do
   soltar
   rodar jangada-agente-fim enc
   conferir "$lugar: repetido com a trava livre, o encerramento termina" \
-    igual "$rc $(find "$estado" -type f -name '*enc*' ! -path '*/revisoes/arquivo/*')" "0 "
+    igual "$rc $(find "$estado" -type f -name '*enc*' ! -path '*/revisoes/arquivo/*' ! -path "$encerradas/*" ! -path '*/.travas/*')" "0 "
 
   sessoes_da_trava; iniciar
   if [[ "$lugar" == agentes ]]; then conferir "$lugar: os quatro esperam a trava" na_fila "$agentes" 4
@@ -354,6 +388,62 @@ find "$tmp/projetos" "$estado" -printf '%p %y %T@\n' | sort >"$tmp/antes-abrir"
 conferir "abertura com sessoes/SESSAO recusa" igual "$(cat "$tmp/rc")" 1
 conferir "a recusa diz a pasta" grep -q "$sessoes/proj--t" "$tmp/saida"
 conferir "a recusa não muda nada" bash -c 'find "$1" "$2" -printf "%p %y %T@\n" | sort | cmp -s "$3" -' _ "$tmp/projetos" "$estado" "$tmp/antes-abrir"
+
+# A sessão nova nasce em sessoes/SESSAO, e a falha em qualquer etapa só desfaz o
+# que esta abertura criou. O python3 e o gravar_atomico daqui falham quando o
+# comando ou o destino contém FALSO_FALHAR.
+mkdir "$tmp/falhas"
+cat >"$tmp/falhas/python3" <<FIM
+#!/bin/sh
+case " \$* " in *"\${FALSO_FALHAR:-/nada/}"*) [ -z "\${FALSO_ESPERAR:-}" ] || { : >"\$FALSO_ESPERAR"; sleep 30; }; exit 1 ;; esac
+exec "$(command -v python3)" "\$@"
+FIM
+chmod +x "$tmp/falhas/python3"
+sed -i '/^gravar_atomico() {$/a\  [[ "$1" != *"${FALSO_FALHAR:-/nada/}"* ]] || return 1' "$nucleo_teste/bin/jangada-agente"
+abrir_t() { (cd "$proj" && PATH="$tmp/falhas:$PATH" rodar jangada-agente --projeto "$proj" --nome t --agente claude --prompt pedido "$@"; echo "$rc" >"$tmp/rc"); rc="$(cat "$tmp/rc")"; }
+sem_sobra() { # nem pasta, nem clone, nem ramo, nem arquivo com o nome da sessão
+  [[ -z "$(ls -A "$sessoes" 2>/dev/null)" && ! -e "$wts/proj/t" && ! -e "$encerradas" ]] \
+    && ! git -C "$proj" show-ref --verify --quiet refs/heads/agente/t \
+    && [[ -z "$(find "$estado" -name '*proj--t*' ! -path '*/.travas/*' ! -path '*/arquivo/*' ! -path '*/inicios/*')" ]]
+}
+novo_estado; abrir_t
+conferir "a abertura cria sessoes/SESSAO com 0700 ($rc)" igual "$rc $(stat -c %a "$sessoes" "$sessoes/proj--t" | paste -sd' ')" "0 700 700"
+conferir "registro, prompt e protocolo nascem ali" igual "$(ls "$sessoes/proj--t" | paste -sd' ')" "proj--t.json prompt-proj--t.md protocolo-proj--t.md"
+conferir "e nada em agentes/" igual "$(find "$agentes" -name '*proj--t*')" ""
+retrato_t() { find "$estado" "$wts" "$proj" ! -name '*.lock' -printf '%p %y %i %s %T@ %l\n' | sort | cksum; }
+antes="$(retrato_t)"; abrir_t
+conferir "aberta de novo com o tmux morto: recusa sem mudar nada" igual "$rc $(retrato_t)" "1 $antes"
+rodar jangada-agente-fim proj--t
+conferir "encerrada, a pasta vai para encerradas/ ($rc)" igual "$rc $(ls "$sessoes") $(guardada proj--t | wc -l)" "0  1"
+git -C "$proj" branch -D agente/t >/dev/null 2>&1; abrir_t
+conferir "o nome fica livre para outra sessão ($rc)" igual "$rc $(ls "$sessoes") $(guardada proj--t | wc -l)" "0 proj--t 1"
+limpar_t() { rm -rf "${wts:?}/proj/t"; git -C "$proj" branch -D agente/t >/dev/null 2>&1; novo_estado; }
+limpar_t; gravar "$agentes" proj--t ANTIGA; antes="$(retrato_t)"; abrir_t
+conferir "registro em agentes/ com o mesmo nome: recusa sem mudar nada" igual "$rc $(retrato_t)" "1 $antes"
+conferir "a recusa diz o que fazer" grep -q 'jangada-agentes --restaurar proj--t' "$tmp/saida"
+for etapa in --criar protocolo-proj--t.md prompt-proj--t.md revisoes/proj--t.json registrar-inicio sessoes/proj--t/proj--t.json; do
+  limpar_t; export FALSO_FALHAR="$etapa"; abrir_t; unset FALSO_FALHAR
+  conferir "falha em $etapa: a abertura falha ($rc) e não deixa nada" bash -c '[ "$1" = 1 ]' _ "$rc"
+  conferir "falha em $etapa: sem pasta, clone, ramo nem registro" sem_sobra
+done
+limpar_t; : >"$tmp/falhar-new"; abrir_t; rm "$tmp/falhar-new"
+conferir "falha em new-session: sem pasta, clone, ramo nem registro ($rc)" sem_sobra
+if [[ "$(id -u)" != 0 ]]; then
+  limpar_t; mkdir -m 500 "$sessoes"; abrir_t
+  conferir "sessoes/ sem escrita: recusa sem sobra ($rc)" bash -c '[ "$1" = 1 ]' _ "$rc"
+  chmod 700 "$sessoes"; conferir "sessoes/ sem escrita: nada criado" sem_sobra
+fi
+# Sinal no meio da abertura, com a pasta já criada.
+limpar_t; rm -f "$tmp/no-meio"
+(cd "$proj" && exec env PATH="$tmp/falhas:$PATH" FALSO_FALHAR=registrar-inicio FALSO_ESPERAR="$tmp/no-meio" \
+  "$nucleo_teste/bin/jangada-agente" --projeto "$proj" --nome t --agente claude --prompt pedido >"$tmp/saida" 2>&1) &
+pid=$!
+for ((i = 0; i < 100; i++)); do [[ -e "$tmp/no-meio" ]] && break; sleep 0.1; done
+conferir "no meio da abertura a pasta existe" test -d "$sessoes/proj--t"
+pkill_filho() { local f; for f in $(pgrep -P "$1"); do pkill_filho "$f"; kill "$f" 2>/dev/null; done; }
+kill "$pid"; pkill_filho "$pid"; wait "$pid" 2>/dev/null
+conferir "interrompida por sinal, a abertura desfaz a pasta" test ! -e "$sessoes/proj--t"
+limpar_t
 
 # Hostil: cada comando sai antes do prazo, sem mostrar nem mudar o que está
 # atrás do link, e sem voltar a agentes/.
