@@ -542,13 +542,28 @@ jangada_registrar_evento() {
 # desliga o fsmonitor e os hooks que uma configuração plantada definiria.
 # É defesa a mais: a principal é o jangada-isolar manter somente leitura
 # o que o git lê como configuração (config, commondir, gitdir).
+# A história é a dos objetos: refs/replace, info/grafts e o commit-graph, que o
+# agente grava, trocam o pai ou a árvore de um commit sem mudar o hash dele. O
+# git não tem opção para os grafts; com GIT_GRAFT_FILE num caminho que não pode
+# existir ele não lê nenhum, e o testes/diff-revisado.sh confere. O shallow fica
+# de fora: sem ele, o git não lê uma raiz rasa de verdade.
 _jangada_git_blindagem=(core.fsmonitor=false core.hooksPath=/dev/null core.sshCommand=ssh
-  core.pager=cat safe.bareRepository=explicit)
+  core.pager=cat safe.bareRepository=explicit core.commitGraph=false)
+_jangada_git_sem_grafts=/dev/null/grafts
 jangada_git_seguro() {
   local c args=()
+  local -x GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE="$_jangada_git_sem_grafts"
   for c in "${_jangada_git_blindagem[@]}"; do args+=(-c "$c"); done
   git "${args[@]}" "$@"
 }
+
+# Para o --upload-pack do fetch: o git limpa do ambiente do outro lado as
+# variáveis e os -c acima, e ali os grafts, o commit-graph e o shallow do
+# repositório de origem tirariam commits do envio. Sem o shallow, a origem rasa
+# de verdade não tem o que enviar, e o fetch falha.
+# shellcheck disable=SC2034 # lida por quem carrega este arquivo
+JANGADA_GIT_ENVIO="GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=$_jangada_git_sem_grafts GIT_SHALLOW_FILE= \
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.commitGraph GIT_CONFIG_VALUE_0=false git-upload-pack"
 
 # Segue, sem git, a cadeia de alternates que o git abriria em PASTA e falha, com
 # JANGADA_ALTERNATES_MOTIVO, se algum elo existe e não é arquivo regular. Todo
@@ -815,6 +830,19 @@ _jangada_git_recusa() {
   JANGADA_GIT_MOTIVO="${JANGADA_GIT_MOTIVO//[[:cntrl:]]/?}"
 }
 
+# Imprime, separados por nulo, os arquivos de PASTA marcados assume-unchanged ou
+# skip-worktree no índice, que o git dá por iguais sem olhar. Com "ausentes",
+# só os que o sparse-checkout deixou fora da pasta; sem ele, todos os outros.
+jangada_indice_marcas() {
+  local pasta="$1" quais="${2:-}" linha arq esparso fora_do_cone
+  esparso="$(jangada_git_seguro -C "$pasta" config --type=bool --get core.sparseCheckout 2>/dev/null || true)"
+  while IFS= read -r -d '' linha; do
+    arq="${linha#* }"; fora_do_cone=""
+    [[ "$esparso" != true || "${linha:0:1}" != [Ss] || -e "$pasta/$arq" || -L "$pasta/$arq" ]] || fora_do_cone=ausentes
+    [[ "$fora_do_cone" != "$quais" ]] || printf '%s\0' "$arq"
+  done < <(jangada_git_seguro -C "$pasta" ls-files -v -z | awk -v RS='\0' -v ORS='\0' '/^[a-zS] /')
+}
+
 # Espelho do repositório cuja pasta .git comum é COMUM, em revisoes/, que o
 # isolamento oculta. O agente grava em .git/objects e o git não reconfere o
 # hash de um objeto solto ao ler; o que entra no espelho vem por fetch, que
@@ -837,7 +865,7 @@ jangada_git_blindar() {
     export "GIT_CONFIG_KEY_$n=${c%%=*}" "GIT_CONFIG_VALUE_$n=${c#*=}"
     n=$((n + 1))
   done
-  export GIT_CONFIG_COUNT="$n"
+  export GIT_CONFIG_COUNT="$n" GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE="$_jangada_git_sem_grafts"
 }
 
 # Obtém trava baseada em diretório com verificação de bloqueio abandonado.
@@ -1077,6 +1105,18 @@ print("linha" if dados else "vazio")' "$worktree/.git" "$objetos" 2>&1)" || rc=1
   [[ "$dito" != linha ]] || JANGADA_CLONE_OBJETOS="$objetos"
 }
 
+# Falha, com JANGADA_GIT_MOTIVO, se o clone de sessão WORKTREE tem .git/shallow e
+# a RAIZ não. A criação do clone não grava esse arquivo, e ele corta a história
+# que o git lê.
+jangada_clone_inteiro() {
+  local worktree="$1" raiz="$2" objetos
+  [[ -e "$worktree/.git/shallow" || -L "$worktree/.git/shallow" ]] || return 0
+  objetos="$(jangada_objetos_da_raiz "$raiz")" && [[ -e "${objetos%/*}/shallow" ]] && return 0
+  JANGADA_GIT_MOTIVO="$worktree/.git/shallow corta a história do clone, e a raiz $raiz não é rasa. O agente da sessão pode ter criado esse arquivo; apague-o e repita"
+  JANGADA_GIT_MOTIVO="${JANGADA_GIT_MOTIVO//[[:cntrl:]]/?}"
+  return 1
+}
+
 # Confere PASTA (resolvida) como clone de sessão e deixa a raiz dela em
 # JANGADA_CLONE_RAIZ, com o JANGADA_CLONE_OBJETOS de jangada_clone_alternates.
 # A raiz vem da cópia protegida de SESSAO ou, sem ela, da sessão REPO--NOME, a
@@ -1203,7 +1243,7 @@ jangada_clone_criar() {
   if [[ -s "$objetos/info/alternates" ]]; then
     # O ramo é o HEAD do clone, e o git recusa fetch para ramo aberto: os commits
     # chegam por refs temporárias.
-    jangada_git_seguro -C "$destino" -c transfer.fsckObjects=true fetch -q --no-tags "$raiz" \
+    jangada_git_seguro -C "$destino" -c transfer.fsckObjects=true fetch -q --no-tags --upload-pack "$JANGADA_GIT_ENVIO" "$raiz" \
       "$inicio:refs/jangada/inicio" ${ponta:+"$ponta:refs/jangada/ponta"} \
       && jangada_git_seguro -C "$destino" update-ref "refs/heads/$ramo" "$inicio" \
       && jangada_git_seguro -C "$destino" update-ref -d refs/jangada/inicio || return 1
