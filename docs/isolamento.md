@@ -530,7 +530,9 @@ Todo comando do git abre a cadeia inteira de `alternates`, até o `rev-parse`, e
 um FIFO em qualquer elo o prende. Por isso a conferência não usa git e vem antes
 do primeiro: no clone, contra a cópia protegida; em qualquer pasta, elo a elo,
 nos sete níveis que o git 2.98 abre. Elo que não é arquivo regular, ou passa de
-64 KiB, recusa.
+64 KiB, recusa. A busca para no primeiro repositório que o git usaria: o FIFO de
+um repositório de cima não atrapalha o de baixo, mas um `.git` que o git pula
+não o esconde.
 
 Limites:
 
@@ -543,7 +545,8 @@ Limites:
   dele só se confere que a cadeia é de arquivos regulares.
 - Só a cadeia de `alternates` é conferida contra FIFO. Outro arquivo que o git
   abre e o agente grava, como `HEAD`, `index`, um objeto ou um `.gitignore`,
-  ainda pode prender o git de fora.
+  ainda pode prender o git de fora. Um submódulo ou repositório embutido com
+  FIFO no `alternates` também: o `status`, o `diff` e o `add` entram nele.
 - Numa sessão antiga em worktree, o agente grava em `objects` da raiz e pode
   criar ali um `alternates`. O isolamento não o monta, mas o git de fora o lê.
 
