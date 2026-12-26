@@ -144,7 +144,7 @@ campos precisa aceitá-los.
 
 | Campo | Tipo e significado |
 |---|---|
-| `motivo_espera` | Texto até 100 caracteres: `ask_question` enquanto há pergunta na janela |
+| `motivo_espera` | Texto até 100 caracteres: `ask_question` enquanto há pergunta na janela; `pergunta_coordenador` enquanto há pergunta do `jangada-perguntar` sem resposta, em sessão de qualquer autor |
 | `ferramenta_pendente` | Objeto com exatamente `nome` (até 64), `resumo` (até 200), `desde` (ISO com fuso) e `fora_da_lista` (booleano) |
 | `alerta_permissao` | Booleano, só junto de `ferramenta_pendente`: `fora_da_lista` verdadeiro e mais de 5 segundos desde `desde` |
 
