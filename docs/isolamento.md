@@ -64,34 +64,21 @@ para consultar pastas de agentes.
 
 ## Decisão de isolar
 
-Desde a correção P0 o isolamento é obrigatório para todos os agentes:
-`--sem-isolar` e `JANGADA_AGENTE_ISOLAR=0` são ignorados com aviso. Os
-fluxogramas e a precedência abaixo descrevem o comportamento anterior, nos
-ramos que desligam o isolamento.
+Desde a correção P0 o isolamento é obrigatório para todos os agentes, na
+abertura e na restauração. `--sem-isolar` e `JANGADA_AGENTE_ISOLAR=0`, na
+configuração ou no perfil, são ignorados com aviso.
 
 ```mermaid
 flowchart TD
-    A[jangada-agente] --> O{agente Codex?}
-    O -- sim --> G[comando = jangada-isolar -- agente]
-    O -- não --> B{--sem-isolar?}
-    B -- sim --> N[isolar = 0]
-    B -- não --> C{JANGADA_AGENTE_ISOLAR<br>no perfil?}
-    C -- sim --> D[valor do perfil]
-    C -- não --> E[valor do jangada.conf, padrão 1]
-    D --> F{isolar != 0?}
-    E --> F
-    N --> F
-    F -- sim --> G
-    F -- não --> H[comando = agente]
+    A[jangada-agente] --> B{--sem-isolar ou<br>JANGADA_AGENTE_ISOLAR = 0?}
+    B -- sim --> C[aviso: opção ignorada]
+    B -- não --> G[comando = jangada-isolar -- agente]
+    C --> G
     G --> I[sessão tmux]
-    H --> I
 ```
 
-Para Claude e agy, `--sem-isolar` tem precedência; sem ela, vale o
-`JANGADA_AGENTE_ISOLAR` do perfil e, depois, o da configuração.
-O Codex sempre passa pelo isolamento, inclusive com essas opções desligadas.
-O prefixo `jangada-isolar --` entra no comando da sessão. O campo `.isolar` do estado
-da sessão é só para consulta.
+O prefixo `jangada-isolar --` entra sempre no comando da sessão. O campo
+`.isolar` do estado da sessão é só para consulta.
 
 ## O que o jangada-isolar monta
 
@@ -99,10 +86,9 @@ da sessão é só para consulta.
 flowchart TD
     A[jangada-isolar -- COMANDO] --> B{ja_isolado?}
     B -- sim --> X[exec COMANDO direto]
-    B -- não --> O{adaptador Codex?}
-    O -- sim --> C{bwrap instalado?}
-    O -- não --> P{JANGADA_AGENTE_ISOLAR = 0?}
-    P -- sim --> X
+    B -- não --> P{JANGADA_AGENTE_ISOLAR = 0?}
+    P -- sim --> V[aviso: opção ignorada]
+    V --> C{bwrap instalado?}
     P -- não --> C
     C -- não --> F[recusa, código 1]
     C -- sim --> D[base: / somente leitura,<br>/tmp e PID próprios]
@@ -263,8 +249,8 @@ Fora do perfil `agente` somem `~/.claude`, `~/.claude.json`, `~/.codex`,
 `CLAUDE_*`, `CODEX_*`, `AGY_*` e `ANTIGRAVITY_*`, e o D-Bus não é ligado.
 Perfil desconhecido é recusado. Dentro de uma sessão já isolada, o perfil
 `agente` roda direto. Os perfis de verificação criam outro isolamento para
-retirar as credenciais e aplicar sua política de rede, mesmo com
-`JANGADA_AGENTE_ISOLAR=0`.
+retirar as credenciais e aplicar sua política de rede.
+`JANGADA_AGENTE_ISOLAR=0` não desliga o isolamento em nenhum perfil.
 
 ### Provedores concedidos
 
@@ -764,21 +750,16 @@ flowchart TD
     B --> C{campos conferidos?<br>agente, pasta, conversa,<br>perfil, revisor}
     C -- não --> R[recusa: nada foi executado]
     C -- sim --> D[monta o comando<br>dos campos conferidos]
-    D --> O{agente Codex?}
-    O -- sim --> F[prefixo jangada-isolar]
-    O -- não --> E{JANGADA_AGENTE_ISOLAR<br>da configuração != 0?}
-    E -- sim --> F
-    E -- não --> G[sem prefixo]
+    D --> F[prefixo jangada-isolar]
     F --> H[refazer_protocolo]
-    G --> H
     H --> I[sessão tmux]
 ```
 
 `restaurar` em `bin/jangada-agentes` nunca executa o `.comando` nem lê o
 `.isolar` do estado: o arquivo fica numa pasta que o agente grava, e um
 agente poderia trocar o comando ou desligar o isolamento da próxima abertura.
-O perfil também não desliga o isolamento na restauração. O Codex sempre
-recebe o prefixo de isolamento, mesmo com a configuração global desligada.
+Nem o perfil nem a configuração desligam o isolamento na restauração: todo
+agente recebe o prefixo.
 O protocolo é refeito numa gravação por `mv -fT`, que não segue um link plantado.
 
 ## Testes
@@ -792,11 +773,11 @@ e o processo de `inotifywait` são encerrados junto com o isolamento.
 
 | Arquivo | O que cobre |
 |---|---|
-| `testes/isolar.sh` | argumentos do bwrap (gravável, somente leitura, oculto, `/tmp`, marca), repositório direto, `JANGADA_AGENTE_ISOLAR=0`, variável sem marca não dispensa, recusa sem bwrap e um isolamento de verdade: gravação, commit, chave oculta, D-Bus restrito e PID próprio |
-| `testes/isolar-sessao.sh` | registros da sessão com bwrap real: a sessão com pasta própria não alcança as outras, hooks e delegação gravam na pasta dela, travas valem entre sessões, um caso por recusa, argumentos iguais aos de antes para a sessão antiga, `agentes/` vazia sem sessão, só as pastas da chamada ao agy, e o ciclo completo da sessão nova e da antiga num tmux próprio |
+| `testes/isolar.sh` | argumentos do bwrap (gravável, somente leitura, oculto, `/tmp`, marca), repositório direto, `JANGADA_AGENTE_ISOLAR=0` ignorado com aviso, variável sem marca não dispensa, recusa sem bwrap e um isolamento de verdade: gravação, commit, chave oculta, D-Bus restrito e PID próprio |
+| `testes/isolar-sessao.sh` | registros da sessão com bwrap real: a sessão com pasta própria não alcança as outras, hooks e delegação gravam na pasta dela, travas valem entre sessões, um caso por recusa, argumentos iguais aos de antes para a sessão antiga, `agentes/` vazia sem sessão, só as pastas da chamada ao agy, o ciclo completo da sessão nova e da antiga num tmux próprio, e o Codex aberto e restaurado com `JANGADA_AGENTE_ISOLAR=0`, com o protocolo legível lá dentro |
 | `testes/git-forjado.sh` | `.git` forjado, link e `commondir` para fora recusados pelo `jangada-isolar`, pelo `jangada-agente` e pela restauração, sem mudança na vítima; repositório comum, clone, worktree, submódulo e repositório nu abrem no bwrap |
 | `testes/rodar.sh` | `--p3` com bwrap real e `jangada.conf` hostil, `.git` forjado, links em `--cwd` e no script, protocolo, `proibir_flags`, prazo, corte, registro e teto, sinais, encerramento com execução ativa e códigos do `jangada-rodar` |
-| `testes/restaurar.sh` | comando gravado e `.isolar: false` ignorados, `JANGADA_AGENTE_ISOLAR=0` abre fora, campos inválidos recusados, perfil não desliga o isolamento, protocolo refeito sem seguir link, delegação passada ao isolamento |
+| `testes/restaurar.sh` | comando gravado e `.isolar: false` ignorados, `JANGADA_AGENTE_ISOLAR=0` mantém o isolamento, campos inválidos recusados, perfil não desliga o isolamento, protocolo refeito sem seguir link, delegação passada ao isolamento |
 | `testes/isolar-provedores.py` | isolamento real com credenciais fictícias: cada provedor lê só o próprio login, comando comum não recebe nenhum, delegação concede só o destino, conta do agy só a escolhida, transição com aviso, execuções simultâneas separadas, sessão aninhada recusa provedor não concedido, modos inválidos recusados |
 | `testes/dados-provedores.sh` | isolamento real com cliente fictício: duas sessões simultâneas não veem conversa, histórico nem memória uma da outra, a restauração retoma a própria conversa, execução efêmera apagada, `CLAUDE_CONFIG_DIR` e `CODEX_HOME` alternativos, recusas (variável de caminho do agy, caminho relativo, pasta trocada por link), conta do catálogo, renovação do login chega a fora, transição copia só a conversa da própria sessão e só na primeira abertura |
 

@@ -334,8 +334,8 @@ O `jangada-isolar` a oculta, então o agente isolado não lê nem grava ali.
 - Desde 25/12/2026, todo `jangada-agente-fim` compara o registro com a cópia
   (seção 4). Cópia que é link, FIFO, ilegível ou de outra sessão, e
   `revisoes/` que não é pasta, fazem o encerramento recusar.
-- Sessão aberta com `--sem-isolar` alcança esta pasta: nela a revisão de fora
-  não protege nada.
+- Nenhuma sessão de tarefa alcança esta pasta: o isolamento é obrigatório, e
+  `--sem-isolar` é ignorado com aviso.
 - **De onde vêm as rodadas:** desde 17/10/2026, o agente isolado pede a
   revisão ao atendente ([isolamento](isolamento.md#o-atendente-da-revisão)),
   e o parecer, a marca e a linha da rodada vão para esta pasta. O limite de
@@ -598,8 +598,8 @@ as regras dele (seção 14); com política que não confere, a sessão não abre
   de dentro do `jangada-isolar`, então a restauração (`restaurar` em
   `bin/jangada-agentes:244`) não executa o `comando` nem respeita o
   `isolar`: recompõe o comando a partir de `agente`, `dir`, `perfil`,
-  `conversa` e `revisor` validados, e só `JANGADA_AGENTE_ISOLAR=0` na
-  configuração tira o isolamento.
+  `conversa` e `revisor` validados, sempre com o isolamento, inclusive com
+  `JANGADA_AGENTE_ISOLAR=0` na configuração.
 - `coordenador` é declarado na abertura por `--coordenador` do
   `jangada-agente`. Sem a opção, vale `JANGADA_COORDENADOR`; sem os dois,
   vale `"dono"`. Hooks e `jangada-validar` não o alteram. Serve só para
