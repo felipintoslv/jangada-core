@@ -16,7 +16,9 @@ import unicodedata
 CORE = Path(__file__).resolve().parents[1]
 PROIBIDOS = {'agents.md', 'claude.md', 'gemini.md', '.claude', '.codex',
              '.gemini', '.agents', '.jangada'}
-SHELL = {'menus/tarefas', 'waybar', 'bin', 'testes', 'install', 'migrations',
+SHELL = {'menus/tarefas',
+         'waybar',
+         'bin', 'testes', 'install', 'migrations',
          'install.sh', 'jangada.sh', 'jangada-shell.sh'}
 LIMITE_SAIDA = 64 * 1024
 

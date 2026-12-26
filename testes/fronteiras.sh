@@ -47,7 +47,8 @@ falha() { printf 'FALHA %s\n' "$*"; falhas=$((falhas + 1)); }
 conferir() { local d="$1"; shift; if "$@"; then ok "$d"; else falha "$d"; fi; }
 
 # O teto de K3 inclui a consulta de presença do notify-send no doctor, sem execução.
-declare -A teto=([K3]=9 [K6]=7 [permanente]=0)
+# Inclui também waybar como nome de pasta protegida na entrega única, sem chamada.
+declare -A teto=([K3]=10 [K6]=7 [permanente]=0)
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
