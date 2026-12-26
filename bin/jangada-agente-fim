@@ -9,8 +9,8 @@
 # - cópia principal no ramo base e sem alteração em arquivo rastreado;
 # - ramo à frente da base; se a base andou, faz o rebase na worktree da
 #   tarefa e recusa, porque o commit novo precisa de parecer próprio;
-# - parecer APROVADO de revisão independente, gravado fora do isolamento em
-#   ~/.local/state/jangada/revisoes para o commit exato; --sem-revisao recusa;
+# - parecer protegido para o commit exato; no modo de provedor único, exige
+#   também arquivos permitidos, suíte isolada e o dono no terminal;
 # - confirmação no terminal, ou --confirmacao BASE CANDIDATO vinda da Central;
 # - testes/verificar.sh com saída 0 numa cópia protegida do commit.
 # Uso: jangada-agente-fim [--integrar [--sem-revisao]] SESSAO
@@ -95,6 +95,12 @@ copia_lida="$(ler_copia)" || copia_rc=$?
 # recusa variável de ambiente com mais de 128 KiB.
 resumo() { sha256sum <<<"$1" | cut -d' ' -f1; }
 copia_hash="$(resumo "$copia_lida")"
+unico=0
+modos() { python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" "$@"; }
+if ((integrar)) && jq -e 'has("modo_unico")' <<<"$copia_lida" >/dev/null; then
+  unico=1
+  exec > >(modos saida-integracao) 2>&1
+fi
 
 worktree=""; ramo=""; base=""; raiz=""; execucao_sessao=""; registro="{}"; ilegivel=0; tem_registro=0
 if jangada_registro_existe "$pasta_registros" "$s"; then
@@ -333,8 +339,7 @@ negar() {
 # está agora, com verificação local completa e revisor que não é o autor. Os
 # pareceres em agentes/ e sessoes/ são graváveis pelo agente e não contam.
 motivo_marca=""
-unico=0; marca_unica=""; arquivos_unicos=""; suite_unica=""
-modos() { python3 -I -B "$JANGADA_CORE_PATH/nucleo/modos.py" "$@"; }
+marca_unica=""; arquivos_unicos=""; suite_unica=""
 aprovada() {
   local marca="$JANGADA_ESTADO/revisoes/validacao-$s.aprovado" c="" l="" b="" t="" i="" v=""
   motivo_marca="falta parecer APROVADO gravado fora do isolamento para o commit ${cabeca:0:12} de $ramo"
@@ -419,10 +424,11 @@ levar_ao_espelho() {
 # passa a apontar para a entrega, e os objetos dela entram na raiz pelo
 # espelho, nunca direto do clone.
 objetos_integros() {
-  local lista rc=0 origem_objetos="$raiz"
+  local lista rc=0
   levar_ao_espelho || return 1
   if ((modo_clone && unico)); then
-    origem_objetos="$fonte"
+    # Uma recusa posterior não pode mover o ramo da sessão na raiz.
+    jangada_git_seguro -C "$raiz" fetch -q --no-tags --no-write-fetch-head "$espelho" "$cabeca" || return 1
   elif ((modo_clone)); then
     jangada_git_seguro -C "$raiz" -c core.logAllRefUpdates=true fetch -q --no-tags "$espelho" \
       "+refs/jangada/$chave/candidato:refs/heads/$ramo" || return 1
@@ -433,7 +439,7 @@ objetos_integros() {
     espelho_git rev-list --objects --no-walk "$ponta_base" "$cabeca"
   } | cut -d' ' -f1 | sort -u >"$lista" || rc=1
   ((rc)) || cmp -s <(espelho_git cat-file --batch <"$lista") \
-                   <(jangada_git_seguro -C "$origem_objetos" cat-file --batch <"$lista") || rc=1
+                   <(jangada_git_seguro -C "$raiz" cat-file --batch <"$lista") || rc=1
   rm -f "$lista"
   return "$rc"
 }
@@ -562,6 +568,33 @@ filtro_local() {
   echo "a configuração local de $pasta define $(tr -d '\000-\037\177' <<<"$chave")" >&2
 }
 
+# Devolve ao dono a permissão da pasta própria; falha se ela não é mais a lida.
+liberar_pasta() {
+  [[ "$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --liberar "$JANGADA_ESTADO" "$s" "$identidade_pasta" 2>/dev/null)" \
+    == "$identidade_pasta" ]]
+}
+
+# Diz se o nome ainda é da abertura lida no começo. A pasta própria responde
+# pela identidade, mesmo sem registro. Em agentes/, que é comum, responde a cópia
+# protegida; só a sessão que nunca teve cópia depende do registro.
+mesma_abertura() {
+  local texto rc=0
+  if _jangada_pasta_propria "$pasta_registros" "$s"; then
+    # Confere a identidade antes de mudar a permissão, e o registro precisa dela.
+    [[ -n "$identidade_pasta" ]] && liberar_pasta || return 1
+  else
+    [[ ! -e "$JANGADA_ESTADO/sessoes/$s" && ! -L "$JANGADA_ESTADO/sessoes/$s" ]] || return 1
+  fi
+  texto="$(ler_copia)" || rc=$?
+  [[ "$rc" == "$copia_rc" && "$(resumo "$texto")" == "$copia_hash" ]] || return 1
+  if jangada_registro_existe "$pasta_registros" "$s"; then
+    texto="$(jangada_ler_da_sessao "$pasta_registros" "$s" "$s.json" | identidade_registro)" || return 1
+    [[ "$texto" == "$identidade" ]]
+  else
+    ((!tem_registro)) || [[ -n "$identidade_pasta" || "$copia_rc" == 0 ]]
+  fi
+}
+
 # Roda sob a trava do repositório: entre a conferência e o avanço passam a
 # confirmação e a suíte, e nesse meio outra sessão pode ter sido integrada ou
 # o usuário pode ter editado a cópia principal. Tudo é conferido de novo, e
@@ -600,7 +633,17 @@ integrar_sob_trava() {
     return 11
   fi
   if ((unico)); then
-    mesma_abertura && aprovada && conferir_entrega_unica arquivos || return 11
+    mesma_abertura || { echo "a sessão mudou durante a confirmação" >&2; return 11; }
+    aprovada || { echo "$motivo_marca" >&2; return 11; }
+    conferir_entrega_unica arquivos || return 11
+    if [[ "$(jangada_git_seguro -C "$fonte" rev-parse --verify --quiet "refs/heads/$ramo^{commit}" || true)" != "$cabeca" \
+        || "$(jangada_git_seguro -C "$raiz" rev-parse --abbrev-ref HEAD)" != "$base" \
+        || "$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet HEAD || true)" != "$ponta_base" ]]; then
+      echo "os commits mudaram durante a reconferência de provedor único" >&2
+      return 11
+    fi
+    modos valer "$JANGADA_CONFIG" "$JANGADA_ESTADO" "$s" >/dev/null || return 11
+    export GIT_REFLOG_ACTION="integração: provedor único"
   fi
   # O avanço lê os objetos do espelho, que o fetch recalculou e o agente não
   # grava; os de $raiz/.git/objects e seus alternates ficam de fora. O reflog
@@ -622,6 +665,12 @@ integrar_sob_trava() {
     return 13
   fi
   avanco_integro || return 12
+  if ((unico && modo_clone)); then
+    jangada_git_seguro -C "$raiz" -c core.logAllRefUpdates=true update-ref "refs/heads/$ramo" "$cabeca" || {
+      echo "!! a base avançou, mas o ramo $ramo da cópia principal não foi atualizado; confira $raiz" >&2
+      return 13
+    }
+  fi
 }
 
 integrado=0
@@ -632,8 +681,7 @@ if ((integrar)); then
   ((!sem_revisao)) || negar "--sem-revisao não libera a integração"
   [[ -z "${JANGADA_ISOLADO:-}" ]] || negar "dentro do isolamento não há parecer que valha; rode o --integrar fora dele"
   ((copia_protegida)) || negar "sem a cópia protegida $copia não há com que conferir ramo, base, raiz e worktree do registro"
-  if jq -e 'has("modo_unico")' <<<"$copia_lida" >/dev/null; then
-    unico=1
+  if ((unico)); then
     modos valer "$JANGADA_CONFIG" "$JANGADA_ESTADO" "$s" >/dev/null || negar "o modo de provedor único não vale mais"
   fi
   # Antes de qualquer git status, que também roda o filtro.
@@ -688,17 +736,22 @@ if ((integrar)); then
   fi
   if ((unico)); then
     conferir_entrega_unica suite || negar "a suíte isolada não saiu com 0 dentro do prazo"
-    echo "arquivos conferidos: $(jq '.arquivos | length' <<<"$arquivos_unicos"); suíte: $(jq '.codigo' <<<"$suite_unica")"
-    negar "conferências concluídas; falta implementar a confirmação de provedor único no terminal"
+    [[ -z "$gui_base" ]] || negar "--confirmacao não vale no modo de provedor único; rode num terminal comum: jangada-agente-fim --integrar $s"
+    (umask 077; printf 'provedor único\n%s\n' "$suite_unica" >"$JANGADA_ESTADO/revisoes/verificar-$s.log") \
+      || negar "não foi possível registrar a suíte isolada"
+    printf '%s\n%s\n' "$arquivos_unicos" "$suite_unica" | jq -s . \
+      | modos confirmar-integracao "$JANGADA_CONFIG" "$JANGADA_ESTADO" "$s" "$cabeca" "$ponta_base" "$base" \
+      || negar "sem confirmação do dono para integrar a entrega de provedor único"
+  else
+    echo "commits de $ramo a integrar em $base ($raiz):"
+    espelho_git log --oneline "$ponta_base..$cabeca" | tr -d '\000-\010\013-\037\177' | head -30
+    aprovada || negar "$motivo_marca; rode fora do isolamento: JANGADA_SESSAO=$s jangada-validar --base $base $worktree"
+    echo "aprovado fora do isolamento no commit ${cabeca:0:12}, contra $base em ${ponta_base:0:12}"
+    if [[ -z "$gui_base" ]]; then
+      confirmar "rodar testes/verificar.sh e integrar em $base por avanço rápido?" || negar "sem confirmação"
+    fi
+    verificar_fora || negar "testes/verificar.sh fora do isolamento não saiu com 0"
   fi
-  echo "commits de $ramo a integrar em $base ($raiz):"
-  espelho_git log --oneline "$ponta_base..$cabeca" | tr -d '\000-\010\013-\037\177' | head -30
-  aprovada || negar "$motivo_marca; rode fora do isolamento: JANGADA_SESSAO=$s jangada-validar --base $base $worktree"
-  echo "aprovado fora do isolamento no commit ${cabeca:0:12}, contra $base em ${ponta_base:0:12}"
-  if [[ -z "$gui_base" ]]; then
-    confirmar "rodar testes/verificar.sh e integrar em $base por avanço rápido?" || negar "sem confirmação"
-  fi
-  verificar_fora || negar "testes/verificar.sh fora do isolamento não saiu com 0"
   # A trava só cobre a reconferência e o avanço, nunca a espera pelo usuário.
   trava="$JANGADA_ESTADO/revisoes/travas/$(dir_comum "$raiz" | sha256sum | cut -c1-16)"
   (umask 077; mkdir -p "$trava")
@@ -711,7 +764,11 @@ if ((integrar)); then
   ((rc != 13)) || exit 1
   ((rc == 0 || rc == 11)) || echo "outra integração segura a trava deste repositório" >&2
   ((rc == 0)) || negar "nada foi integrado; rode de novo"
-  echo "integrado em $base por avanço rápido, em ${cabeca:0:12}"
+  if ((unico)); then
+    echo "integrado em $base por avanço rápido, em ${cabeca:0:12}, com provedor único"
+  else
+    echo "integrado em $base por avanço rápido, em ${cabeca:0:12}"
+  fi
   echo "sessão, ramo e worktree mantidos; nada foi enviado ao remoto"
   avisar_copia_instalada "$raiz"
   exit 0
@@ -917,33 +974,6 @@ soltar_abertura() {
   flock -u "$TRAVA_ABERTURA" || true
   exec {TRAVA_ABERTURA}>&-
   TRAVA_ABERTURA=""
-}
-
-# Devolve ao dono a permissão da pasta própria; falha se ela não é mais a lida.
-liberar_pasta() {
-  [[ "$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --liberar "$JANGADA_ESTADO" "$s" "$identidade_pasta" 2>/dev/null)" \
-    == "$identidade_pasta" ]]
-}
-
-# Diz se o nome ainda é da abertura lida no começo. A pasta própria responde
-# pela identidade, mesmo sem registro. Em agentes/, que é comum, responde a cópia
-# protegida; só a sessão que nunca teve cópia depende do registro.
-mesma_abertura() {
-  local texto rc=0
-  if _jangada_pasta_propria "$pasta_registros" "$s"; then
-    # Confere a identidade antes de mudar a permissão, e o registro precisa dela.
-    [[ -n "$identidade_pasta" ]] && liberar_pasta || return 1
-  else
-    [[ ! -e "$JANGADA_ESTADO/sessoes/$s" && ! -L "$JANGADA_ESTADO/sessoes/$s" ]] || return 1
-  fi
-  texto="$(ler_copia)" || rc=$?
-  [[ "$rc" == "$copia_rc" && "$(resumo "$texto")" == "$copia_hash" ]] || return 1
-  if jangada_registro_existe "$pasta_registros" "$s"; then
-    texto="$(jangada_ler_da_sessao "$pasta_registros" "$s" "$s.json" | identidade_registro)" || return 1
-    [[ "$texto" == "$identidade" ]]
-  else
-    ((!tem_registro)) || [[ -n "$identidade_pasta" || "$copia_rc" == 0 ]]
-  fi
 }
 
 # Pasta própria de uma abertura morta antes de gravar: não há o que arquivar, e

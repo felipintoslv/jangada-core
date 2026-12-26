@@ -365,10 +365,11 @@ def tmux_do_jangada(cadeia):
     return False
 
 
-def recusar_agente():
+def recusar_agente(*, integracao=False):
     """Levanta ValueError se quem chama não parece ser o dono num terminal comum."""
+    acao = 'integra entrega de provedor único' if integracao else 'liga o modo'
     exigir('JANGADA_ISOLADO' not in os.environ and not isolado(),
-           'dentro do isolamento não se liga o modo; use um terminal comum')
+           f'dentro do isolamento não se {acao}; use um terminal comum')
     for variavel in ('JANGADA_SESSAO', 'JANGADA_COORDENADOR'):
         exigir(variavel not in os.environ, f'{variavel} está definida: este terminal é de uma sessão; '
                'use um terminal comum')
@@ -376,7 +377,7 @@ def recusar_agente():
         cadeia = ancestrais()
     except (OSError, ValueError, IndexError, StopIteration) as erro:
         raise ValueError('não foi possível conferir de que processo veio o pedido') from erro
-    exigir(not tmux_do_jangada(cadeia), 'dentro do tmux do jangada não se liga o modo; use um terminal comum')
+    exigir(not tmux_do_jangada(cadeia), f'dentro do tmux do jangada não se {acao}; use um terminal comum')
     agente = next(filter(None, (agente_do_processo(*p) for p in cadeia[1:])), '')
     # O CLAUDECODE sobra em processo que o Claude soltou e que já não descende dele.
     agente = agente or ('claude' if os.environ.get('CLAUDECODE') else '')
@@ -395,6 +396,43 @@ def perguntar(tty, mensagem):
     termios.tcflush(tty, termios.TCIFLUSH)
     os.write(tty, mensagem.encode())
     return os.read(tty, 4096).decode('utf-8', 'replace').strip()
+
+
+def confirmar_integracao(config, estado, sessao, candidato, base_sha, ramo_base):
+    """A suíte já terminou; só o dono no terminal autoriza o commit exibido."""
+    recusar_agente(integracao=True)
+    fixo = valer(config, estado, sessao)
+    exigir(fixo and re.fullmatch(r'[0-9a-f]{40}', candidato)
+           and re.fullmatch(r'[0-9a-f]{40}', base_sha), 'sessão ou commits inválidos para confirmar integração')
+    arquivos, suite = json.load(sys.stdin)
+    # JSON mantém controles, direção e nomes distintos escapados no terminal.
+    def dado(valor):
+        return json.dumps(valor, ensure_ascii=True)
+
+    linhas = [f'Sessão: {dado(sessao)}', f'Provedor único: {fixo["provedor"]}',
+              f'Prazo: {data(fixo["ate"])}', f'Base: {dado(ramo_base)} em {base_sha}',
+              f'Commit: {candidato}', 'Arquivos:']
+    linhas.extend(dado(a) for a in arquivos['arquivos'])
+    linhas.append('Destaques:')
+    linhas.extend(dado(d) for d in arquivos['destaques'])
+    linhas.append('Resultado: projeto sem suíte' if suite['sem_suite'] else f'Resultado da suíte isolada: {suite["codigo"]}')
+    linhas.append('Pulados:')
+    linhas.extend(dado(p) for p in suite['pulados'])
+    linhas.append(f'Pulados omitidos: {suite["pulados_omitidos"]}; cortados: {suite["pulados_cortados"]}')
+    linhas.append('Aviso: não houve revisão de outro provedor.')
+    tty = abrir_terminal()
+    try:
+        resposta = perguntar(tty, '\n'.join(linhas) + '\nPara integrar, digite os 12 primeiros caracteres do commit: ')
+    finally:
+        os.close(tty)
+    exigir(resposta == candidato[:12], 'o commit digitado não confere; nada foi integrado')
+
+
+def saida_integracao():
+    """Preserva linhas e escapa dados externos que chegariam ao terminal."""
+    from entrega_unica import limpo
+    for linha in sys.stdin:
+        print(limpo(linha.rstrip('\n')), flush=True)
 
 
 # --- comandos ----------------------------------------------------------------
@@ -643,12 +681,15 @@ def main():
                                 ('ativos', ('config',)), ('congelado', ('estado', 'sessao')),
                                 ('valer', ('config', 'estado', 'sessao')),
                                 ('marca-integracao', ('config', 'estado', 'sessao', 'candidato', 'base_sha', 'ramo_base')),
+                                ('confirmar-integracao', ('config', 'estado', 'sessao', 'candidato', 'base_sha', 'ramo_base')),
+                                ('saida-integracao', ()),
                                 ('situacao', ('config', 'estado', 'sessao', 'candidato', 'base_sha')),
                                 ('aviso', ('config', 'estado', 'sessao', 'candidato', 'base_sha'))):
         p = sub.add_parser(comando)
         for argumento in argumentos:
             p.add_argument(argumento)
     args = parser.parse_args()
+    rotulo_comando = 'jangada-agente-fim' if args.comando.endswith('integracao') else 'jangada-modo'
     try:
         if args.comando == 'ler':
             print(json.dumps(ler(args.config, args.slug, args.raiz), ensure_ascii=False))
@@ -665,6 +706,10 @@ def main():
         elif args.comando == 'marca-integracao':
             print(json.dumps(marca_integracao(args.config, args.estado, args.sessao,
                                              args.candidato, args.base_sha, args.ramo_base)))
+        elif args.comando == 'confirmar-integracao':
+            confirmar_integracao(args.config, args.estado, args.sessao, args.candidato, args.base_sha, args.ramo_base)
+        elif args.comando == 'saida-integracao':
+            saida_integracao()
         elif args.comando in ('situacao', 'aviso'):
             dados = situacao(args.config, args.estado, args.sessao, (args.candidato, args.base_sha))
             if args.comando == 'situacao':
@@ -674,10 +719,10 @@ def main():
         else:
             listar(args.config)
     except KeyboardInterrupt:
-        print('\njangada-modo: interrompido; nada foi alterado', file=sys.stderr)
+        print(f'\n{rotulo_comando}: interrompido; nada foi alterado', file=sys.stderr)
         return 130
     except (OSError, ValueError, TypeError) as erro:
-        print(f'jangada-modo: {limpar(str(erro))}', file=sys.stderr)
+        print(f'{rotulo_comando}: {limpar(str(erro))}', file=sys.stderr)
         return 2 if isinstance(erro, Uso) else 1
     return 0
 

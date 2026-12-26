@@ -4,8 +4,8 @@ O `jangada-modo` registra que um projeto deve usar uma IA só, por prazo
 limitado. O `jangada-agente` e o `jangada-agentes --restaurar` obedecem: a sessão
 abre só com esse provedor e só recebe o login dele. O `jangada-validar` também:
 quem revisa é o modelo forte do mesmo provedor, e a aprovação dele tem nome,
-marca e código próprios. **A integração ainda não conhece o modo:** o
-`--integrar` recusa a sessão que só tem essa marca.
+marca e código próprios. A integração aceita essa marca somente depois das
+conferências da entrega, da suíte isolada e da confirmação do dono no terminal.
 
 ## Uso
 
@@ -111,8 +111,8 @@ a substituir.
 
 As conferências da entrega ficam em `nucleo/entrega_unica.py`. Elas recebem
 o espelho protegido e os SHA completos da base e da cabeça. Não consultam
-o ramo nem a árvore de trabalho da sessão. Ainda não são chamadas pelo
-`--integrar`, que continua recusando a aprovação do próprio provedor.
+o ramo nem a árvore de trabalho da sessão. O `--integrar` chama as duas,
+nessa ordem, somente nas sessões abertas com o modo.
 
 ```sh
 python3 -I -B nucleo/entrega_unica.py arquivos ESPELHO BASE CABECA
@@ -194,6 +194,48 @@ se ele existia na base e foi apagado, renomeado ou encoberto por link,
 a suíte é recusada com o motivo.
 Também são recusados `testes/verificar.sh` que não é arquivo regular,
 falha ao abrir o isolamento, prazo vencido e suíte com código diferente de 0.
+
+## Integração
+
+```sh
+jangada-agente-fim --integrar SESSAO
+```
+
+A sessão precisa ter `modo_unico` na cópia protegida. A marca `.aprovado`
+não substitui a `.unico` nessa sessão. O comando exige, nesta ordem:
+
+1. `modos.py valer` aceita a sessão. A marca tem o provedor, a ativação e o
+   prazo que ela fixou. Cabeça, árvore, base, `limpo` e `local_verified`
+   conferem pela mesma função da aprovação independente.
+2. `entrega_unica.py arquivos` aceita todos os arquivos do espelho.
+3. `entrega_unica.py suite` termina com 0, sem vencer os 300 segundos.
+   Não chama `verificar_fora` nem executa a suíte fora do isolamento.
+4. O dono vê sessão, provedor, prazo, base, commit, arquivos, destaques,
+   resultado, pulados e o aviso: **não houve revisão de outro provedor**.
+   Projeto sem suíte aparece nesse resultado. Para integrar, digita os
+   12 primeiros caracteres do commit em `/dev/tty`. Entrada padrão não vale.
+5. Sob a trava do repositório, os commits, a abertura, o modo, a marca e os
+   arquivos são conferidos de novo, antes do avanço rápido.
+
+As recusas de origem são as de [ligar](#quando-ligar-é-recusado), com mensagem
+de integração. `--confirmacao` é recusado com o comando para o terminal.
+O botão **Integrar pelo terminal** da Central pode abrir um terminal próprio
+com `flock` e `--integrar SESSAO`, sem `--confirmacao`. O dono digita ali.
+Esse caminho recusa se a Central foi aberta por um agente ou no tmux do jangada.
+
+Configuração local com `filter.*` na cópia principal ou na cópia da sessão
+recusa antes de ler o estado da árvore e de novo sob a trava. Erro de leitura
+é recusa. O modo comum conserva suas conferências anteriores.
+
+Base que andou ou cabeça que mudou recusa sem reescrever o ramo. Faça o rebase
+na sessão e peça nova revisão com `jangada-validar`, sem `--forcar`.
+Uma recusa anterior ao avanço mantém base, árvore, ramo e marca. A trava
+não impede Git externo; a janela entre a última conferência e o avanço tem
+os mesmos limites da [integração comum](ciclo-da-tarefa.md#fim-da-sessão).
+
+O resultado e o reflog da base dizem **provedor único**. O resultado da suíte
+fica em `revisoes/verificar-SESSAO.log`, com essa identificação. Integrar
+mantém sessão, ramo, clone e marca; encerrar continua sendo outro comando.
 
 ## Avisos
 

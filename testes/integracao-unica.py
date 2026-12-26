@@ -1,21 +1,49 @@
 #!/usr/bin/env python3
-"""Integração com provedor único: estado temporário, terminal e suíte isolada."""
+"""Integração com provedor único: estado temporário, terminal e suíte isolada.
+
+Os testes de ligação simulam a consulta da marca do isolamento externo e os
+ancestrais acima do lançador, na cópia temporária de modos.py.
+Os casos reais restauram o módulo e usam bwrap, sem provedores.
+"""
 import ambiente
 import json
 import os
 from pathlib import Path
+import pty
+import select
 import shlex
+import signal
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+import isolamento
 
 CORE = Path(__file__).resolve().parents[1]
 BASE = 'edaa46f'
 PROVEDORES = ('agy', 'claude', 'codex')
 PAR = {'agy': ('gemini-4-neon-high', 'gemini-4-hydrogen-high'),
        'claude': ('sonnet', 'opus'), 'codex': ('gpt-6-luna', 'gpt-6.1-sol')}
+
+# O intermediário sai: o terminal simula o dono, sem herdar o processo do agente
+# que executa a suíte. O isolamento de montagem continua sendo o mesmo.
+LANCADOR = r'''
+import ctypes, fcntl, json, os, subprocess, sys, termios
+escravo, resultado, origem, *comando = sys.argv[1:]
+if os.fork(): os._exit(0)
+os.setsid()
+with open(resultado + '.pid', 'w') as f: f.write(str(os.getpid()))
+if escravo != '-':
+    fd = os.open(escravo, os.O_RDWR)
+    fcntl.ioctl(fd, termios.TIOCSCTTY, 0)
+ctypes.CDLL(None).prctl(15, origem.encode(), 0, 0, 0)
+r = subprocess.run(comando, input=os.environ.get('ENTRADA_TESTE', '').encode(),
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+with open(resultado + '.tmp', 'w') as f: json.dump(dict(codigo=r.returncode, saida=r.stdout.decode()), f)
+os.replace(resultado + '.tmp', resultado)
+'''
 
 
 class Integracao(unittest.TestCase):
@@ -54,6 +82,22 @@ class Integracao(unittest.TestCase):
         self.configurar()
         # O executor falso atende só aos testes de ligação; os casos reais usam a PU-4a inteira.
         self.real_entrega = (self.core / 'nucleo/entrega_unica.py').read_text()
+        self.real_modos = (self.core / 'nucleo/modos.py').read_text()
+        # O processo da ferramenta pode recolher órfãos; só os pais até o
+        # lançador pertencem à árvore de processos simulada pelo teste.
+        (self.core / 'nucleo/modos.py').write_text(self.real_modos.replace(
+            "\nif __name__ == '__main__':", '''
+_ancestrais_reais = ancestrais
+def ancestrais():
+    cadeia = _ancestrais_reais()
+    for i, (_, _, argumentos) in enumerate(cadeia):
+        if os.path.join(os.environ['HOME'], 'resultado.json') in argumentos:
+            return cadeia[:i + 1]
+    return cadeia
+def isolado():
+    return False
+
+if __name__ == '__main__':''', 1))
         self.executor('passa')
 
     def git(self, pasta, *args):
@@ -96,22 +140,39 @@ class Integracao(unittest.TestCase):
         self.json(self.arq_marca, self.marca)
 
     def executor(self, caso):
-        (self.core / 'nucleo/entrega_unica.py').write_text('''import json, os, pathlib, sys
-etapa = sys.argv[1]
-pasta = pathlib.Path(os.environ['HOME'])
-with (pasta / 'chamadas').open('a') as f: f.write(etapa + '\\n')
-r = dict(recusado=False, recusados=[], arquivos=[], destaques=[], codigo=0, prazo_vencido=False,
-         sem_suite=False, pulados=[], pulados_omitidos=0, pulados_cortados=0)
-caso = ''' + repr(caso) + '''
-if etapa == 'suite':
-    if caso == 'ausente': sys.exit(0)
-    if caso == 'malformado': print('{'); sys.exit(0)
-    if caso == 'codigo': r['codigo'] = 3
-    if caso == 'prazo': r['prazo_vencido'] = True
-    if caso == 'recusa': r.update(recusado=True, recusados=[dict(motivo='suíte recusada')])
-if etapa == 'arquivos' and caso == 'arquivo':
-    r.update(recusado=True, recusados=[dict(motivo='arquivo recusado')])
-print(json.dumps(r))
+        (self.core / 'nucleo/entrega_unica.py').write_text(self.real_entrega.rsplit("if __name__", 1)[0] + '''
+import json, os, pathlib, sys
+if __name__ != '__main__':
+    # O filtro de saída reutiliza limpo da PU-4a, sem acionar o executor falso.
+    pass
+else:
+    def falso():
+        etapa = sys.argv[1]
+        pasta = pathlib.Path(os.environ['HOME'])
+        with (pasta / 'chamadas').open('a') as f: f.write(etapa + '\\n')
+        r = dict(recusado=False, recusados=[], arquivos=[], destaques=[], codigo=0, prazo_vencido=False,
+                 sem_suite=False, pulados=[], pulados_omitidos=0, pulados_cortados=0)
+        caso = ''' + repr(caso) + '''
+        if etapa == 'suite':
+            if caso == 'ausente': sys.exit(0)
+            if caso == 'malformado': print('{'); sys.exit(0)
+            if caso == 'codigo': r['codigo'] = 3
+            if caso == 'prazo': r['prazo_vencido'] = True
+            if caso == 'recusa': r.update(recusado=True, recusados=[dict(motivo='suíte recusada')])
+            if caso == 'sem-suite': r['sem_suite'] = True
+            if caso == 'avisos':
+                r.update(pulados=['pulado: aviso\\x1b[31m\\u202e'], pulados_omitidos=2, pulados_cortados=1)
+            if caso == 'ambiente':
+                nomes = ('JANGADA_CONFIG', 'JANGADA_WORKTREES', 'JANGADA_ISOLAR_OCULTAR',
+                         'JANGADA_ISOLAR_OCULTAR_EXTRA', 'JANGADA_AGY_SETTINGS')
+                (pasta / 'ambiente.json').write_text(json.dumps({n: os.environ.get(n) for n in nomes}))
+        if etapa == 'arquivos':
+            if caso == 'arquivo': r.update(recusado=True, recusados=[dict(motivo='arquivo recusado')])
+            if caso == 'avisos': r.update(arquivos=[dict(destino='nome\\x1b[31m\\u202e')], destaques=['executável novo'])
+            if (pasta / 'recusar-arquivos').exists():
+                r.update(recusado=True, recusados=[dict(motivo='arquivos recusados sob a trava')])
+        print(json.dumps(r))
+    falso()
 ''')
 
     def rodar(self, *args, **env):
@@ -120,11 +181,63 @@ print(json.dumps(r))
                                     input=b'', capture_output=True, timeout=30)
         return self.saida
 
+    def terminal(self, resposta=None, mudar=lambda: None, *, origem='jangada-central',
+                 central=True, tty=True, env=None, exigir_pergunta=True):
+        mestre, escravo = pty.openpty()
+        resultado = self.home / 'resultado.json'
+        resultado.unlink(missing_ok=True)
+        comando = [str(self.core / 'bin/jangada-agente-fim'), '--integrar', self.sessao]
+        if central:
+            comando = ['flock', str(self.home / 'central.lock'), *comando]
+        p = subprocess.Popen([sys.executable, '-I', '-B', '-c', LANCADOR,
+                              os.ttyname(escravo) if tty else '-', str(resultado), origem, *comando],
+                             env=self.env | (env or {}), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pergunta, visto = b'digite os 12 primeiros caracteres do commit: ', b''
+        respondeu = False
+        limite = time.monotonic() + 45
+        try:
+            while not resultado.exists():
+                if time.monotonic() >= limite:
+                    self.fail('o terminal não terminou: ' + visto.decode(errors='replace'))
+                if select.select([mestre], [], [], 0.05)[0]:
+                    visto += os.read(mestre, 65536)
+                if pergunta in visto and not respondeu:
+                    # A suíte tem de ter terminado antes da primeira pergunta.
+                    chamadas = self.home / 'chamadas'
+                    if chamadas.exists():
+                        self.assertEqual(chamadas.read_text(), 'arquivos\nsuite\n')
+                    mudar()
+                    os.write(mestre, ((resposta or self.cabeca[:12]) + '\n').encode())
+                    respondeu = True
+            p.wait(timeout=5)
+            dados = json.loads(resultado.read_text())
+        finally:
+            if not resultado.exists() and resultado.with_suffix('.json.pid').exists():
+                os.killpg(int(resultado.with_suffix('.json.pid').read_text()), signal.SIGKILL)
+            os.close(mestre)
+            os.close(escravo)
+        self.saida = subprocess.CompletedProcess(comando, dados['codigo'],
+                                                 visto + dados['saida'].encode(), b'')
+        saida = self.saida.stdout.decode()
+        if exigir_pergunta and not respondeu:
+            self.pular_recusa_do_isolamento(saida)
+            self.fail('não abriu a confirmação: ' + saida)
+        return self.saida
+
+    def pular_recusa_do_isolamento(self, saida):
+        if 'dentro do isolamento' in saida or 'AUTORIZACAO_RECUSADA' in saida:
+            if os.environ.get('JANGADA_TESTES_EXIGIR_ISOLAMENTO') == '1':
+                self.fail(saida)
+            isolamento.pular(self.id() + ': integração exige controlador fora do isolamento')
+            self.skipTest('integração exige controlador fora do isolamento')
+
     def retrato(self):
         return (self.git(self.raiz, 'show-ref'), self.git(self.clone, 'show-ref'),
                 self.git(self.raiz, 'status', '--porcelain'),
                 self.git(self.clone, 'status', '--porcelain'),
-                (self.raiz / 'normal.txt').read_bytes(), self.arq_marca.read_bytes())
+                (self.raiz / 'normal.txt').read_bytes(),
+                self.arq_marca.read_bytes() if self.arq_marca.exists() else None)
 
     def recusa(self, antes, trecho):
         self.assertNotEqual(self.saida.returncode, 0, self.saida)
@@ -160,7 +273,16 @@ print(json.dumps(r))
 
     def test_aprovado_nao_substitui_unico(self):
         self.arq_marca.rename(self.arq_marca.with_suffix('.aprovado'))
-        self.arq_marca.write_text('{}')
+        antes = self.retrato()
+        self.rodar()
+        self.recusa(antes, 'marca .unico')
+
+    def test_marca_de_outra_sessao(self):
+        outro = self.git(self.clone, 'commit-tree', self.git(self.clone, 'rev-parse', 'HEAD^{tree}'),
+                         '-p', self.base, '-m', 'outra sessão')
+        marca_outra = self.revisoes / 'validacao-app--outra.unico'
+        self.json(marca_outra, dict(self.marca, cabeca=outro, candidate_sha=outro))
+        shutil.copyfile(marca_outra, self.arq_marca)
         antes = self.retrato()
         self.rodar()
         self.recusa(antes, 'marca .unico')
@@ -197,7 +319,7 @@ print(json.dumps(r))
                  (self.raiz / 'normal.txt').read_bytes(), self.arq_marca.read_bytes())
         self.rodar()
         self.assertNotEqual(self.saida.returncode, 0)
-        self.assertIn(f'a cópia da sessão ({self.clone}) tem filtro'.encode(), self.saida.stderr)
+        self.assertIn(f'a cópia da sessão ({self.clone}) tem filtro'.encode(), self.saida.stdout + self.saida.stderr)
         self.assertFalse(sinal.exists())
         self.assertFalse((self.home / 'chamadas').exists())
         self.assertEqual(antes, (self.git(self.raiz, 'show-ref'), self.git(self.clone, 'show-ref'),
@@ -211,13 +333,238 @@ print(json.dumps(r))
                 self.rodar()
                 self.recusa(antes, 'a suíte isolada não saiu com 0 dentro do prazo')
 
-    def test_conferencias_dos_tres_provedores(self):
-        for provedor in PROVEDORES:
-            with self.subTest(provedor=provedor):
-                self.configurar(provedor)
+    def test_confirmacao_com_commit_errado(self):
+        antes = self.retrato()
+        self.terminal('0' * 12)
+        self.recusa(antes, 'o commit digitado não confere')
+
+    def test_entrada_padrao_nao_confirma(self):
+        antes = self.retrato()
+        self.terminal('0' * 12, env={'ENTRADA_TESTE': self.cabeca[:12] + '\n'})
+        self.recusa(antes, 'o commit digitado não confere')
+
+    def test_sem_terminal(self):
+        antes = self.retrato()
+        self.terminal(tty=False, exigir_pergunta=False)
+        self.pular_recusa_do_isolamento(self.saida.stdout.decode())
+        self.recusa(antes, 'sem terminal para confirmar')
+
+    def test_confirmacao_grafica_recusada(self):
+        antes = self.retrato()
+        self.rodar('--confirmacao', self.base, self.cabeca)
+        self.recusa(antes, '--confirmacao não vale no modo de provedor único')
+        self.assertIn(b'jangada-agente-fim --integrar app--t', self.saida.stdout)
+
+    def test_isolamento_recusado(self):
+        antes = self.retrato()
+        self.rodar(JANGADA_ISOLADO='1')
+        self.recusa(antes, 'dentro do isolamento')
+
+    def test_marca_montada_sem_variavel_de_isolamento(self):
+        (self.core / 'nucleo/modos.py').write_text(self.real_modos)
+        antes = self.retrato()
+        # A raiz é uma montagem real; a marca extra só torna a guarda mais restrita.
+        self.terminal(env={'JANGADA_MARCA_ISOLADO': '/'}, exigir_pergunta=False)
+        self.recusa(antes, 'dentro do isolamento não se integra entrega de provedor único')
+
+    def test_sessao_e_coordenador_recusados(self):
+        for chave in ('JANGADA_SESSAO', 'JANGADA_COORDENADOR'):
+            with self.subTest(chave=chave):
                 antes = self.retrato()
-                self.rodar()
-                self.recusa(antes, 'falta implementar a confirmação')
+                self.terminal(env={chave: 'outra'}, exigir_pergunta=False)
+                self.pular_recusa_do_isolamento(self.saida.stdout.decode())
+                self.recusa(antes, chave + ' está definida')
+
+    def test_central_aberta_por_agente_recusa(self):
+        antes = self.retrato()
+        self.terminal(origem='codex', exigir_pergunta=False)
+        self.pular_recusa_do_isolamento(self.saida.stdout.decode())
+        self.recusa(antes, 'o pedido veio de um processo do codex')
+
+    def test_central_no_tmux_do_jangada_recusa(self):
+        antes = self.retrato()
+        self.terminal(env={'TMUX': '/tmp/central-teste/jangada,1,0'}, exigir_pergunta=False)
+        self.pular_recusa_do_isolamento(self.saida.stdout.decode())
+        self.recusa(antes, 'dentro do tmux do jangada')
+
+    def test_mudancas_durante_confirmacao(self):
+        for caso in ('desligado', 'religado', 'vencido', 'base', 'cabeca', 'marca', 'copia'):
+            with self.subTest(caso=caso):
+                # Cada mudança parte dos commits que a marca aprova.
+                self.git(self.raiz, 'update-ref', 'refs/heads/main', self.base)
+                self.git(self.clone, 'reset', '--hard', self.cabeca)
+                self.configurar()
+                (self.home / 'chamadas').unlink(missing_ok=True)
+                esperado = []
+
+                def mudar():
+                    p = self.config / 'modos/app.json'
+                    if caso == 'desligado': p.unlink()
+                    if caso == 'religado': self.json(p, dict(json.loads(p.read_text()), ativacao='b' * 32))
+                    if caso == 'vencido': self.json(p, dict(json.loads(p.read_text()), ate=int(time.time()) - 1))
+                    if caso == 'base':
+                        novo = self.git(self.raiz, 'commit-tree', self.git(self.raiz, 'rev-parse', 'HEAD^{tree}'),
+                                        '-p', self.base, '-m', 'base andou')
+                        self.git(self.raiz, 'update-ref', 'refs/heads/main', novo)
+                    if caso == 'cabeca':
+                        self.gravar(self.clone, 'concorrente.txt', 'outro commit\n')
+                        self.commit(self.clone)
+                    if caso == 'marca': self.json(self.arq_marca, dict(self.marca, num=2))
+                    if caso == 'copia':
+                        self.json(self.revisoes / (self.sessao + '.json'), dict(self.copia, desde='outra abertura'))
+                    esperado.append(self.retrato())
+
+                self.terminal(mudar=mudar)
+                self.recusa(esperado[0], 'nada foi integrado')
+
+    def test_filtro_adicionado_durante_confirmacao(self):
+        antes = self.retrato()
+        self.terminal(mudar=lambda: self.git(self.clone, 'config', 'filter.ensaio.clean', 'false'))
+        self.recusa(antes, 'cópia da sessão')
+
+    def test_recusa_de_arquivos_sob_a_trava(self):
+        antes = self.retrato()
+        self.terminal(mudar=lambda: (self.home / 'recusar-arquivos').touch())
+        self.recusa(antes, 'arquivos recusados sob a trava')
+
+    def test_suite_recebe_ambiente_da_configuracao(self):
+        valores = dict(JANGADA_WORKTREES=str(self.clone.parents[1]), JANGADA_ISOLAR_OCULTAR='login-a',
+                       JANGADA_ISOLAR_OCULTAR_EXTRA='login-b', JANGADA_AGY_SETTINGS=str(self.home / 'login.json'))
+        (self.config / 'jangada.conf').write_text(''.join(f'{k}={v}\n' for k, v in valores.items()))
+        self.executor('ambiente')
+        antes = self.retrato()
+        self.terminal('0' * 12)
+        self.recusa(antes, 'o commit digitado não confere')
+        self.assertEqual(json.loads((self.home / 'ambiente.json').read_text()),
+                         dict(valores, JANGADA_CONFIG=str(self.config)))
+
+    def test_erro_ao_ler_configuracao_do_clone_recusa(self):
+        pasta = self.home / 'bin'
+        pasta.mkdir()
+        comando = pasta / 'git'
+        comando.write_text('#!/bin/bash\nif [[ " $* " == *" config --includes "* '
+                           '&& " $* " == *" -C $CLONE_TESTE "* ]]; then exit 42; fi\n'
+                           'exec /usr/bin/git "$@"\n')
+        comando.chmod(0o755)
+        antes = self.retrato()
+        self.rodar(PATH=str(pasta) + ':/usr/bin:/bin', CLONE_TESTE=str(self.clone))
+        self.recusa(antes, 'o git config falhou em ' + str(self.clone))
+
+    def test_sem_suite_e_avisos_na_confirmacao(self):
+        for caso, aviso in (('sem-suite', 'projeto sem suíte'), ('avisos', 'Pulados omitidos: 2; cortados: 1')):
+            with self.subTest(caso=caso):
+                self.executor(caso)
+                (self.home / 'chamadas').unlink(missing_ok=True)
+                antes = self.retrato()
+                self.terminal('0' * 12)
+                self.recusa(antes, aviso)
+                self.assertIn('não houve revisão de outro provedor'.encode(), self.saida.stdout)
+                self.assertNotIn(b'\x1b', self.saida.stdout)
+                self.assertNotIn('\u202e', self.saida.stdout.decode())
+
+    def suite_real(self, codigo='echo "pulado: caso opcional"\n', *, prazo=None):
+        prova = subprocess.run(['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', 'true'],
+                               capture_output=True) if shutil.which('bwrap') else None
+        if isolamento.sem_autoridade() or prova is None or prova.returncode:
+            motivo = 'os casos de integração com bwrap real exigem o controlador fora do isolamento'
+            if os.environ.get('JANGADA_TESTES_EXIGIR_ISOLAMENTO') == '1':
+                self.fail(motivo)
+            isolamento.pular(self.id() + ': ' + motivo)
+            self.skipTest(motivo)
+        (self.core / 'nucleo/entrega_unica.py').write_text(self.real_entrega)
+        (self.core / 'nucleo/modos.py').write_text(self.real_modos)
+        self.gravar(self.clone, 'testes/verificar.sh', 'set -eu\n' + codigo)
+        self.cabeca = self.commit(self.clone)
+        self.configurar(getattr(self, 'provedor_real', 'agy'))
+        if prazo is not None:
+            p = self.core / 'bin/jangada-agente-fim'
+            texto = p.read_text()
+            self.assertEqual(texto.count('--prazo 300)'), 1)
+            p.write_text(texto.replace('--prazo 300)', f'--prazo {prazo})'))
+
+    def conferir_integracao_real(self, provedor):
+        self.provedor_real = provedor
+        self.suite_real('test "$JANGADA_ISOLADO" = 1\necho "pulado: caso opcional"\n')
+        self.terminal()
+        self.assertEqual(self.saida.returncode, 0, self.saida.stdout.decode())
+        self.assertEqual(self.git(self.raiz, 'rev-parse', 'main'), self.cabeca)
+        self.assertEqual(self.git(self.raiz, 'rev-parse', 'agente/t'), self.cabeca)
+        self.assertEqual(self.git(self.raiz, 'status', '--porcelain'), '')
+        self.assertIn('provedor único', self.saida.stdout.decode())
+        self.assertIn('provedor único', self.git(self.raiz, 'reflog', '-1', '--format=%gs', 'main'))
+        self.assertTrue(self.clone.is_dir())
+        self.assertTrue((self.revisoes / (self.sessao + '.json')).is_file())
+        self.assertEqual(json.loads(self.arq_marca.read_text()), self.marca)
+        registro = (self.revisoes / ('verificar-' + self.sessao + '.log')).read_text()
+        self.assertIn('provedor único', registro)
+        self.assertIn('pulado: caso opcional', registro)
+
+    def conferir_integracao_simulada(self, provedor):
+        self.configurar(provedor)
+        self.terminal()
+        self.assertEqual(self.saida.returncode, 0, self.saida.stdout.decode())
+        self.assertEqual(self.git(self.raiz, 'rev-parse', 'main'), self.cabeca)
+        self.assertEqual(self.git(self.raiz, 'status', '--porcelain'), '')
+        self.assertIn('provedor único', self.git(self.raiz, 'reflog', '-1', '--format=%gs', 'main'))
+        self.assertEqual(json.loads(self.arq_marca.read_text()), self.marca)
+
+    def test_integracao_simulada_agy(self):
+        self.conferir_integracao_simulada('agy')
+
+    def test_integracao_simulada_claude(self):
+        self.conferir_integracao_simulada('claude')
+
+    def test_integracao_simulada_codex(self):
+        self.conferir_integracao_simulada('codex')
+
+    def test_integracao_real_agy(self):
+        self.conferir_integracao_real('agy')
+
+    def test_integracao_real_claude(self):
+        self.conferir_integracao_real('claude')
+
+    def test_integracao_real_codex(self):
+        self.conferir_integracao_real('codex')
+
+    def test_suite_real_falha(self):
+        self.suite_real('exit 9\n')
+        antes = self.retrato()
+        self.rodar()
+        self.pular_recusa_do_isolamento(self.saida.stdout.decode())
+        self.recusa(antes, 'a suíte isolada não saiu com 0 dentro do prazo')
+        self.assertIn('código 9', self.saida.stdout.decode())
+
+    def test_suite_real_prazo_vencido(self):
+        self.suite_real('sleep 10\n', prazo=1)
+        antes = self.retrato()
+        self.rodar()
+        self.pular_recusa_do_isolamento(self.saida.stdout.decode())
+        self.recusa(antes, 'a suíte isolada não saiu com 0 dentro do prazo')
+        self.assertIn('prazo', self.saida.stdout.decode())
+
+    def test_sessao_comum_igual_a_base_sem_modulos_do_modo(self):
+        shutil.rmtree(self.core / 'delegacao')
+        (self.core / 'nucleo/modos.py').unlink()
+        (self.core / 'nucleo/entrega_unica.py').unlink()
+        copia = {k: v for k, v in self.copia.items() if k != 'modo_unico'}
+        for p in (self.revisoes / (self.sessao + '.json'), self.estado / 'agentes' / (self.sessao + '.json')):
+            self.json(p, copia)
+        self.arq_marca.unlink()
+        self.json(self.arq_marca.with_suffix('.aprovado'), dict(self.marca, independent=True))
+        resultados = []
+        for versao in (BASE, 'atual'):
+            for nome in ('bin/jangada-agente-fim', 'bin/jangada-config'):
+                texto = ((CORE / nome).read_bytes() if versao == 'atual' else
+                         subprocess.run(['git', '-C', str(CORE), 'show', f'{versao}:{nome}'],
+                                        capture_output=True, check=True).stdout)
+                (self.core / nome).write_bytes(texto)
+            self.git(self.raiz, 'reset', '--hard', self.base)
+            self.git(self.raiz, 'update-ref', 'refs/heads/agente/t', self.base)
+            r = self.rodar('--confirmacao', self.base, self.cabeca)
+            resultados.append((r.returncode, r.stdout, r.stderr, self.git(self.raiz, 'show-ref'),
+                               self.git(self.raiz, 'status', '--porcelain')))
+            self.assertEqual(r.returncode, 0, r.stdout.decode() + r.stderr.decode())
+        self.assertEqual(*resultados)
 
 
 if __name__ == '__main__':

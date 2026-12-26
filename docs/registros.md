@@ -336,6 +336,7 @@ O `jangada-isolar` a oculta, então o agente isolado não lê nem grava ali.
 | `validacao-SESSAO.aprovado` | idem, no APROVADO: `COMMIT N limpo` ou `COMMIT N sujo` | `bin/jangada-agente-fim`, ao encerrar |
 | `validacao-SESSAO.unico` | idem, na aprovação da sessão de provedor único, no lugar do `.aprovado` | `bin/jangada-validar`, com o modo valendo, quando está malformada ou é do mesmo commit e o parecer guardado dela não é o devolvido ([provedor único](provedor-unico.md#revisão)); `bin/jangada-agente-fim`, ao encerrar, depois de arquivar |
 | `validar.jsonl` | idem, uma linha por rodada, no formato da seção 1 | ninguém |
+| `verificar-SESSAO.log` | `bin/jangada-agente-fim`: na sessão comum, saída da suíte; no modo único, identificação `provedor único` e JSON da suíte isolada, antes da confirmação | ninguém |
 | `validacao-SESSAO.erros` | `bin/jangada-validar --atendido`, quando o revisor falha ou vence o prazo: um inteiro, os erros seguidos; no 3, recusa novos pedidos ([isolamento](isolamento.md#o-atendente-da-revisão)) | `bin/jangada-validar` fora, na rodada com parecer; `bin/jangada-agente-fim`, ao encerrar |
 | `execucoes-SESSAO.jsonl` | `nucleo/atendente.py`, a cada execução pedida pelo `jangada-rodar` (seção 14) | `bin/jangada-agente-fim`, ao encerrar, depois de arquivar |
 | `mensagens/SESSAO.jsonl` | `nucleo/atendente.py`, a cada pergunta do `jangada-perguntar`, e `jangada-agentes --responder`, a cada resposta (seção 15) | `bin/jangada-agente-fim`, ao encerrar, depois de arquivar; `jangada-agentes --limpar-antigos`, se sobrou |
@@ -345,8 +346,11 @@ O `jangada-isolar` a oculta, então o agente isolado não lê nem grava ali.
   2): `cabeca`, `num`, `limpo`, `base`, `base_sha`, `ponto`, `candidate_sha`,
   `candidate_tree`, `reviewer`, `model`, `author`, `local_verified` e
   `independent`, sempre falso. Tem mais três, do modo congelado na cópia:
-  `provedor`, `ativacao` e `ate`. O `--integrar` não a aceita. O
+  `provedor`, `ativacao` e `ate`. O `--integrar` a aceita somente nas sessões
+  abertas com o modo, após as [conferências e confirmação](provedor-unico.md#integração). O
   `jangada-agentes` a mostra à parte ([avisos](provedor-unico.md#avisos)).
+- **Registro da integração:** no modo único, o reflog da base traz a ação
+  `integração: provedor único`. A marca `.unico` fica como estava.
 - O `jangada-validar --metricas` lê os dois `validar.jsonl` e diz quantas
   aprovações vieram de fora. As rodadas com `provedor_unico` têm linha própria
   por revisor.

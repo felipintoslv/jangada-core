@@ -595,7 +595,7 @@ porque nada confere a `raiz`.
 
 Com `--integrar`, uma sessão com ramo próprio é integrada à base por avanço
 rápido, fora do isolamento. O comando não chama o revisor e `--sem-revisao`
-não libera. As etapas, na ordem:
+não libera. Na sessão comum, as etapas são:
 
 1. A cópia protegida `revisoes/SESSAO.json` tem de existir, com os campos
    iguais aos do estado. A worktree da tarefa tem de estar limpa, e a
@@ -621,6 +621,15 @@ não libera. As etapas, na ordem:
 6. Sob a trava do repositório, tudo é conferido de novo e a base avança com
    `git merge --ff-only`, lendo os objetos do espelho em `revisoes/espelhos/`,
    não os de `.git/objects`, que o agente grava.
+
+Na sessão de [provedor único](provedor-unico.md#integração), a `.unico`
+substitui a marca independente. O comando confere o modo ativo e os arquivos
+permitidos, roda a suíte no isolamento e só depois pede os 12 primeiros
+caracteres do commit ao dono em `/dev/tty`. A confirmação gráfica não vale.
+A Central pode abrir um terminal próprio, sem `--confirmacao`, desde que não
+tenha sido aberta por agente nem no tmux do jangada. Sob a trava, modo, marca
+e arquivos são conferidos de novo. O rebase fica para a sessão e exige revisão
+nova. Resultado, registro da suíte e reflog identificam **provedor único**.
 
 A recusa por base alterada ou cópia principal alterada vale até a última
 conferência, sob a trava. A trava não impede um Git de fora do jangada: se
