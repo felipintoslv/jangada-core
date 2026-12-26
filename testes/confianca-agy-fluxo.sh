@@ -128,7 +128,7 @@ conferir "caso 1: informa a raiz" grep -qF "o agy não confia na raiz $raiz" "$t
 conferir "caso 1: diz como retomar a conferência" grep -qF "jangada-agentes --confianca app--nova1" "$tmp/saida"
 conferir "caso 1: sem terminal, o agy não é aberto" test "$(chamadas_agy)" = 0
 if ((autoridade)); then
-  conferir "caso 1: a tarefa abre mesmo sem a confiança" test -f "$estado/agentes/app--nova1.json"
+  conferir "caso 1: a tarefa abre mesmo sem a confiança" test -f "$estado/sessoes/app--nova1/app--nova1.json"
   conferir "caso 1: a preparação completa copiou o ignorado" test -f "$wts/nova1/.env"
 fi
 
@@ -323,6 +323,7 @@ copia_protegida local agy
 CAMINHO="$tmp/sem-agy" rodar "$repo_jangada/bin/jangada-agentes" --confianca app--t1
 conferir "caso 12: sem agy, a conferência avisa e não grava" \
   bash -c 'grep -q "agy não instalado" "$1" && [ "$2" = 1 ]' _ "$tmp/saida" "$(jq '.trustedWorkspaces | length' "$conf_agy")"
+rm "$estado/agentes/app--t1.json"
 CAMINHO="$tmp/sem-agy" abrir --nome t1 --revisor agy
 conferir "caso 12: sem agy, a abertura segue" \
   bash -c 'grep -q "agy não instalado" "$1" && [ "$2" = 1 ]' _ "$tmp/saida" "$(jq '.trustedWorkspaces | length' "$conf_agy")"

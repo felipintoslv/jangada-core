@@ -89,7 +89,7 @@ case " $* " in
       [[ -f "$FALSO_DIR/tmux.has" ]] && n="$(cat "$FALSO_DIR/tmux.has")"
       n=$((n + 1))
       printf '%s\n' "$n" >"$FALSO_DIR/tmux.has"
-      ((n >= FALSO_TMUX_JA_EXISTE_NA_TRAVA)) && exit 0
+      ((n < FALSO_TMUX_JA_EXISTE_NA_TRAVA)) || { [[ -z "${FALSO_TMUX_PLANTAR:-}" ]] || bash -c "$FALSO_TMUX_PLANTAR"; exit 0; }
     fi
     exit 1 ;;
   *" send-keys "*)
@@ -184,10 +184,10 @@ registro() { jqok "$2" "$estado/revisoes/app--$1.json"; }
 pedido=$'Corrija "aspas" e \'simples\'.\n\nSegunda linha: ação, $(touch invadido) `id` $HOME \\ fim'
 abrir --agente agy --nome t1 --prompt "$pedido"
 conferir "abertura: sai com 0" test "$?" = 0
-inicial="$(cat "$estado/agentes/protocolo-app--t1.md"; echo; printf '%s' "$pedido")"
+inicial="$(cat "$estado/sessoes/app--t1/protocolo-app--t1.md"; echo; printf '%s' "$pedido")"
 conferir "abertura: modelo, modo, permissões fechadas e protocolo com o pedido intacto" \
   recebeu --model gemini-4-neon-high --mode accept-edits --settings "$permissoes" --prompt-interactive "$inicial"
-conferir "abertura: o protocolo traz os subagentes do agy" grep -q invoke_subagent "$estado/agentes/protocolo-app--t1.md"
+conferir "abertura: o protocolo traz os subagentes do agy" grep -q invoke_subagent "$estado/sessoes/app--t1/protocolo-app--t1.md"
 conferir "abertura: o pedido não é executado pelo shell" test ! -e "$wts/t1/invadido"
 conferir "abertura: clone e ramo criados" \
   bash -c 'test -d "$1/.git" && git -C "$2" show-ref --verify --quiet refs/heads/agente/t1' _ "$wts/t1" "$raiz"
@@ -210,7 +210,7 @@ conferir "abertura: na conta só muda trustedWorkspaces, que ganha o clone" \
 # Sem pedido e sem protocolo.
 abrir --agente agy --nome t2
 conferir "sem pedido: vai o protocolo e a espera" recebeu --model gemini-4-neon-high --mode accept-edits \
-  --settings "$permissoes" --prompt-interactive "$(cat "$estado/agentes/protocolo-app--t2.md"; echo; echo Aguarde o pedido antes de agir.)"
+  --settings "$permissoes" --prompt-interactive "$(cat "$estado/sessoes/app--t2/protocolo-app--t2.md"; echo; echo Aguarde o pedido antes de agir.)"
 antes=(JANGADA_AGENTE_PROTOCOLO=0); abrir --agente agy --nome t3 --prompt "só o pedido"; antes=()
 conferir "protocolo desligado: vai só o pedido" recebeu --model gemini-4-neon-high --mode accept-edits \
   --settings "$permissoes" --prompt-interactive "só o pedido"
@@ -249,7 +249,7 @@ abrir --perfil agy-claude --nome phidro --autor-modelo gemini-4-hydrogen-high
 conferir "perfil agy-claude com --autor-modelo hydrogen abre" registro phidro \
   '.modelos_tarefa.autor.modelo == "gemini-4-hydrogen-high" and .modelos_tarefa.revisor.modelo == "opus"'
 conferir "perfil agy-claude com hydrogen: o agy recebe hydrogen" recebeu --model gemini-4-hydrogen-high --mode accept-edits \
-  --settings "$permissoes" --prompt-interactive "$(cat "$estado/agentes/protocolo-app--phidro.md"; echo; echo Aguarde o pedido antes de agir.)"
+  --settings "$permissoes" --prompt-interactive "$(cat "$estado/sessoes/app--phidro/protocolo-app--phidro.md"; echo; echo Aguarde o pedido antes de agir.)"
 
 # Recusas: sem clone, ramo, sessão nem confiança sobrando.
 recusa() {
@@ -260,7 +260,7 @@ recusa() {
   conferir "recusa, $d: código e motivo" bash -c '[ "$1" != 0 ] && grep -q "$2" "$3"' _ "$rc" "$motivo" "$tmp/saida"
   conferir "recusa, $d: nada sobra" bash -c '
     test ! -e "$1/recusada" && ! git -C "$2" show-ref --verify --quiet refs/heads/agente/recusada \
-      && test ! -e "$3/tmux.pasta" && test ! -e "$4/agentes/app--recusada.json" && test ! -e "$4/revisoes/app--recusada.json" \
+      && test ! -e "$3/tmux.pasta" && test ! -e "$4/sessoes/app--recusada" && test ! -e "$4/agentes/app--recusada.json" && test ! -e "$4/revisoes/app--recusada.json" \
       && cmp -s <(jq -S . "$3/antes1.json") <(jq -S . "$4/contas/conta1/settings.json") \
       && cmp -s <(jq -S . "$3/antes2.json") <(jq -S . "$4/contas/conta2/settings.json")' _ "$wts" "$raiz" "$tmp" "$estado"
 }
@@ -285,14 +285,14 @@ for p in agy-claude agy-codex; do
   recusa "$p com modelo fora da lista" 'modelo do autor incompatível' --perfil "$p" --autor-modelo gemini-3.8-flash-high
 done
 
-# Restauração. O agente isolado grava o estado em agentes/, nunca o registro.
+# Restauração. O agente isolado grava o estado na pasta da sessão, nunca o registro.
 uuid=0123abcd-4567-89ab-cdef-0123456789ab
 adulterar() {
-  jq "$2" "$estado/agentes/app--$1.json" >"$tmp/json" && cp "$tmp/json" "$estado/agentes/app--$1.json"
+  jq "$2" "$estado/sessoes/app--$1/app--$1.json" >"$tmp/json" && cp "$tmp/json" "$estado/sessoes/app--$1/app--$1.json"
 }
 restaurar() { rodar "$core/bin/jangada-agentes" --restaurar "app--$1"; }
-cp -R "$estado/agentes" "$tmp/agentes-intactos"
-intacto() { cp "$tmp/agentes-intactos/app--$1.json" "$estado/agentes/app--$1.json"; }
+cp -R "$estado/sessoes" "$tmp/sessoes-intactas"
+intacto() { cp "$tmp/sessoes-intactas/app--$1/app--$1.json" "$estado/sessoes/app--$1/app--$1.json"; }
 mkdir -p "$tmp/projetos/alheio"; git -C "$tmp/projetos/alheio" init -q
 
 adulterar t1 ".conversa = \"$uuid\" | .conta_agy = \"conta2\" | .revisor = \"agy\" | .perfil = \"outro-agy\"
@@ -344,18 +344,18 @@ conferir "restauração do perfil: revisor agy forjado no estado não vale" grep
 # Sessão direta na raiz, sem id: conversa nova recebe o protocolo de novo.
 abrir --agente agy --direto --prompt "tarefa direta"
 restaurar_direta() { rodar "$core/bin/jangada-agentes" --restaurar app; }
-echo plantado >"$estado/agentes/protocolo-app.md"
+echo plantado >"$estado/sessoes/app/protocolo-app.md"
 restaurar_direta
 conferir "restauração: conversa nova recebe o protocolo refeito e a espera" recebeu --model gemini-4-neon-high \
   --mode accept-edits --settings "$permissoes" --prompt-interactive \
   "$(cat "$repo_jangada"/agentes/perfis/{protocolo,protocolo-delegar-nativo,protocolo-delegar}.md; echo; echo Aguarde o pedido antes de agir.)"
 # Uma pasta no lugar do protocolo faz a troca por rename falhar.
-rm -f "$estado/agentes/protocolo-app.md"; mkdir -p "$estado/agentes/protocolo-app.md/x"
+rm -f "$estado/sessoes/app/protocolo-app.md"; mkdir -p "$estado/sessoes/app/protocolo-app.md/x"
 restaurar_direta
 conferir "restauração: protocolo que não pôde ser refeito recusa sem abrir sessão" \
   bash -c 'grep -q "não foi possível refazer o protocolo" "$1" && test ! -e "$2" && test ! -e "$3"' \
   _ "$tmp/saida" "$tmp/tmux.pasta" "$tmp/agy.args"
-rm -rf "$estado/agentes/protocolo-app.md"
+rm -rf "$estado/sessoes/app/protocolo-app.md"
 
 # Estado forjado, sem registro protegido: modelo padrão e nada do perfil.
 printf 'COMANDO=agy\nDO_PERFIL=trocado\nJANGADA_AGY_CONTA=conta2\n' >"$perfis/outro-agy.conf"
@@ -379,7 +379,8 @@ rm "$estado/contas/agy.json"
 abrir --agente agy --nome semcatalogo --prompt x
 conferir "sem catálogo de contas: abre isolado, sem conta" test "$(cat "$tmp/isolar" 2>/dev/null)" = '|nativo'
 
-# Gravação atômica: links simbólicos plantados são substituídos sem seguir.
+# Link no lugar do registro antigo é registro com o mesmo nome: recusa. Os
+# outros, em agentes/, a sessão nova não toca; o de revisoes/ é substituído.
 printf '[{"nome":"conta1","pasta":"%s"},{"nome":"conta2","pasta":"%s"}]\n' \
   "$estado/contas/conta1" "$estado/contas/conta2" >"$estado/contas/agy.json"
 contas_novas
@@ -388,20 +389,26 @@ ln -sf "$tmp/alvo-intacto" "$estado/agentes/protocolo-app--lnk.md"
 ln -sf "$tmp/alvo-intacto" "$estado/agentes/prompt-app--lnk.md"
 ln -sf "$tmp/alvo-intacto" "$estado/agentes/app--lnk.json"
 ln -sf "$tmp/alvo-intacto" "$estado/revisoes/app--lnk.json"
+abrir --agente agy --nome lnk --prompt "pedido link"; rc=$?
+conferir "link em agentes/SESSAO.json: recusa sem pasta nem clone" bash -c '
+  [ "$1" != 0 ] && grep -q "já há o registro da sessão app--lnk" "$2" && test ! -e "$3/sessoes/app--lnk" \
+    && test ! -e "$4/lnk" && [ -L "$3/agentes/app--lnk.json" ] && [ -L "$3/revisoes/app--lnk.json" ]' \
+  _ "$rc" "$tmp/saida" "$estado" "$wts"
+rm "$estado/agentes/app--lnk.json"
 abrir --agente agy --nome lnk --prompt "pedido link"
-conferir "gravação atômica: substitui links sem alterar o alvo" bash -c '
-  [ ! -L "$1/agentes/protocolo-app--lnk.md" ] && [ ! -L "$1/agentes/prompt-app--lnk.md" ] \
-    && [ ! -L "$1/agentes/app--lnk.json" ] && [ ! -L "$1/revisoes/app--lnk.json" ] \
+conferir "gravação atômica: substitui o link de revisoes/ sem alterar o alvo nem agentes/" bash -c '
+  [ -L "$1/agentes/protocolo-app--lnk.md" ] && [ -L "$1/agentes/prompt-app--lnk.md" ] \
+    && [ -f "$1/sessoes/app--lnk/app--lnk.json" ] && [ -f "$1/revisoes/app--lnk.json" ] && [ ! -L "$1/revisoes/app--lnk.json" ] \
     && [ "$(cat "$2")" = ALVO-INTACTO ]' _ "$estado" "$tmp/alvo-intacto"
+rm "$estado/agentes/protocolo-app--lnk.md" "$estado/agentes/prompt-app--lnk.md"
 
 # Reversão completa em falha de revisoes/SESSAO.json, registrar-inicio, new-session e prompt > 100 KiB.
 checar_limpo() {
   local n="$1"
   test ! -e "$wts/$n" \
     && ! git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$n" \
-    && test ! -e "$estado/agentes/app--$n.json" \
-    && test ! -e "$estado/agentes/protocolo-app--$n.md" \
-    && test ! -e "$estado/agentes/prompt-app--$n.md" \
+    && test ! -e "$estado/sessoes/app--$n" \
+    && test -z "$(find "$estado/agentes" -name "*app--$n*" -print)" \
     && cmp -s <(jq -S . "$tmp/antes1.json") <(jq -S . "$estado/contas/conta1/settings.json")
 }
 cp "$estado/contas/conta1/settings.json" "$tmp/antes1.json"
@@ -437,28 +444,28 @@ conferir "falha pós new-session: chama kill-session pelo session_id, aborta exe
     && test ! -e "$3/revisoes/app--falha-pos.json"' _ "$rc" "$tmp" "$estado"
 conferir "falha pós new-session: sem clone, ramo, estado ou confiança órfã" checar_limpo falha-pos
 
-# Corrida na trava em abertura: sessão surge antes do new-session; nenhum dos
-# 4 arquivos da sessão vencedora pode ser sobrescrito nem apagado.
+# Corrida na trava em abertura: a sessão surge antes do new-session, e a pasta
+# desta abertura já foi trocada pela da vencedora; nenhum dos 4 arquivos dela
+# pode ser sobrescrito nem apagado.
 cp "$estado/contas/conta1/settings.json" "$tmp/antes1.json"
 mkdir -p "$estado/revisoes"
-printf '{"estado":"trabalhando","mensagem":"sessao-ativa"}\n' >"$estado/agentes/app--corrida.json"
-printf 'PROTOCOLO-VENCEDOR\n' >"$estado/agentes/protocolo-app--corrida.md"
-printf 'PROMPT-VENCEDOR\n' >"$estado/agentes/prompt-app--corrida.md"
+plantar="cd '$estado/sessoes' && rm -r app--corrida && mkdir -m 700 app--corrida && cd app--corrida
+printf '{\"estado\":\"trabalhando\",\"mensagem\":\"sessao-ativa\"}\n' >app--corrida.json
+printf 'PROTOCOLO-VENCEDOR\n' >protocolo-app--corrida.md; printf 'PROMPT-VENCEDOR\n' >prompt-app--corrida.md"
 printf '{"sessao":"app--corrida","origem":"vencedora"}\n' >"$estado/revisoes/app--corrida.json"
-antes=(FALSO_TMUX_JA_EXISTE_NA_TRAVA=4); abrir --agente agy --nome corrida --prompt "teste"; rc=$?; antes=()
+antes=(FALSO_TMUX_JA_EXISTE_NA_TRAVA=5 FALSO_TMUX_PLANTAR="$plantar"); abrir --agente agy --nome corrida --prompt "teste"; rc=$?; antes=()
 conferir "corrida na trava em abertura: preserva os 4 arquivos da sessão vencedora sem criar nem matar sessão" bash -c '
-  [ "$1" != 0 ] && grep -q "já existe" "$2/saida" && [ "$(cat "$2/tmux.has")" = 4 ] \
+  [ "$1" != 0 ] && grep -q "já existe" "$2/saida" && [ "$(cat "$2/tmux.has")" = 5 ] \
     && test ! -e "$2/tmux.pasta" && test ! -e "$2/tmux.killed" \
-    && [ "$(cat "$3/agentes/app--corrida.json")" = "{\"estado\":\"trabalhando\",\"mensagem\":\"sessao-ativa\"}" ] \
-    && [ "$(cat "$3/agentes/protocolo-app--corrida.md")" = PROTOCOLO-VENCEDOR ] \
-    && [ "$(cat "$3/agentes/prompt-app--corrida.md")" = PROMPT-VENCEDOR ] \
+    && [ "$(cat "$3/sessoes/app--corrida/app--corrida.json")" = "{\"estado\":\"trabalhando\",\"mensagem\":\"sessao-ativa\"}" ] \
+    && [ "$(cat "$3/sessoes/app--corrida/protocolo-app--corrida.md")" = PROTOCOLO-VENCEDOR ] \
+    && [ "$(cat "$3/sessoes/app--corrida/prompt-app--corrida.md")" = PROMPT-VENCEDOR ] \
     && [ "$(cat "$3/revisoes/app--corrida.json")" = "{\"sessao\":\"app--corrida\",\"origem\":\"vencedora\"}" ] \
     && grep -q "sessao-abortar" "$2/projeto.abortado" \
     && test ! -e "$4/corrida" \
     && ! git -C "$5" show-ref --verify --quiet refs/heads/agente/corrida' \
   _ "$rc" "$tmp" "$estado" "$wts" "$raiz"
-rm -f "$estado/agentes/app--corrida.json" "$estado/agentes/protocolo-app--corrida.md" \
-  "$estado/agentes/prompt-app--corrida.md" "$estado/revisoes/app--corrida.json"
+rm -rf "$estado/sessoes/app--corrida" "$estado/revisoes/app--corrida.json"
 
 # Corrida real com duas chamadas jangada-agente intercaladas para o mesmo nome.
 rodar_par() {
@@ -485,9 +492,9 @@ conferir "concorrência real (vencedora + perdedora): preserva clone, ramo, conf
   [ "$1" = 0 ] && [ "$2" = 0 ] && [ -e "$3/tmux.em-andamento" ] \
     && [ -d "$4/inter/.git" ] && git -C "$5" show-ref --verify --quiet refs/heads/agente/inter \
     && jq -e --arg w "$(realpath "$4/inter")" ".trustedWorkspaces | index(\$w) != null" "$6/contas/conta1/settings.json" >/dev/null \
-    && [ "$(cat "$6/agentes/prompt-app--inter.md")" = vencedora ] \
-    && [ -s "$6/agentes/protocolo-app--inter.md" ] \
-    && jq -e ".sessao == \"app--inter\" and .tarefa == \"vencedora\"" "$6/agentes/app--inter.json" >/dev/null \
+    && [ "$(cat "$6/sessoes/app--inter/prompt-app--inter.md")" = vencedora ] \
+    && [ -s "$6/sessoes/app--inter/protocolo-app--inter.md" ] \
+    && jq -e ".sessao == \"app--inter\" and .tarefa == \"vencedora\"" "$6/sessoes/app--inter/app--inter.json" >/dev/null \
     && jq -e ".sessao == \"app--inter\" and .tarefa == \"vencedora\"" "$6/revisoes/app--inter.json" >/dev/null \
     && grep -q "já existe" "$3/saida-b"' \
   _ "$rc_a" "$rc_b" "$tmp" "$wts" "$raiz" "$estado"
@@ -507,8 +514,8 @@ conferir "concorrência real (falha + reversão): B espera reversão de A e abre
   [ "$1" != 0 ] && [ "$2" = 0 ] && [ -e "$3/tmux.em-andamento" ] \
     && [ -d "$4/inter-falha/.git" ] && git -C "$5" show-ref --verify --quiet refs/heads/agente/inter-falha \
     && jq -e --arg w "$(realpath "$4/inter-falha")" ".trustedWorkspaces | index(\$w) != null" "$6/contas/conta1/settings.json" >/dev/null \
-    && [ "$(cat "$6/agentes/prompt-app--inter-falha.md")" = sucesso-b ] \
-    && jq -e ".sessao == \"app--inter-falha\" and .tarefa == \"sucesso-b\"" "$6/agentes/app--inter-falha.json" >/dev/null \
+    && [ "$(cat "$6/sessoes/app--inter-falha/prompt-app--inter-falha.md")" = sucesso-b ] \
+    && jq -e ".sessao == \"app--inter-falha\" and .tarefa == \"sucesso-b\"" "$6/sessoes/app--inter-falha/app--inter-falha.json" >/dev/null \
     && jq -e ".sessao == \"app--inter-falha\" and .tarefa == \"sucesso-b\"" "$6/revisoes/app--inter-falha.json" >/dev/null' \
   _ "$rc_a" "$rc_b" "$tmp" "$wts" "$raiz" "$estado"
 
@@ -530,20 +537,13 @@ conferir "concorrência real (desambiguação): trava migra para desamb-2 e pres
   [ "$1" = 0 ] && [ "$2" = 0 ] && [ -e "$3/tmux.em-andamento" ] \
     && [ -d "$4/desamb-2/.git" ] && git -C "$5" show-ref --verify --quiet refs/heads/agente/desamb-2 \
     && jq -e --arg w "$(realpath "$4/desamb-2")" ".trustedWorkspaces | index(\$w) != null" "$6/contas/conta1/settings.json" >/dev/null \
-    && [ "$(cat "$6/agentes/prompt-app--desamb-2.md")" = desambiguada ] \
-    && jq -e ".sessao == \"app--desamb-2\" and .tarefa == \"desambiguada\"" "$6/agentes/app--desamb-2.json" >/dev/null \
+    && [ "$(cat "$6/sessoes/app--desamb-2/prompt-app--desamb-2.md")" = desambiguada ] \
+    && jq -e ".sessao == \"app--desamb-2\" and .tarefa == \"desambiguada\"" "$6/sessoes/app--desamb-2/app--desamb-2.json" >/dev/null \
     && jq -e ".sessao == \"app--desamb-2\" and .tarefa == \"desambiguada\"" "$6/revisoes/app--desamb-2.json" >/dev/null \
     && grep -q "já existe" "$3/saida-b"' \
   _ "$rc_a" "$rc_b" "$tmp" "$wts" "$raiz" "$estado"
 
-# Caso D: abertura A concorre com --restaurar B sobre estado antigo de clone ausente.
-mkdir -p "$estado/revisoes"
-jq -n --arg dir "$wts/inter-rest" --arg raiz "$raiz" --arg wt "$wts/inter-rest" \
-  '{sessao:"app--inter-rest", dir:$dir, raiz:$raiz, worktree:$wt, ramo:"agente/inter-rest", base:"main", agente:"agy", estado:"interrompido", atualizado:(now | todate)}' \
-  >"$estado/agentes/app--inter-rest.json"
-jq -n --arg raiz "$raiz" --arg wt "$wts/inter-rest" \
-  '{sessao:"app--inter-rest", raiz:$raiz, worktree:$wt, ramo:"agente/inter-rest", base:"main", agente:"agy", delegar:"agy", revisor:"claude", conta_agy:"conta1"}' \
-  >"$estado/revisoes/app--inter-rest.json"
+# Caso D: abertura A concorre com --restaurar B da mesma sessão.
 rm -f "$tmp"/tmux.* "$tmp"/agy.* "$tmp/isolar" "$tmp/projeto.abortado" "$tmp/saida-a" "$tmp/saida-b"
 rodar_par "$tmp/saida-a" FALSO_TMUX_SESSAO_PERSISTE=1 FALSO_ATRASO_NEW=0.4 \
   "$core/bin/jangada-agente" --projeto "$raiz" --agente agy --nome inter-rest --prompt "abertura-vencedora" &
@@ -558,8 +558,8 @@ conferir "concorrência real (abertura vs restaurar): preserva abertura vencedor
   [ "$1" = 0 ] && [ "$2" = 0 ] && [ -e "$3/tmux.em-andamento" ] \
     && [ -d "$4/inter-rest/.git" ] && git -C "$5" show-ref --verify --quiet refs/heads/agente/inter-rest \
     && jq -e --arg w "$(realpath "$4/inter-rest")" ".trustedWorkspaces | index(\$w) != null" "$6/contas/conta1/settings.json" >/dev/null \
-    && [ "$(cat "$6/agentes/prompt-app--inter-rest.md")" = abertura-vencedora ] \
-    && jq -e ".sessao == \"app--inter-rest\" and .tarefa == \"abertura-vencedora\"" "$6/agentes/app--inter-rest.json" >/dev/null \
+    && [ "$(cat "$6/sessoes/app--inter-rest/prompt-app--inter-rest.md")" = abertura-vencedora ] \
+    && jq -e ".sessao == \"app--inter-rest\" and .tarefa == \"abertura-vencedora\"" "$6/sessoes/app--inter-rest/app--inter-rest.json" >/dev/null \
     && jq -e ".sessao == \"app--inter-rest\" and .tarefa == \"abertura-vencedora\"" "$6/revisoes/app--inter-rest.json" >/dev/null' \
   _ "$rc_a" "$rc_b" "$tmp" "$wts" "$raiz" "$estado"
 
@@ -632,26 +632,26 @@ conferir "prompt acima de 100 KiB: sem clone, ramo, estado ou confiança órfã"
 
 # Restauração com falha em registrar-inicio ou new-session preserva estado anterior.
 intacto t1
-jq '.estado = "interrompido" | .mensagem = "antes"' "$estado/agentes/app--t1.json" >"$tmp/r.json" \
-  && mv "$tmp/r.json" "$estado/agentes/app--t1.json"
-antes_estado="$(cat "$estado/agentes/app--t1.json")"
+jq '.estado = "interrompido" | .mensagem = "antes"' "$estado/sessoes/app--t1/app--t1.json" >"$tmp/r.json" \
+  && mv "$tmp/r.json" "$estado/sessoes/app--t1/app--t1.json"
+antes_estado="$(cat "$estado/sessoes/app--t1/app--t1.json")"
 rodar FALSO_CONFIANCA_FALHAR=1 "$core/bin/jangada-agentes" --restaurar app--t1; rc=$?
 conferir "restauração com falha em registrar-inicio: retorna erro sem abrir sessão e mantém estado" bash -c '
-  [ "$1" != 0 ] && test ! -e "$2/tmux.pasta" && [ "$(cat "$3")" = "$4" ]' _ "$rc" "$tmp" "$estado/agentes/app--t1.json" "$antes_estado"
+  [ "$1" != 0 ] && test ! -e "$2/tmux.pasta" && [ "$(cat "$3")" = "$4" ]' _ "$rc" "$tmp" "$estado/sessoes/app--t1/app--t1.json" "$antes_estado"
 rodar FALSO_TMUX_FALHAR=1 "$core/bin/jangada-agentes" --restaurar app--t1; rc=$?
 conferir "restauração com falha em new-session: retorna erro sem kill-session e restaura estado anterior" bash -c '
-  [ "$1" != 0 ] && test ! -e "$2/tmux.killed" && [ "$(cat "$3")" = "$4" ]' _ "$rc" "$tmp" "$estado/agentes/app--t1.json" "$antes_estado"
+  [ "$1" != 0 ] && test ! -e "$2/tmux.killed" && [ "$(cat "$3")" = "$4" ]' _ "$rc" "$tmp" "$estado/sessoes/app--t1/app--t1.json" "$antes_estado"
 rodar FALSO_TMUX_FALHAR_POS=1 "$core/bin/jangada-agentes" --restaurar app--t1; rc=$?
 conferir "restauração com falha pós new-session: chama kill-session pelo session_id e restaura estado anterior" bash -c '
   [ "$1" != 0 ] && grep -qF '\''kill-session -t $99'\'' "$2/tmux.killed" \
     && ! grep -qF "=app--t1" "$2/tmux.killed" \
     && test ! -e "$2/tmux.sessao-viva" && [ "$(cat "$3")" = "$4" ]' \
-  _ "$rc" "$tmp" "$estado/agentes/app--t1.json" "$antes_estado"
+  _ "$rc" "$tmp" "$estado/sessoes/app--t1/app--t1.json" "$antes_estado"
 rodar FALSO_TMUX_JA_EXISTE_NA_TRAVA=2 "$core/bin/jangada-agentes" --restaurar app--t1; rc=$?
 conferir "restauração com corrida na trava: retorna 0 sem new-session, kill-session ou alteração do estado" bash -c '
   [ "$1" = 0 ] && [ "$(cat "$2/tmux.has")" = 2 ] && test ! -e "$2/tmux.pasta" \
     && test ! -e "$2/tmux.killed" && [ "$(cat "$3")" = "$4" ]' \
-  _ "$rc" "$tmp" "$estado/agentes/app--t1.json" "$antes_estado"
+  _ "$rc" "$tmp" "$estado/sessoes/app--t1/app--t1.json" "$antes_estado"
 
 # Teste com tmux real em servidor privado (TMUX_TMPDIR temporário, nunca -L jangada do dono).
 mkdir -p "$tmp/bin-real"
@@ -709,7 +709,7 @@ conferir "tmux real (abertura, saída 42): painel retido morto (pane_dead=1, sta
 tr_tmux kill-session -t =app--real-erro >/dev/null 2>&1 || true
 
 # (c) restauração no tmux real: saída 0 encerra sem shell; saída 17 retém painel morto.
-jq '.estado = "interrompido"' "$estado/agentes/app--real-ok.json" >"$tmp/r.json" && mv "$tmp/r.json" "$estado/agentes/app--real-ok.json"
+jq '.estado = "interrompido"' "$estado/sessoes/app--real-ok/app--real-ok.json" >"$tmp/r.json" && mv "$tmp/r.json" "$estado/sessoes/app--real-ok/app--real-ok.json"
 printf '0\n' >"$tmp/real.exit"; rm -f "$tmp/real.msg"
 rodar_real "$core/bin/jangada-agentes" --restaurar app--real-ok
 conferir "tmux real (restauração, saída 0): retorna 0" test "$?" = 0
@@ -720,7 +720,7 @@ done
 conferir "tmux real (restauração, saída 0): sessão encerra sem shell do host" bash -c '
   ! env -u TMUX TMUX_TMPDIR="$1" "$2" -L jangada has-session -t =app--real-ok 2>/dev/null' _ "$sock" "$tmux_real"
 
-jq '.estado = "interrompido"' "$estado/agentes/app--real-erro.json" >"$tmp/r.json" && mv "$tmp/r.json" "$estado/agentes/app--real-erro.json"
+jq '.estado = "interrompido"' "$estado/sessoes/app--real-erro/app--real-erro.json" >"$tmp/r.json" && mv "$tmp/r.json" "$estado/sessoes/app--real-erro/app--real-erro.json"
 printf '17\n' >"$tmp/real.exit"; printf 'falha-restaurar-17\n' >"$tmp/real.msg"
 rodar_real "$core/bin/jangada-agentes" --restaurar app--real-erro
 conferir "tmux real (restauração, saída 17): retorna 0" test "$?" = 0

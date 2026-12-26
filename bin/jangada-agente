@@ -504,9 +504,9 @@ fi
 nome="$(slug "$nome")"
 [[ -z "$nome" ]] && { ((nome_dado)) || { [[ -n "$prompt" ]] && ((!direto)); }; } \
   && nome="tarefa-$(date +%Y%m%d-%H%M%S)"
-# Sessão nova nasce em agentes/. Com sessoes/SESSAO no disco, os comandos leriam
-# de lá, e a abertura gravaria um registro que ninguém lê. Link em agentes/ tem
-# recusa própria adiante.
+# Sessão nova nasce em sessoes/SESSAO, criada adiante. Pasta ou registro já no
+# disco com o mesmo nome é de outra abertura: a pasta nova esconderia o registro
+# antigo de agentes/. Link em agentes/ tem recusa própria adiante.
 recusar_pasta_propria() {
   local pasta rc=0
   [[ ! -L "$JANGADA_ESTADO/agentes" || -e "$JANGADA_ESTADO/sessoes" || -L "$JANGADA_ESTADO/sessoes" ]] || return 0
@@ -517,7 +517,18 @@ recusar_pasta_propria() {
   elif [[ "$pasta" != "$JANGADA_ESTADO/agentes" ]]; then
     echo "jangada-agente: já há registros da sessão $1 em $pasta; encerre-a com jangada-agente-fim $1 ou use outro nome. Nada foi alterado." >&2
     exit 1
+  elif [[ -z "${JANGADA_ISOLADO:-}" && ( -e "$pasta/$1.json" || -L "$pasta/$1.json" ) ]]; then
+    echo "jangada-agente: já há o registro da sessão $1 em $pasta; retome-a com jangada-agentes --restaurar $1, encerre-a com jangada-agente-fim $1 ou use outro nome. Nada foi alterado." >&2
+    exit 1
   fi
+}
+
+# Outra abertura do mesmo nome está com a trava: a pasta já existe e a sessão
+# ainda não. Quem decide é a conferência refeita sob a trava, que anexa.
+abertura_em_curso() {
+  local trava="$JANGADA_ESTADO/revisoes/.travas/$1.lock"
+  [[ ! -d "$trava.d" ]] || return 0
+  [[ -f "$trava" && ! -L "$trava" ]] && command -v flock >/dev/null 2>&1 && ! flock -n "$trava" true
 }
 
 sessao_previa="$repo"
@@ -530,7 +541,10 @@ anexar=0
 if "${JANGADA_TMUX[@]}" has-session -t "=$sessao_previa" 2>/dev/null; then
   [[ -n "${JANGADA_ISOLADO:-}" ]] || anexar=1
 else
-  recusar_pasta_propria "$sessao_previa"
+  # A sessão é procurada de novo porque a outra abertura pode ter terminado
+  # entre as duas conferências.
+  abertura_em_curso "$sessao_previa" || "${JANGADA_TMUX[@]}" has-session -t "=$sessao_previa" 2>/dev/null \
+    || recusar_pasta_propria "$sessao_previa"
   if ! "$JANGADA_CORE_PATH/bin/jangada-projeto" --projeto "$raiz" sessao-conferir "preparacao-$$" \
     --executor "$(basename "${agente%% *}")" "${vinculos[@]}" >/dev/null; then
     echo "jangada-agente: o projeto não permite abrir esta sessão interativa; confira a política e o orçamento. Use a fila para execução controlada, respeitando essas restrições." >&2
@@ -636,7 +650,24 @@ liberar_trava_abertura() {
     trava_abertura_dir_fb=""
   fi
 }
-trap 'liberar_trava_abertura' EXIT
+# Pasta de registros criada por esta abertura (dispositivo:inode), até a sessão
+# existir. Sair no meio, inclusive por sinal, a desfaz; a de sessão que chegou a
+# abrir fica.
+pasta_criada=""
+desfazer_pasta_sessao() {
+  [[ -n "$pasta_criada" ]] || return 0
+  local criada="$pasta_criada"
+  pasta_criada=""
+  python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --desfazer "$JANGADA_ESTADO" "$sessao" "$criada" 8<&- \
+    || echo "aviso: a pasta $JANGADA_ESTADO/sessoes/$sessao ficou no disco; encerre-a com jangada-agente-fim $sessao" >&2
+}
+sair_da_abertura() {
+  if [[ -n "$pasta_criada" ]] && ! "${JANGADA_TMUX[@]}" has-session -t "=$sessao" 2>/dev/null 8<&-; then
+    desfazer_pasta_sessao
+  fi
+  liberar_trava_abertura
+}
+trap 'sair_da_abertura' EXIT
 
 adquirir_trava_abertura() {
   local s_trava="$1" trava_base trava_arq umask_ant
@@ -711,6 +742,7 @@ desambiguar_e_criar_clone() {
     if git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" \
       || [[ -e "$JANGADA_WORKTREES/$repo/$novo_nome" || -L "$JANGADA_WORKTREES/$repo/$novo_nome" ]] \
       || [[ -e "$JANGADA_ESTADO/sessoes/$cand_sessao" || -L "$JANGADA_ESTADO/sessoes/$cand_sessao" ]] \
+      || [[ -e "$JANGADA_ESTADO/agentes/$cand_sessao.json" || -L "$JANGADA_ESTADO/agentes/$cand_sessao.json" ]] \
       || "${JANGADA_TMUX[@]}" has-session -t "=$cand_sessao" 2>/dev/null 8<&-; then
       idx=$((idx + 1))
       continue
@@ -719,6 +751,7 @@ desambiguar_e_criar_clone() {
     if git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" \
       || [[ -e "$JANGADA_WORKTREES/$repo/$novo_nome" || -L "$JANGADA_WORKTREES/$repo/$novo_nome" ]] \
       || [[ -e "$JANGADA_ESTADO/sessoes/$cand_sessao" || -L "$JANGADA_ESTADO/sessoes/$cand_sessao" ]] \
+      || [[ -e "$JANGADA_ESTADO/agentes/$cand_sessao.json" || -L "$JANGADA_ESTADO/agentes/$cand_sessao.json" ]] \
       || "${JANGADA_TMUX[@]}" has-session -t "=$cand_sessao" 2>/dev/null 8<&-; then
       idx=$((idx + 1))
       continue
@@ -821,13 +854,15 @@ fi
 sessao="$repo"
 [[ -n "$nome" ]] && sessao="$repo--$nome"
 
-estado_dir="$JANGADA_ESTADO/agentes"
-if [[ -L "$estado_dir" ]]; then
-  echo "jangada-agente: pasta de estado é link simbólico: $estado_dir" >&2
+if [[ -L "$JANGADA_ESTADO/agentes" ]]; then
+  echo "jangada-agente: pasta de estado é link simbólico: $JANGADA_ESTADO/agentes" >&2
   desfazer_worktree
   exit 1
 fi
-mkdir -p "$estado_dir"
+mkdir -p "$JANGADA_ESTADO/agentes"
+# Dentro do isolamento, a pasta da sessão de fora está montada em agentes/.
+estado_dir="$JANGADA_ESTADO/agentes"
+[[ -n "${JANGADA_ISOLADO:-}" ]] || estado_dir="$JANGADA_ESTADO/sessoes/$sessao"
 
 # Precedência do revisor:
 # 1. Opção --revisor dada na linha de comando
@@ -912,6 +947,7 @@ if ((sessao_nova)); then
     if ((worktree_criado)); then
       jangada_agy_ajustar_confianca remover "$worktree" >/dev/null 2>&1 8<&- || true
     fi
+    desfazer_pasta_sessao
     desfazer_worktree
   }
 
@@ -1035,7 +1071,8 @@ if ((sessao_nova)); then
       protocolo_texto+=$'\n\n'"$(printf 'Revisão indisponível: %s não instalado. Execute os testes obrigatórios e o jangada-validar. Informe a revisão pendente; não declare aprovação.' \
         "$revisor_efetivo")"
     fi
-    protocolo="$arq_protocolo"
+    # O caminho que o Codex abre é o de dentro do isolamento.
+    protocolo="$JANGADA_ESTADO/agentes/protocolo-$sessao.md"
   fi
 
   cmd_argv=()
@@ -1153,9 +1190,9 @@ if ((sessao_nova)); then
   marca_papel "$sessao" autor "$base_agente"
 
   # Toda a gravação de protocolo, prompt, revisão, início, estado e criação do
-  # tmux roda sob a mesma trava de agentes/: evita que abertura concorrente
-  # sobrescreva ou apague metadados da sessão vencedora, além de eliminar
-  # corrida com a limpeza de órfãos e com um hook SessionStart rápido.
+  # tmux roda sob a trava da pasta da sessão: elimina a corrida com a limpeza de
+  # órfãos e com um hook SessionStart rápido. A abertura concorrente do mesmo
+  # nome fica na trava do fd 8.
   # Descritores 8 e 9 vão fechados nas chamadas externas para não herdarem travas.
   _abrir_sessao() {
     local pasta_sessao="$1" sessao_id=""
@@ -1227,6 +1264,13 @@ if ((sessao_nova)); then
     fi
   }
   abertura_rc=0
+  # O mais tarde possível: antes daqui, nenhuma saída tem pasta a desfazer.
+  if [[ -z "${JANGADA_ISOLADO:-}" ]] && ! pasta_criada="$(python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" \
+      --criar "$JANGADA_ESTADO" "$sessao" 8<&-)"; then
+    echo "jangada-agente: não foi possível criar a pasta de registros $estado_dir" >&2
+    desfazer_abertura
+    exit 1
+  fi
   jangada_com_trava_dir "$estado_dir" _abrir_sessao "$dir" || abertura_rc=$?
   if ((abertura_rc == 2)); then
     echo "jangada-agente: a sessão $sessao já existe; nada alterado na sessão existente" >&2
@@ -1237,6 +1281,7 @@ if ((sessao_nova)); then
     desfazer_abertura
     exit 1
   fi
+  pasta_criada=""
 elif [[ -n "$prompt" ]]; then
   echo "a sessão $sessao já existe; o prompt não foi enviado" >&2
 fi

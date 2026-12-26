@@ -298,7 +298,7 @@ class Gerador:
         return [json.loads(linha) for linha in arquivo.read_text(encoding='utf-8').splitlines() if linha]
 
     def sessao(self):
-        arquivo = self.estado / 'agentes' / f'{SESSAO}.json'
+        arquivo = self.estado / 'sessoes' / SESSAO / f'{SESSAO}.json'
         return json.loads(arquivo.read_text(encoding='utf-8')) if arquivo.is_file() else None
 
     def abrir_sessao(self):
@@ -317,7 +317,7 @@ class Gerador:
         self.rodar(self.comando('jangada-agente'), '--agente', 'claude', '--projeto', self.projeto,
                    '--nome', nome, '--prompt', 'tarefa de teste', FALSO_DIR=str(falso), **variaveis)
         lidos = []
-        for pasta in ('agentes', 'revisoes'):
+        for pasta in (f'sessoes/projeto--{nome}', 'revisoes'):
             arquivo = self.estado / pasta / f'projeto--{nome}.json'
             lidos.append(json.loads(arquivo.read_text(encoding='utf-8')) if arquivo.is_file() else {})
         return lidos
