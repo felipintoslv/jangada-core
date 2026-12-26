@@ -91,6 +91,10 @@ except FALHAS:
 }
 copia_rc=0
 copia_lida="$(ler_copia)" || copia_rc=$?
+# Só o hash vai ao processo separado: a cópia traz o pedido da tarefa, e o exec
+# recusa variável de ambiente com mais de 128 KiB.
+resumo() { sha256sum <<<"$1" | cut -d' ' -f1; }
+copia_hash="$(resumo "$copia_lida")"
 
 worktree=""; ramo=""; base=""; raiz=""; execucao_sessao=""; registro="{}"; ilegivel=0; tem_registro=0
 if jangada_registro_existe "$pasta_registros" "$s"; then
@@ -804,7 +808,7 @@ mesma_abertura() {
     [[ ! -e "$JANGADA_ESTADO/sessoes/$s" && ! -L "$JANGADA_ESTADO/sessoes/$s" ]] || return 1
   fi
   texto="$(ler_copia)" || rc=$?
-  [[ "$rc" == "$copia_rc" && "$texto" == "$copia_lida" ]] || return 1
+  [[ "$rc" == "$copia_rc" && "$(resumo "$texto")" == "$copia_hash" ]] || return 1
   if jangada_registro_existe "$pasta_registros" "$s"; then
     texto="$(jangada_ler_da_sessao "$pasta_registros" "$s" "$s.json" | identidade_registro)" || return 1
     [[ "$texto" == "$identidade" ]]
@@ -932,8 +936,8 @@ if [[ "${JANGADA_SESSAO:-}" == "$s" ]]; then
     echo "!! a integração ficou sem assinatura; rode jangada-assinar num terminal comum antes do push" >&2
     assinar=0
   fi
-  export s worktree ramo raiz arq pasta_registros identidade identidade_pasta copia_rc copia_lida tem_registro TRAVA_ABERTURA execucao_sessao forcar apagar_ramo integrado assinar modo_clone fonte
-  export -f limpar registrar_consumo_tarefa apagar_registros sem_documentos identidade_registro ler_copia liberar_pasta mesma_abertura \
+  export s worktree ramo raiz arq pasta_registros identidade identidade_pasta copia_rc copia_hash tem_registro TRAVA_ABERTURA execucao_sessao forcar apagar_ramo integrado assinar modo_clone fonte
+  export -f limpar registrar_consumo_tarefa apagar_registros sem_documentos identidade_registro ler_copia resumo liberar_pasta mesma_abertura \
     travar_abertura soltar_abertura
   # shellcheck disable=SC2016
   if ! em_separado "$pasta_registros" "fim-$s.log" bash -c 'sleep 0.5; source "$1"; limpar' _ "$JANGADA_CORE_PATH/bin/jangada-config"; then

@@ -485,6 +485,21 @@ rodar jangada-agente-fim proj--t
 conferir "com a trava solta, encerra e não a deixa presa ($rc)" \
   igual "$rc $(ls "$sessoes") $(flock -n "$estado/revisoes/.travas/proj--t.lock" echo livre)" "0  livre"
 
+# A cópia protegida traz o pedido, que pode passar do limite de uma variável no exec.
+pedido_grande() {
+  head -c 300000 /dev/zero | tr '\0' p >"$tmp/pedido"
+  jq --rawfile p "$tmp/pedido" '.tarefa = $p' "$estado/revisoes/proj--t.json" >"$tmp/outra.json"
+  cp "$tmp/outra.json" "$estado/revisoes/proj--t.json"
+}
+for lugar in sessoes agentes; do
+  limpar_t; abrir_t; pedido_grande; [[ "$lugar" == sessoes ]] || para_agentes
+  JANGADA_SESSAO=proj--t rodar jangada-agente-fim proj--t
+  registro_fim() { if [[ "$lugar" == agentes ]]; then echo "$agentes/fim-proj--t.log"; else echo "$(guardada proj--t)/fim-proj--t.log"; fi; }
+  for ((i = 0; i < 100; i++)); do grep -qs '^sessão encerrada' "$(registro_fim)" && break; sleep 0.1; done
+  conferir "pedido de 300 KB, registros em $lugar/: a sessão se encerra de dentro ($rc)" \
+    igual "$rc $(grep -c '^sessão encerrada' "$(registro_fim)") $(ls -d "$wts/proj/t" "$estado/revisoes/proj--t.json" 2>/dev/null)" "0 1 "
+done
+
 # O agente é dono da pasta e pode tirar a permissão dela.
 if [[ "$(id -u)" != 0 ]]; then
   vencido='{"agente": "", "dir": "/nada", "atualizado": "2001-01-01T00:00:00Z"}'
