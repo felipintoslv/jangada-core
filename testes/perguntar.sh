@@ -837,8 +837,9 @@ falhas="$(cat "$tmp"/saida.* | grep -c '^FALHA')"
 for g in "${grupos[@]}"; do
   cat "$tmp/saida.$g"
   # Grupo que parou no meio não pode passar por falta de linha.
-  if [[ ! -s "$tmp/codigo.$g" ]] || ! grep -q '^ok' "$tmp/saida.$g"; then
-    falha "$g: o grupo não chegou ao fim"
+  codigo="$(cat "$tmp/codigo.$g" 2>/dev/null)"
+  if [[ "$codigo" != 0 ]] || ! grep -q '^ok' "$tmp/saida.$g"; then
+    falha "$g: o grupo não chegou ao fim (código ${codigo:-ausente})"
     falhas=$((falhas + 1))
   elif ! grep -q '^FALHA' "$tmp/saida.$g"; then
     continue
