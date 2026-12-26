@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 CORE = Path(__file__).resolve().parents[1]
 MODULO = CORE / 'nucleo/entrega_unica.py'
@@ -28,6 +29,14 @@ class Entrega(unittest.TestCase):
         self.repo.mkdir()
         self.home = self.raiz / 'home'
         self.home.mkdir()
+        exigir = os.environ.get('JANGADA_TESTES_EXIGIR_ISOLAMENTO', '0')
+        self.ambiente_teste = mock.patch.dict(os.environ, {
+            'HOME': str(self.home), 'PATH': '/usr/bin:/bin',
+            'XDG_CONFIG_HOME': str(self.home / '.config'),
+            'XDG_STATE_HOME': str(self.home / '.local/state'),
+            'JANGADA_TESTES_EXIGIR_ISOLAMENTO': exigir}, clear=True)
+        self.ambiente_teste.start()
+        self.addCleanup(self.ambiente_teste.stop)
         self.env = entrega.ambiente() | {'HOME': str(self.home),
                                        'GIT_AUTHOR_NAME': 'Teste', 'GIT_AUTHOR_EMAIL': 'teste@local',
                                        'GIT_COMMITTER_NAME': 'Teste', 'GIT_COMMITTER_EMAIL': 'teste@local'}
@@ -221,6 +230,150 @@ class Entrega(unittest.TestCase):
         self.assertFalse(r['recusado'])
         self.assertFalse((self.estado / 'integracoes').exists())
 
+    def test_suite_removida_na_cabeca_recusa(self):
+        self.gravar('testes/verificar.sh', 'exit 0')
+        self.base = self.commit()
+        for alteracao in ('apagado', 'renomeado', 'link'):
+            with self.subTest(alteracao=alteracao):
+                self.git('reset', '--hard', self.base)
+                (self.repo / 'testes/verificar.sh').unlink()
+                if alteracao == 'renomeado':
+                    self.gravar('outro.sh', 'exit 0')
+                elif alteracao == 'link':
+                    (self.repo / 'testes').rmdir()
+                    (self.repo / 'testes').symlink_to('outro')
+                r = entrega.suite(self.espelho(), self.estado, 20)
+                self.assertTrue(r['recusado'])
+                self.assertFalse(r['sem_suite'])
+
+    def test_recusa_login_config_e_estado_fora_da_casa_inclusive_links(self):
+        self.gravar('testes/verificar.sh', 'exit 0')
+        esp = self.espelho()
+        externo = self.raiz / 'externo'
+        externo.mkdir()
+        for campo in ('CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'JANGADA_CONFIG', 'ESTADO', '.gemini'):
+            for link in (False, True):
+                with self.subTest(campo=campo, link=link):
+                    alvo = externo
+                    if link:
+                        alvo = self.home / 'atalho'
+                        alvo.symlink_to(externo)
+                    estado = str(alvo) if campo == 'ESTADO' else str(self.estado)
+                    env = {} if campo in ('ESTADO', '.gemini') else {campo: str(alvo)}
+                    if campo == '.gemini':
+                        (self.home / '.gemini').symlink_to(alvo)
+                    with mock.patch.dict(os.environ, env):
+                        r = entrega.suite(esp, estado, 20)
+                    self.assertTrue(r['recusado'])
+                    self.assertIn('fora da pasta pessoal real', r['recusados'][0]['motivo'])
+                    self.assertIn(campo if campo != 'JANGADA_CONFIG' else 'configuração',
+                                  r['recusados'][0]['motivo'])
+                    self.assertFalse((self.estado / 'integracoes').exists())
+                    if campo == '.gemini':
+                        (self.home / '.gemini').unlink()
+                    if link:
+                        alvo.unlink()
+
+    def test_login_em_pasta_visivel_e_ocultos_recebidos(self):
+        segredo = self.home / '.local/lib/login'
+        segredo.mkdir(parents=True)
+        (segredo / 'segredo').write_text('credencial')
+        extra = self.home / '.local/bin/oculto'
+        extra.mkdir(parents=True)
+        (extra / 'segredo').write_text('oculto')
+        with mock.patch.dict(os.environ, {'CODEX_HOME': str(segredo),
+                                         'CLAUDE_CONFIG_DIR': str(segredo),
+                                         'JANGADA_ISOLAR_OCULTAR_EXTRA': str(extra)}):
+            _, reais, ocultos = entrega.conferir_casa(self.estado)
+            self.assertEqual(reais['CODEX_HOME'], segredo)
+            self.assertIn(str(segredo), ocultos.split(':'))
+            self.assertIn(str(extra), ocultos.split(':'))
+            self.exigir_bwrap()
+            script = ('set -eu\n' + '\n'.join(f'test ! -e {str(p)!r}/segredo'
+                      for p in (segredo, extra)))
+            r = self.executar_suite(script)
+            self.assertEqual(r['codigo'], 0, r)
+
+    def test_alias_visivel_de_login_tambem_e_ocultado(self):
+        segredo = self.home / 'login'
+        segredo.mkdir()
+        (self.home / '.local/lib').mkdir(parents=True)
+        (self.home / '.local/lib/alias').symlink_to(segredo)
+        # A montagem da pasta inteira precisa preservar o destino oculto.
+        with mock.patch.dict(os.environ, {'CODEX_HOME': str(self.home / '.local/lib/alias')}):
+            _, reais, ocultos = entrega.conferir_casa(self.estado)
+            self.assertEqual(reais['CODEX_HOME'], segredo)
+            self.assertIn(str(self.home / '.local/lib/alias'), ocultos.split(':'))
+
+    def test_pulados_no_meio_da_saida_e_limites(self):
+        with tempfile.TemporaryFile() as f:
+            f.write(b'INICIO\n' + b'x' * 70000 + b'\n')
+            f.write(b'pulado: ' + b'l' * 4000 + b'\n')
+            for i in range(205):
+                f.write(f'skipped: caso {i}\n'.encode())
+            f.write(b'y' * 70000 + b'\nFIM\n')
+            r = entrega.ler_saida(f)
+        self.assertTrue(r['saida_cortada'])
+        self.assertTrue(r['saida'].startswith('INICIO'))
+        self.assertTrue(r['saida'].endswith('FIM\n'))
+        self.assertLess(len(r['saida']), 65536 + 100)
+        self.assertEqual(len(r['pulados']), 200)
+        self.assertEqual(r['pulados_omitidos'], 6)
+        self.assertEqual(r['pulados_cortados'], 1)
+        self.assertLess(len(r['pulados'][0]), 2100)
+
+    def test_pulado_apos_prefixo_longo_e_entre_blocos(self):
+        with tempfile.TemporaryFile() as f:
+            f.write(b'x' * 8190 + b'skipped: caso\n')
+            r = entrega.ler_saida(f)
+        self.assertEqual(len(r['pulados']), 1)
+        self.assertEqual(r['pulados_cortados'], 1)
+
+    def test_destino_de_link_protegido_nas_duas_arvores(self):
+        (self.repo / '.codex').symlink_to('ponte')
+        (self.repo / 'ponte').symlink_to('config/real')
+        self.gravar('config/real/token')
+        self.base = self.commit()
+        (self.repo / '.codex').unlink()
+        self.gravar('config/real/token', 'alterado')
+        r = self.conferir()
+        self.assertTrue(any(v['caminho'] == 'config/real/token' for v in r['recusados']))
+        self.git('reset', '--hard', self.base)
+        self.gravar('outro/token')
+        (self.repo / '.codex').unlink()
+        (self.repo / '.codex').symlink_to('outro')
+        r = self.conferir()
+        self.assertTrue(any(v['caminho'] == 'outro/token' for v in r['recusados']))
+
+    def test_json_mesmos_campos_em_sucesso_e_erro_pela_linha_de_comando(self):
+        esp = self.espelho()
+        for comando in ('arquivos', 'suite'):
+            formatos = []
+            for modo in ('sucesso', 'sha', 'espelho', 'argumentos'):
+                args = [str(MODULO), comando, str(esp.caminho), esp.base, esp.cabeca]
+                if modo == 'sha':
+                    args[-1] = 'HEAD'
+                elif modo == 'espelho':
+                    args[2] = str(self.raiz / 'ausente')
+                elif modo == 'argumentos':
+                    args = args[:2]
+                if comando == 'suite' and modo != 'argumentos':
+                    args += ['--estado', str(self.estado)]
+                p = subprocess.run([sys.executable, '-I', '-B', *args], capture_output=True)
+                with self.subTest(comando=comando, modo=modo):
+                    r = json.loads(p.stdout)
+                    formatos.append(set(r))
+                    self.assertEqual(r['recusado'], modo != 'sucesso')
+                    self.assertEqual(p.returncode, int(r['recusado']))
+            self.assertTrue(all(f == formatos[0] for f in formatos))
+
+    def test_escape_unicode_sem_ambiguidade_e_separadores(self):
+        valores = ['\U000e0001', '\ue0001', '\\U000e0001', '\u2028', '\u2029']
+        saidas = [entrega.limpo(v) for v in valores]
+        self.assertEqual(len(set(saidas)), len(valores))
+        self.assertEqual(saidas[0], '\\U000e0001')
+        self.assertEqual(saidas[-2:], ['\\u2028', '\\u2029'])
+
     def exigir_bwrap(self):
         p = subprocess.run(['bwrap', '--ro-bind', '/', '/', '--unshare-net', '--', 'true'],
                            capture_output=True)
@@ -328,17 +481,14 @@ PY
         self.assertFalse(r['sem_suite'])
 
     def test_isolamento_que_nao_abre_recusa(self):
-        # A configuração real é só dado; um HOME impossível impede a montagem.
+        # Ocultar a raiz impede o bwrap de encontrar o executável da suíte.
         self.gravar('testes/verificar.sh', 'echo NAO_EXECUTAR')
-        antigo = os.environ.get('HOME')
-        os.environ['HOME'] = '/dev/null/impossivel'
-        try:
+        with mock.patch.dict(os.environ, {'JANGADA_ISOLAR_OCULTAR_EXTRA': '/'}):
             r = entrega.suite(self.espelho(), self.estado, 20)
-        finally:
-            os.environ['HOME'] = antigo
         self.assertTrue(r['recusado'])
+        self.assertIsNotNone(r['codigo'])
         self.assertNotIn('NAO_EXECUTAR', r.get('saida', ''))
-        self.assertFalse(list((self.estado / 'integracoes').iterdir()))
+        self.assertFalse(list(self.estado.glob('integracoes/*')))
 
     def test_sinal_apaga_temporarios(self):
         self.exigir_bwrap()

@@ -119,11 +119,15 @@ python3 -I -B nucleo/entrega_unica.py arquivos ESPELHO BASE CABECA
 python3 -I -B nucleo/entrega_unica.py suite ESPELHO BASE CABECA --estado ESTADO --prazo 300
 ```
 
-`arquivos` devolve JSON com `projeto`, `arquivos`, `recusados` e `destaques`.
+`arquivos` devolve JSON com `projeto`, `arquivos`, `recusados`, `recusado`
+e `destaques`. Os campos são os mesmos no sucesso e no erro; se não for
+possível reconhecer o projeto, `projeto` é `null`.
 A lista inteira inclui origem, destino, situação e os dois modos, inclusive
 nas renomeações. A lista do diff é comparada com as duas árvores completas.
 Erro de leitura é recusa. Texto de controle ou que troca a direção aparece
-escapado. O código é 0 quando aceita tudo e 1 quando há recusa.
+escapado, inclusive separadores de linha e parágrafo. Caracteres acima de
+U+FFFF usam oito dígitos no escape; barras literais são duplicadas para
+evitar ambiguidade. O código é 0 quando aceita tudo e 1 quando há recusa.
 
 O projeto é reconhecido somente pela base, mesmo que a cabeça apague o sinal:
 
@@ -139,12 +143,24 @@ proibido, ou destino fora do repositório, são recusados. Links encadeados
 também são conferidos. O destino de submódulo vem do `.gitmodules` da mesma
 árvore; destino ausente, ambíguo, absoluto ou remoto é recusado. Os demais
 links e submódulos, e executáveis novos, aparecem em `destaques`.
+Se um caminho protegido é link, seus destinos são resolvidos em cadeia
+na base e na cabeça. Alterar o destino ou algo abaixo dele também é recusado,
+mesmo quando o link protegido fica intacto ou é removido na cabeça.
 
 `suite` roda o `testes/verificar.sh` da cabeça pelo perfil `verificacao`,
 sem rede, login ou entrada padrão. Usa ambiente criado do zero, PATH fixo
 e configuração e estado temporários. Os arquivos necessários do isolador
 do Core em execução são copiados para essa área, sem remontar a sessão.
 Não chama `verificar_fora` nem roda código do projeto fora do isolamento.
+
+Antes de montar a cópia, resolve a pasta pessoal, o estado, a configuração
+e os lugares de login existentes, incluindo `CODEX_HOME` e
+`CLAUDE_CONFIG_DIR`. Qualquer um fora da pasta pessoal real recusa a suíte
+com o nome e o caminho, inclusive quando um link leva para fora.
+Os dois caminhos de login resolvidos são repassados ao isolador. Os ocultos
+recebidos são somados aos do executor. Caminhos sensíveis nas pastas que a
+casa mínima mostra também ficam ocultos, incluindo o caminho de acesso por
+link. Se ocultar um deles ocultaria a própria cópia, a suíte é recusada.
 
 A cópia vem dos blobs do espelho, sem filtros nem `export-ignore`.
 Uma pasta privada por execução fica em `ESTADO/integracoes`, obtida por
@@ -153,10 +169,16 @@ Uma pasta privada por execução fica em `ESTADO/integracoes`, obtida por
 não voltam ao projeto. O prazo inclui a montagem e a execução; o padrão
 é 300 segundos, com máximo de 3600.
 
-O JSON devolve `codigo`, `prazo_vencido`, `pulados`, `sem_suite`, `recusado`,
-`saida` e `saida_cortada`. Só os primeiros 64 KiB da saída são lidos e
-devolvidos. Se houver corte, o texto avisa que a lista de pulados pode
-estar incompleta. Projeto sem o arquivo na cabeça é aceito com `sem_suite`;
+O JSON tem o mesmo formato no sucesso e no erro: `codigo`, `prazo_vencido`,
+`pulados`, `pulados_omitidos`, `pulados_cortados`, `sem_suite`, `recusado`,
+`recusados`, `saida` e `saida_cortada`. Código indisponível é `null`.
+Em `saida`, guarda até 64 KiB, divididos entre o começo e o fim quando
+houver corte. O arquivo inteiro é percorrido em blocos para achar pulados,
+inclusive no meio descartado. Guarda até 200 linhas de 2048 bytes cada,
+informa quantas linhas ficaram de fora e quantas foram cortadas.
+Projeto sem o arquivo na base e na cabeça é aceito com `sem_suite`;
+se ele existia na base e foi apagado, renomeado ou encoberto por link,
+a suíte é recusada com o motivo.
 arquivo que não é regular, falha ao abrir isolamento, prazo vencido ou
 suíte com código diferente de 0 são recusados.
 

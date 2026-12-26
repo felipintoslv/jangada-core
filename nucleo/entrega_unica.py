@@ -9,6 +9,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unicodedata
@@ -21,6 +22,16 @@ SHELL = {'menus/tarefas',
          'bin', 'testes', 'install', 'migrations',
          'install.sh', 'jangada.sh', 'jangada-shell.sh'}
 LIMITE_SAIDA = 64 * 1024
+LIMITE_PULADOS = 200
+LIMITE_LINHA = 2048
+
+
+def resultado_vazio(comando):
+    if comando == 'arquivos':
+        return dict(projeto=None, recusado=True, recusados=[], destaques=[], arquivos=[])
+    return dict(codigo=None, prazo_vencido=False, pulados=[], pulados_omitidos=0,
+                pulados_cortados=0, sem_suite=False, recusado=True, recusados=[],
+                saida='', saida_cortada=False)
 
 
 def ambiente():
@@ -32,8 +43,9 @@ def ambiente():
 
 def limpo(texto):
     # Escapar, em vez de apagar, preserva a distinção entre nomes na confirmação.
-    return ''.join('\\\\' if c == '\\' else f'\\u{ord(c):04x}'
-                   if unicodedata.category(c).startswith('C')
+    return ''.join('\\\\' if c == '\\' else
+                   (f'\\u{ord(c):04x}' if ord(c) <= 0xffff else f'\\U{ord(c):08x}')
+                   if unicodedata.category(c).startswith('C') or unicodedata.category(c) in {'Zl', 'Zp'}
                    or unicodedata.bidirectional(c) in {'R', 'AL', 'AN'} else c
                    for c in texto)
 
@@ -101,13 +113,15 @@ def motivo_nome(nome, projeto):
     return ''
 
 
-def destino_seguro(nome, alvo, arvore, espelho, projeto):
+def destino_seguro(nome, alvo, arvore, espelho, projeto, *, resolvidos=None, conferir_nome=True):
     if alvo.startswith('/') or '\n' in alvo or '\r' in alvo:
         return 'destino absoluto ou com quebra de linha'
     pendente = list(PurePosixPath(posixpath.dirname(nome)).parts) + alvo.split('/')
     partes, vistos = [], set()
     for _ in range(1024):
         if not pendente:
+            if resolvidos is not None:
+                resolvidos.append('/'.join(partes))
             return ''
         parte = pendente.pop(0)
         if parte in ('', '.'):
@@ -119,11 +133,13 @@ def destino_seguro(nome, alvo, arvore, espelho, projeto):
             continue
         partes.append(parte)
         atual = '/'.join(partes)
-        motivo = motivo_nome(atual, projeto)
+        motivo = motivo_nome(atual, projeto) if conferir_nome else ''
         if motivo:
             return 'destino proibido: ' + motivo
         entrada = arvore.get(atual)
         if entrada and entrada[0] == '120000':
+            if resolvidos is not None:
+                resolvidos.append(atual)
             if atual in vistos:
                 return 'ciclo de links no destino'
             vistos.add(atual)
@@ -163,7 +179,8 @@ def arquivos(espelho):
         'ls-tree', '-z', '--full-tree', espelho.base, '--', 'bin/jangada-isolar',
         'menus/tarefas', 'jangada-shell.sh', 'bin/jangada-shell-config').split(b'\0') if r}
     projeto = ('core' if 'bin/jangada-isolar' in sinais else 'shell' if sinais else 'comum')
-    resultado = dict(projeto=projeto, recusados=[], destaques=[], arquivos=[])
+    resultado = resultado_vazio('arquivos')
+    resultado['projeto'] = projeto
     for nome in antes.keys() | depois.keys():
         if '\n' in nome or '\r' in nome:
             resultado['recusados'].append(dict(caminho=nome, motivo='nome com quebra de linha'))
@@ -215,6 +232,18 @@ def arquivos(espelho):
     listados = {n for item in resultado['arquivos'] for n in (item['origem'], item['destino']) if n}
     if esperados != listados:
         raise ValueError('diff não corresponde à lista completa das árvores')
+    for arvore, versao in ((antes, 'base'), (depois, 'cabeça')):
+        for nome, (modo, _, objeto) in arvore.items():
+            if modo != '120000' or not motivo_nome(nome, projeto):
+                continue
+            destinos = []
+            alvo = os.fsdecode(espelho.git('cat-file', 'blob', objeto))
+            destino_seguro(nome, alvo, arvore, espelho, projeto,
+                           resolvidos=destinos, conferir_nome=False)
+            for alterado in sorted(listados):
+                if any(not d or alterado == d or alterado.startswith(d + '/') for d in destinos):
+                    resultado['recusados'].append(dict(caminho=alterado,
+                        motivo=f'destino protegido por link {nome} na {versao}'))
     # Alterar só .gitmodules também troca o destino de gitlinks inalterados.
     if projeto != 'core' and antes.get('.gitmodules') != depois.get('.gitmodules'):
         for arvore, sha in ((antes, espelho.base), (depois, espelho.cabeca)):
@@ -230,7 +259,99 @@ def arquivos(espelho):
                     motivo = str(erro)
                 if motivo:
                     resultado['recusados'].append(dict(caminho=nome, motivo=motivo))
+    resultado['recusado'] = bool(resultado['recusados'])
     return resultado
+
+
+def conferir_casa(estado):
+    if not os.environ.get('HOME'):
+        raise ValueError('HOME ausente')
+    casa = Path(os.environ['HOME']).resolve(strict=True)
+    if not casa.is_dir():
+        raise ValueError('HOME não é pasta')
+    config = Path(os.environ.get('JANGADA_CONFIG') or
+                  str(Path(os.environ.get('XDG_CONFIG_HOME', str(casa / '.config'))) / 'jangada'))
+    caminhos = {'ESTADO': Path(estado), 'configuração do jangada': config,
+                'CODEX_HOME': Path(os.environ.get('CODEX_HOME') or casa / '.codex'),
+                'CLAUDE_CONFIG_DIR': Path(os.environ.get('CLAUDE_CONFIG_DIR') or casa / '.claude')}
+    for relativo in ('.claude', '.claude.json', '.config/claude', '.codex', '.gemini',
+                     '.gemini/antigravity-cli', '.gemini/config', '.local/share/claude'):
+        p = casa / relativo
+        if p.exists() or p.is_symlink():
+            caminhos[relativo] = p
+    reais = {}
+    for nome, caminho in caminhos.items():
+        try:
+            real = caminho.resolve()
+        except RuntimeError as erro:
+            raise ValueError(f'{nome} não pode ser resolvido: {caminho}') from erro
+        if real == casa or not real.is_relative_to(casa):
+            raise ValueError(f'{nome} fora da pasta pessoal real: {real}')
+        reais[nome] = real
+    visiveis = [casa / p for p in ('.local/bin', '.local/lib', '.local/share/claude',
+                '.local/share/mise', '.config/mise', '.config/git', '.gitconfig', 'R')]
+    ocultos = [str(CORE), os.environ.get('JANGADA_ISOLAR_OCULTAR_EXTRA', '')]
+    for nome, real in reais.items():
+        for p in visiveis:
+            mostrado = p.resolve()
+            original = caminhos[nome].absolute()
+            alias_original = original.is_relative_to(p)
+            if alias_original or real.is_relative_to(mostrado) or mostrado.is_relative_to(real):
+                if reais['ESTADO'].is_relative_to(real):
+                    raise ValueError(f'{nome} aparece na casa mínima e contém a pasta da cópia: {real}')
+                alias = (original if alias_original else
+                         p / real.relative_to(mostrado) if real.is_relative_to(mostrado) else p)
+                if ':' in str(real) or ':' in str(alias):
+                    raise ValueError(f'{nome} não cabe na lista de ocultos: {original}')
+                ocultos.extend((str(real), str(alias)))
+    return casa, reais, ':'.join(p for p in ocultos if p)
+
+
+def ler_saida(arquivo):
+    tamanho = arquivo.seek(0, os.SEEK_END)
+    arquivo.seek(0)
+    metade = LIMITE_SAIDA // 2
+    inicio = arquivo.read(min(tamanho, LIMITE_SAIDA))
+    cortada = tamanho > LIMITE_SAIDA
+    if cortada:
+        arquivo.seek(-metade, os.SEEK_END)
+        texto = inicio[:metade].decode('utf-8', 'replace') + '\n[saída cortada]\n'
+        texto += arquivo.read(metade).decode('utf-8', 'replace')
+    else:
+        texto = inicio.decode('utf-8', 'replace')
+    arquivo.seek(0)
+    pulados, omitidos, cortados = [], 0, 0
+    prefixo = bytearray()
+    linha_cortada = False
+    achou = False
+    cauda = b''
+
+    def fechar():
+        nonlocal omitidos, cortados
+        if achou:
+            if len(pulados) == LIMITE_PULADOS:
+                omitidos += 1
+            else:
+                linha = prefixo.decode('utf-8', 'replace')
+                pulados.append(linha + (' [linha cortada]' if linha_cortada else ''))
+                cortados += int(linha_cortada)
+
+    while bloco := arquivo.read(8192):
+        partes = bloco.split(b'\n')
+        for i, parte in enumerate(partes):
+            if i:
+                fechar()
+                prefixo.clear()
+                linha_cortada, achou, cauda = False, False, b''
+            amostra = cauda + parte
+            achou = achou or bool(re.search(rb'pulado|skipped|skip:', amostra, re.I))
+            cauda = amostra[-7:]
+            disponivel = LIMITE_LINHA - len(prefixo)
+            prefixo.extend(parte[:disponivel])
+            linha_cortada = linha_cortada or len(parte) > disponivel
+    fechar()
+    return dict(saida=texto, saida_cortada=cortada, pulados=pulados,
+                pulados_omitidos=omitidos, pulados_cortados=cortados)
 
 
 def suite(espelho, estado, prazo):
@@ -238,23 +359,27 @@ def suite(espelho, estado, prazo):
     try:
         return suite_com_prazo(espelho, estado)
     except (TimeoutError, subprocess.TimeoutExpired):
-        return dict(codigo=124, prazo_vencido=True, pulados=[], sem_suite=False,
-                    recusado=True, saida='', saida_cortada=False)
+        return resultado_vazio('suite') | dict(codigo=124, prazo_vencido=True,
+                        recusados=[dict(motivo='prazo da conferência vencido')])
+    except (OSError, ValueError, subprocess.SubprocessError) as erro:
+        return resultado_vazio('suite') | dict(recusados=[dict(motivo=str(erro))])
     finally:
         espelho.limite = None
 
 
 def suite_com_prazo(espelho, estado):
-    resultado = dict(codigo=None, prazo_vencido=False, pulados=[], sem_suite=False,
-                     recusado=True, saida='', saida_cortada=False)
+    resultado = resultado_vazio('suite')
     arvore = espelho.arvore(espelho.cabeca)
     if 'testes/verificar.sh' not in arvore:
+        if 'testes/verificar.sh' in espelho.arvore(espelho.base):
+            raise ValueError('testes/verificar.sh da base foi apagado, renomeado ou encoberto por link')
         resultado.update(codigo=0, sem_suite=True, recusado=False)
         return resultado
     if arvore['testes/verificar.sh'][0] not in ('100644', '100755'):
         raise ValueError('testes/verificar.sh precisa ser arquivo regular')
+    casa, reais, ocultos = conferir_casa(estado)
     pasta = subprocess.run(['/usr/bin/python3', '-I', '-B', str(CORE / 'orquestracao/confianca.py'),
-                            'pasta-entrega', str(Path(estado).absolute()), 'integracoes'],
+                            'pasta-entrega', str(reais['ESTADO']), 'integracoes'],
                            env=ambiente(), cwd='/', stdin=subprocess.DEVNULL,
                            capture_output=True, timeout=espelho.restante(30))
     if pasta.returncode:
@@ -279,10 +404,12 @@ def suite_com_prazo(espelho, estado):
                 destino.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(CORE / relativo, destino)
             env = ambiente()
-            env.update(XDG_STATE_HOME=str(state), XDG_CONFIG_HOME=str(config),
+            env.update(HOME=str(casa), XDG_STATE_HOME=str(state), XDG_CONFIG_HOME=str(config),
                        JANGADA_CORE_PATH=str(executor), JANGADA_ISOLAR_PERFIL='verificacao',
                        JANGADA_ISOLAR_CASA='minima', JANGADA_ISOLAR_AMBIENTE='minimo',
-                       JANGADA_ISOLAR_OCULTAR_EXTRA=str(CORE))
+                       JANGADA_ISOLAR_OCULTAR_EXTRA=ocultos,
+                       CODEX_HOME=str(reais['CODEX_HOME']),
+                       CLAUDE_CONFIG_DIR=str(reais['CLAUDE_CONFIG_DIR']))
             # Materializa blobs sem filtros, hooks ou regras export-ignore do projeto.
             for nome, (modo, tipo, objeto) in arvore.items():
                 espelho.restante()
@@ -330,15 +457,10 @@ def suite_com_prazo(espelho, estado):
                     except ProcessLookupError:
                         pass
                     processo.wait()
-                tamanho = saida.seek(0, os.SEEK_END)
-                saida.seek(0)
-                texto = saida.read(LIMITE_SAIDA).decode('utf-8', 'replace')
-                resultado['saida_cortada'] = tamanho > LIMITE_SAIDA
-                if resultado['saida_cortada']:
-                    texto += '\n[saída cortada em 65536 bytes; lista de pulados pode estar incompleta]'
-            resultado.update(codigo=codigo, recusado=codigo != 0,
-                             pulados=[l for l in texto.splitlines()
-                                      if re.search(r'pulado|skipped|skip:', l, re.I)], saida=texto)
+                resultado.update(ler_saida(saida))
+            resultado.update(codigo=codigo, recusado=codigo != 0)
+            if codigo:
+                resultado['recusados'].append(dict(motivo=f'suíte ou isolamento terminou com código {codigo}'))
         return resultado
     finally:
         for s, anterior in anteriores.items():
@@ -346,15 +468,20 @@ def suite_com_prazo(espelho, estado):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    class Parser(argparse.ArgumentParser):
+        def error(self, mensagem):
+            raise ValueError(mensagem)
+
+    parser = Parser(description=__doc__)
     parser.add_argument('comando', choices=('arquivos', 'suite'))
     parser.add_argument('espelho')
     parser.add_argument('base')
     parser.add_argument('cabeca')
     parser.add_argument('--estado')
     parser.add_argument('--prazo', type=float, default=300)
-    args = parser.parse_args()
+    comando = 'suite' if sys.argv[1:2] == ['suite'] else 'arquivos'
     try:
+        args = parser.parse_args()
         espelho = Espelho(args.espelho, args.base, args.cabeca)
         if args.comando == 'arquivos':
             resultado = arquivos(espelho)
@@ -364,11 +491,9 @@ def main():
                 raise ValueError('suite exige --estado e prazo entre 0 e 3600 segundos')
             resultado = suite(espelho, args.estado, args.prazo)
             recusado = resultado['recusado']
-    except (OSError, ValueError, subprocess.SubprocessError, InterruptedError) as erro:
-        resultado = dict(recusado=True, recusados=[dict(motivo=str(erro))])
-        if args.comando == 'suite':
-            resultado.update(codigo=None, prazo_vencido=False, pulados=[],
-                             sem_suite=False, saida='', saida_cortada=False)
+    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError, InterruptedError) as erro:
+        resultado = resultado_vazio(comando)
+        resultado['recusados'].append(dict(motivo=str(erro)))
         recusado = True
     print(json.dumps(sanitizar(resultado), ensure_ascii=True))
     return int(recusado)
