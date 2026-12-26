@@ -13,7 +13,7 @@ import sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'orquestracao'))
 
-from indicadores import rodada_valida  # noqa: E402
+from indicadores import TEXTO_UNICO, UNICO, rodada_valida  # noqa: E402
 import pasta_sessao  # noqa: E402
 from pasta_sessao import pasta_leitura  # noqa: E402
 from sessoes import LIMITE, nome_valido  # noqa: E402
@@ -159,6 +159,9 @@ def rodadas_sessao(raiz, sessao):
             tokens_revisor=tokens_revisor(registro.get('tokens_revisor')),
             # O registro não grava o N do parecer, e horário não prova a associação.
             parecer_origem=None))
+        # A linha do agente fica com o resultado que ele escreveu, sem o texto do Core.
+        if registro['origem'] == 'protegida' and registro['resultado'] == UNICO:
+            rodadas[-1]['resultado_texto'] = TEXTO_UNICO
     return {'versao': 1, 'sessao': sessao, 'execucao': execucao, 'rodadas': rodadas}
 
 

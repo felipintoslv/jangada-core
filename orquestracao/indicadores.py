@@ -39,6 +39,23 @@ def inteiro(valor):
     return valor if type(valor) is int and valor >= 0 else 0
 
 
+# O último é a aprovação do modelo do próprio provedor (docs/provedor-unico.md):
+# conta como rodada, mas não é revisão independente.
+UNICO = 'aprovado_provedor_unico'
+COM_PARECER = ('aprovado', 'revisar', UNICO)
+TEXTO_UNICO = 'aprovada só pelo próprio provedor'
+
+
+def rodada_valida(registro):
+    return registro.get('etapa') == 'revisor' and registro.get('resultado') in COM_PARECER
+
+
+def chave_sessao(registro):
+    """(sessão, execução) da rodada, ou None se o registro não traz textos."""
+    sessao, execucao = registro.get('rotulo'), registro.get('execucao')
+    return (sessao, execucao) if isinstance(sessao, str) and (execucao is None or isinstance(execucao, str)) else None
+
+
 def carregar(estado, projeto, desde):
     consumos = [x for x in linhas(estado / 'consumo-tarefas.jsonl')
                 if isinstance(x.get('sessao'), str) and x['sessao']
@@ -46,6 +63,10 @@ def carregar(estado, projeto, desde):
     validacoes = [dict(x, origem='sessao') for x in linhas(estado / 'validar.jsonl')]
     validacoes += [dict(x, origem='protegida') for x in linhas(estado / 'revisoes' / 'validar.jsonl')]
     delegacoes = list(linhas(estado / 'delegacoes.jsonl'))
+    # O modo é fixado na abertura: uma aprovação dessas diz de quem são todas as
+    # rodadas da sessão. A linha que o agente grava só fala por si.
+    unicas = {chave_sessao(x) for x in validacoes
+              if x['origem'] == 'protegida' and rodada_valida(x) and x['resultado'] == UNICO} - {None}
     if desde:
         consumos = [x for x in consumos if isinstance(x.get('fim'), str) and x['fim'][:10] >= desde]
         validacoes = [x for x in validacoes if isinstance(x.get('data'), str) and x['data'][:10] >= desde]
@@ -54,16 +75,7 @@ def carregar(estado, projeto, desde):
         consumos = [x for x in consumos if x.get('projeto') == projeto]
         validacoes = [x for x in validacoes if x.get('projeto') == projeto]
         delegacoes = [x for x in delegacoes if x.get('projeto') == projeto]
-    return consumos, validacoes, delegacoes
-
-
-# O último é a aprovação do modelo do próprio provedor (docs/provedor-unico.md):
-# conta como rodada, mas não é revisão independente.
-COM_PARECER = ('aprovado', 'revisar', 'aprovado_provedor_unico')
-
-
-def rodada_valida(registro):
-    return registro.get('etapa') == 'revisor' and registro.get('resultado') in COM_PARECER
+    return consumos, validacoes, delegacoes, unicas
 
 
 def montar(estado, projeto='', desde=''):
@@ -73,23 +85,24 @@ def montar(estado, projeto='', desde=''):
 def montar_com_datas(estado, projeto='', desde=''):
     """Devolve também a data mais recente de cada tarefa, na ordem de `tarefas`."""
     estado = Path(estado)
-    consumos, validacoes, delegacoes = carregar(estado, projeto, desde)
+    consumos, validacoes, delegacoes, unicas = carregar(estado, projeto, desde)
     por_chave = {}
     for c in consumos:
         chave = (c.get('sessao'), c.get('execucao'))
         por_chave[chave] = c
-    def sessao_aberta(sessao, execucao):
+    def copia_aberta(sessao, execucao):
+        """Cópia protegida da sessão aberta nessa execução, ou {}."""
         if not isinstance(sessao, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', sessao) or sessao in {'.', '..'}:
-            return False
+            return {}
         copia = estado / 'revisoes' / f'{sessao}.json'
         try:
             if not stat.S_ISREG(copia.lstat().st_mode):
-                return False
+                return {}
             with copia.open(encoding='utf-8', errors='replace') as f:
                 d = json.load(f)
-            return isinstance(d, dict) and d.get('sessao') == sessao and d.get('execucao') == execucao
+            return d if isinstance(d, dict) and d.get('sessao') == sessao and d.get('execucao') == execucao else {}
         except (OSError, ValueError):
-            return False
+            return {}
 
     for registro in validacoes:
         sessao = registro.get('rotulo')
@@ -99,7 +112,9 @@ def montar_com_datas(estado, projeto='', desde=''):
             continue
         execucao = registro.get('execucao') if isinstance(registro.get('execucao'), str) else None
         chave = (sessao, execucao)
-        aberta = sessao_aberta(sessao, execucao)
+        aberta = copia_aberta(sessao, execucao)
+        if 'modo_unico' in aberta:
+            unicas.add(chave)
         motivo = ('tarefa aberta; consumo medido no encerramento' if aberta
                   else 'consumo não registrado no encerramento')
         por_chave.setdefault(chave, dict(sessao=sessao, projeto=None, execucao=execucao, autor=None,
@@ -135,24 +150,29 @@ def montar_com_datas(estado, projeto='', desde=''):
                 tokens_agy=x.get('tokens_agy'))
                 for x in ds], segundos_revisao=sum(x.get('segundos', 0) for x in protegidas
                     if isinstance(x.get('segundos'), (int, float))))
+        if (sessao, execucao) in unicas:
+            tarefas[f'{sessao}:{execucao or ""}']['provedor_unico'] = True
     grupos = {}
+
+    def grupo(revisor, modelo, origem, unico):
+        """Conta do revisor. As rodadas de um provedor só têm conta à parte, com o campo provedor_unico."""
+        k = (revisor or '?', modelo or '?', origem, unico)
+        return grupos.setdefault(k, dict(revisor=k[0], modelo=k[1], origem=k[2], pareceres=0, apontamentos=0,
+            procedentes=0, rejeitados=0, sem_classificacao=0, casos=0, **({'provedor_unico': True} if unico else {})))
     for v in validacoes:
         if not rodada_valida(v): continue
         revisor = v.get('revisor') if isinstance(v.get('revisor'), str) else '?'
         modelo = v.get('modelo') if isinstance(v.get('modelo'), str) else '?'
         origem = v.get('origem')
-        k = (revisor or '?', modelo or '?', origem)
-        g = grupos.setdefault(k, dict(revisor=k[0], modelo=k[1], origem=k[2], pareceres=0, apontamentos=0,
-            procedentes=0, rejeitados=0, sem_classificacao=0, casos=0))
+        unico = v['resultado'] == UNICO or chave_sessao(v) in unicas
+        g = grupo(revisor, modelo, origem, unico)
         g['pareceres'] += 1; g['apontamentos'] += inteiro(v.get('itens'))
         r = v.get('resposta')
         responde_a = v.get('responde_a')
         if isinstance(r, dict) and isinstance(responde_a, dict):
             revisor_alvo = responde_a.get('revisor') if isinstance(responde_a.get('revisor'), str) else '?'
             modelo_alvo = responde_a.get('modelo') if isinstance(responde_a.get('modelo'), str) else '?'
-            alvo = (revisor_alvo or '?', modelo_alvo or '?', origem)
-            classificado = grupos.setdefault(alvo, dict(revisor=alvo[0], modelo=alvo[1], origem=alvo[2], pareceres=0,
-                apontamentos=0, procedentes=0, rejeitados=0, sem_classificacao=0, casos=0))
+            classificado = grupo(revisor_alvo, modelo_alvo, origem, unico)
             classificado['procedentes'] += inteiro(r.get('corrigidos'))
             classificado['rejeitados'] += inteiro(r.get('rejeitados'))
             classificado['sem_classificacao'] += inteiro(r.get('sem_classificar'))
@@ -215,28 +235,23 @@ def texto(dados, datas, todas=False, limite=10):
               f"rodadas {sum(t['rodadas'] for t in tarefas)}, "
               f"rodadas sessão {sum(t['rodadas_sessao'] for t in tarefas)}, "
               f"revisão {sum(t['segundos_revisao'] for t in tarefas)} s"]
+    unicas = [t for t in tarefas if t.get('provedor_unico')]
+    if unicas:
+        linhas.append(f"  de um provedor só: {len(unicas)} tarefa(s), {sum(t['rodadas'] for t in unicas)} rodada(s) "
+                      "sem revisão independente")
     for i in ordem:
         t = tarefas[i]
         tk = t['tokens']
         linhas.append(f"  {texto_terminal(t['sessao'])}: entrada {valor(tk.get('entrada'))}, "
                       f"saída {valor(tk.get('saida'))}, cache lido {valor(tk.get('cache_lido'))}, "
                       f"contexto inicial {valor(t['contexto_inicial'])}, rodadas {t['rodadas']}, rodadas sessão {t['rodadas_sessao']}, "
-                      f"revisão {t['segundos_revisao']} s")
-    revisores = dados['revisores']
-    totais = []
-    for origem in ('protegida', 'sessao'):
-        grupo = [r for r in revisores if r['origem'] == origem]
-        procedentes = sum(r['procedentes'] for r in grupo)
-        casos = procedentes + sum(r['rejeitados'] for r in grupo)
-        totais.append(f"{origem}: {sum(r['pareceres'] for r in grupo)} pareceres, {procedentes} procedentes, "
-                      f"{casos - procedentes} rejeitados, "
-                      f"taxa {f'{procedentes / casos:.0%} ({casos} casos)' if casos else 'sem casos'}")
-    linhas.append(f"Revisores: {len(revisores)}")
-    linhas.extend(f"  total {t}" for t in totais)
-    for r in revisores:
-        taxa = 'sem casos' if r['taxa_procedencia'] is None else f"{r['taxa_procedencia']:.0%} ({r['casos_taxa']} casos)"
-        linhas.append(f"  {texto_terminal(r['revisor'])} / {texto_terminal(r['modelo'])} [{r['origem']}]: "
-                      f"{r['procedentes']} procedentes, {r['rejeitados']} rejeitados, taxa {taxa}")
+                      f"revisão {t['segundos_revisao']} s"
+                      + ('' if not t.get('provedor_unico') else ', ' + (
+                          TEXTO_UNICO if t['ultimo_resultado'] == UNICO else 'revisão só do próprio provedor')))
+    linhas += texto_revisores('Revisores', [r for r in dados['revisores'] if not r.get('provedor_unico')])
+    unicos = [r for r in dados['revisores'] if r.get('provedor_unico')]
+    if unicos:
+        linhas += texto_revisores('Revisão só do próprio provedor, fora das contas acima', unicos)
     destinos = dados['local_vs_agy']
     linhas.append(f"Local e agy: {len(destinos)}; total: {sum(d['chamadas'] for d in destinos)} chamadas, "
                   f"{sum(d['sucesso'] for d in destinos)} sucesso(s), {sum(d['recusas'] for d in destinos)} recusa(s)")
@@ -247,6 +262,24 @@ def texto(dados, datas, todas=False, limite=10):
                       f"tokens entrada {valor(d['tokens_entrada'])}, saída {valor(d['tokens_saida'])}, "
                       f"local transferido {d['mudancas_local']}")
     return '\n'.join(linhas)
+
+
+def texto_revisores(titulo, revisores):
+    totais = []
+    for origem in ('protegida', 'sessao'):
+        grupo = [r for r in revisores if r['origem'] == origem]
+        procedentes = sum(r['procedentes'] for r in grupo)
+        casos = procedentes + sum(r['rejeitados'] for r in grupo)
+        totais.append(f"{origem}: {sum(r['pareceres'] for r in grupo)} pareceres, {procedentes} procedentes, "
+                      f"{casos - procedentes} rejeitados, "
+                      f"taxa {f'{procedentes / casos:.0%} ({casos} casos)' if casos else 'sem casos'}")
+    linhas = [f"{titulo}: {len(revisores)}"]
+    linhas.extend(f"  total {t}" for t in totais)
+    for r in revisores:
+        taxa = 'sem casos' if r['taxa_procedencia'] is None else f"{r['taxa_procedencia']:.0%} ({r['casos_taxa']} casos)"
+        linhas.append(f"  {texto_terminal(r['revisor'])} / {texto_terminal(r['modelo'])} [{r['origem']}]: "
+                      f"{r['procedentes']} procedentes, {r['rejeitados']} rejeitados, taxa {taxa}")
+    return linhas
 
 
 def main():
