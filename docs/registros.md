@@ -37,9 +37,10 @@ as tarefas de cada um, lidas das cópias `revisoes/SESSAO.json`.
 
 Desde 25/12/2026, o Core procura e altera os registros da sessão X primeiro
 em `$JANGADA_ESTADO/sessoes/X/`. Nenhum comando cria essa pasta ainda; sem
-ela, todos usam `agentes/`, como antes. O destino é cada agente isolado ver
-só a pasta da própria sessão. A regra está em `nucleo/pasta_sessao.py`, que
-não cria, não grava e não apaga, e em `jangada_pasta_sessao`, de
+ela, todos usam `agentes/`, como antes. Com ela, o agente isolado vê só a
+pasta da própria sessão, montada no caminho de `agentes/`. A regra está em
+`nucleo/pasta_sessao.py`, que não cria, não grava e não apaga, e em
+`jangada_pasta_sessao`, de
 `bin/jangada-config`, para os comandos e os hooks. `testes/pasta-sessao.py`
 confere que as duas dão a mesma resposta.
 
@@ -82,8 +83,15 @@ confere que as duas dão a mesma resposta.
   registro de novo sob a trava. Se ela não vem em 5 s, a limpeza pula a sessão
   com aviso, e o encerramento mantém os registros e sai com código 1.
 
-Ainda usam só `agentes/`: a montagem do `jangada-isolar`, a pasta extra do
-`jangada-codex` e os relatórios da delegação.
+- **No isolamento:** a sessão com `sessoes/X` grava em `agentes/`, e o arquivo
+  fica em `sessoes/X`, inclusive relatórios de delegação e `implementacoes/`.
+  Das outras sessões, de `projetos/` e de `runtime/`, nada aparece.
+  `sessoes/` fica vazia lá dentro, em toda sessão; o `jangada-isolar` a cria
+  com 0700. O resto está em
+  [isolamento](isolamento.md#registros-da-sessão).
+- **Travas comuns:** `.agy-execucao.lock` e `codex-economico.lock` valem entre
+  sessões e continuam em `agentes/`. Em `sessoes/X` ficam dois arquivos vazios
+  com esses nomes, que são só o ponto de montagem.
 
 ## 1. validar.jsonl
 
