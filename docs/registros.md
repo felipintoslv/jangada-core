@@ -33,22 +33,40 @@ Texto repassado não é autorização; a consulta nunca inclui `revisoes/`.
 `jangada-agentes --coordenadores-json` lista os coordenadores da seção 7 e
 as tarefas de cada um, lidas das cópias `revisoes/SESSAO.json`.
 
-### sessoes/SESSAO/ (lida, ainda não criada)
+### sessoes/SESSAO/ e encerradas/
 
-Desde 25/12/2026, o Core procura e altera os registros da sessão X primeiro
-em `$JANGADA_ESTADO/sessoes/X/`. Nenhum comando cria essa pasta ainda; sem
-ela, todos usam `agentes/`, como antes. Com ela, o agente isolado vê só a
-pasta da própria sessão, montada no caminho de `agentes/`. A regra está em
-`nucleo/pasta_sessao.py`, que não cria, não grava e não apaga, e em
-`jangada_pasta_sessao`, de
+Desde 25/12/2026, a sessão X nasce em `$JANGADA_ESTADO/sessoes/X/` (0700), e
+o agente isolado vê só essa pasta, montada no caminho de `agentes/`. Ao
+encerrar, ela vai inteira para `encerradas/X.AAAAMMDD-HHMMSS-PID`. A sessão
+aberta antes segue em `agentes/` até ser encerrada, inclusive ao anexar e
+restaurar; não há migração. A regra de leitura está em
+`nucleo/pasta_sessao.py`, que também cria, desfaz e move a pasta, só fora do
+isolamento, e em `jangada_pasta_sessao`, de
 `bin/jangada-config`, para os comandos e os hooks. `testes/pasta-sessao.py`
 confere que as duas dão a mesma resposta.
 
-- **Conteúdo:** os arquivos que hoje levam o nome da sessão em `agentes/`,
-  com os mesmos nomes: `X.json`, `prompt-X.md`, `protocolo-X.md`,
-  `validacao-X-rN.*` e `validacao-X.aprovado`. Continuam só em `agentes/`:
-  `projetos/`, `runtime/`, `implementacoes/`, as travas, `foco.historico`,
-  `fim-X.log` e os relatórios de delegação e pesquisa.
+- **Conteúdo:** os arquivos que na sessão antiga ficam em `agentes/`, com os
+  mesmos nomes: `X.json`, `prompt-X.md`, `protocolo-X.md`,
+  `validacao-X-rN.*`, `validacao-X.aprovado`, `fim-X.log`, `implementacoes/` e
+  os relatórios de delegação e pesquisa. Continuam só em `agentes/`:
+  `projetos/`, `runtime/`, as travas e `foco.historico`.
+- **Abertura:** o `jangada-agente` cria a pasta sob a trava de abertura
+  (`revisoes/.travas/X.lock`), logo antes de gravar o protocolo. Falha ou sinal
+  dali até a sessão existir apaga só a pasta que essa abertura criou,
+  reconhecida por dispositivo e inode. Morto por SIGKILL, ou no instante da
+  criação, ele pode deixar uma pasta sem registro: o `jangada-agente-fim X` a
+  encerra, ou a limpeza de órfãos, depois de 7 dias.
+- **Nome ocupado:** com `sessoes/X` ou `agentes/X.json` no disco e sem sessão
+  viva, a abertura recusa sem alterar nada. Se outra abertura do mesmo nome
+  está em curso, ela espera e anexa.
+- **Encerramento:** arquivadas as evidências, a última etapa move a pasta por
+  troca de nome, sem seguir link nem ler o conteúdo além do registro que
+  confere. Exige a trava de abertura, a sessão do tmux terminada e nenhum
+  processo com a pasta montada; espera 15 s. Se algo falha, avisa, sai com
+  código 1 e nada é apagado: as marcas de `revisoes/` só saem depois do
+  movimento, e o comando pode ser repetido.
+- **`encerradas/`:** criada com 0700 e oculta em todo isolamento. Nenhuma
+  consulta lista o que está ali; só a limpeza da seção 13 apaga.
 - **Nos dois lugares:** vale `sessoes/X`, uma vez na lista. Se ela existe sem
   `X.json`, a sessão não tem registro aberto; o arquivo antigo não é usado.
 - **Só X.json vale em `sessoes/X/`**, e o campo `sessao` dele precisa ser X.
@@ -74,20 +92,24 @@ confere que as duas dão a mesma resposta.
   mostra só as sessões vivas, sem dados, porque `agentes/` não é lida.
 - **Comandos** recusam com mensagem quando a pasta é inválida; os hooks saem
   sem gravar, com o código de sempre. `jangada-agente` recusa abrir sessão
-  com `sessoes/X` no disco: sessão nova ainda nasce em `agentes/`.
+  com `sessoes/X` ou `agentes/X.json` no disco.
 - **Gravação:** sob o `flock` da pasta onde está o arquivo, por temporário e
   troca atômica. Fora do isolamento, o temporário fica fora de `sessoes/X`.
-- **Limpeza e encerramento** apagam os arquivos pelo nome e deixam a pasta. A
-  limpeza de órfãos para inteira com `sessoes` inválida e pula
-  `agentes/X.json` quando há qualquer entrada `sessoes/X`. As duas conferem o
-  registro de novo sob a trava. Se ela não vem em 5 s, a limpeza pula a sessão
-  com aviso, e o encerramento mantém os registros e sai com código 1.
+- **Limpeza de órfãos:** no prazo em que apagaria `agentes/X.json`, move
+  `sessoes/X` para `encerradas/`, sem apagar nada. Sem registro que se leia,
+  conta 7 dias da data da pasta. Pula sessão viva, montada, em abertura ou em
+  encerramento. Para inteira com `sessoes` inválida e pula `agentes/X.json`
+  quando há qualquer entrada `sessoes/X`. A pasta movida assim não tem prova de
+  encerramento e só sai pela lista aprovada pelo dono.
+- **Conferência:** a limpeza e o encerramento conferem o registro de novo sob
+  a trava. Se ela não vem em 5 s, a limpeza pula a sessão com aviso, e o
+  encerramento mantém os registros e sai com código 1.
 
 - **No isolamento:** a sessão com `sessoes/X` grava em `agentes/`, e o arquivo
   fica em `sessoes/X`, inclusive relatórios de delegação e `implementacoes/`.
   Das outras sessões, de `projetos/` e de `runtime/`, nada aparece.
-  `sessoes/` fica vazia lá dentro, em toda sessão; o `jangada-isolar` a cria
-  com 0700. O resto está em
+  `sessoes/` e `encerradas/` ficam vazias lá dentro, em toda sessão; o
+  `jangada-isolar` as cria com 0700. O resto está em
   [isolamento](isolamento.md#registros-da-sessão).
 - **Travas comuns:** `.agy-execucao.lock` e `codex-economico.lock` valem entre
   sessões e continuam em `agentes/`. Em `sessoes/X` ficam dois arquivos vazios
@@ -208,7 +230,9 @@ monitoramento, incluindo reservas interativas, seguem o prazo anterior.
 
 ## 2. Pareceres em agentes/
 
-Pasta `$JANGADA_ESTADO/agentes/`. Em 26/09/2026 havia 41 arquivos.
+Pasta `$JANGADA_ESTADO/agentes/`; na sessão aberta desde 25/12/2026,
+`sessoes/SESSAO/`, que vai inteira para `encerradas/` em vez de ter os
+arquivos apagados. Em 26/09/2026 havia 41 arquivos.
 
 | Arquivo | Qtd. | Período (mtime) | Quem escreve | Quem apaga |
 |---|---|---|---|---|
@@ -219,7 +243,7 @@ Pasta `$JANGADA_ESTADO/agentes/`. Em 26/09/2026 havia 41 arquivos.
 | `avaliacao-SESSAO-rN.md` | 2 | 21/09 | antigo `bin/jangada-par` (avaliação do Claude sobre o parecer, não é revisão) | ninguém |
 | `revisao-SESSAO-rN.log` | 5 | 20/09 a 21/09 | antigo `bin/jangada-par` (erro do agy, vários vazios) | ninguém |
 | `revisao-claude-*.md` | 1 | 22/09 | revisão feita à mão | ninguém |
-| `fim-SESSAO.log` | 2 | 22/09 e 25/09 | `em_separado` em `bin/jangada-agente-fim` (saída do encerramento pela própria sessão); desde 25/12/2026, arquivo novo com modo 0600, sem seguir link nem reaproveitar o que estava ali | substituído no próximo fim da mesma sessão |
+| `fim-SESSAO.log` | 2 | 22/09 e 25/09 | `em_separado` em `bin/jangada-agente-fim` (saída do encerramento pela própria sessão); desde 25/12/2026, arquivo novo com modo 0600, sem seguir link nem reaproveitar o que estava ali, na pasta dos registros da sessão | em `agentes/`, substituído no próximo fim da mesma sessão; em `sessoes/SESSAO`, vai com a pasta para `encerradas/` |
 
 - **Primeira linha:** `STATUS: APROVADO` ou `STATUS: REVISAR`. O
   `jangada-validar` lê só a primeira linha não vazia, para um apontamento
@@ -509,7 +533,8 @@ Na abertura do isolamento, o atendente lê esse registro uma vez e só executa
 as regras dele (seção 14); com política que não confere, a sessão não abre.
 
 
-- **Caminho:** `$JANGADA_ESTADO/agentes/SESSAO.json`.
+- **Caminho:** `$JANGADA_ESTADO/sessoes/SESSAO/SESSAO.json`; na sessão aberta
+  antes de 25/12/2026, `$JANGADA_ESTADO/agentes/SESSAO.json`.
 - **Quem escreve:** `bin/jangada-agente:499` a `:516` cria;
   `bin/jangada-hook-claude` (linha 82), `bin/jangada-hook-agy` e
   `bin/jangada-hook-codex` atualizam `estado`, `mensagem`, `atualizado` e
@@ -1206,6 +1231,12 @@ bordas para conferir assinaturas não entra nessas contagens.
   não provam nada. Sessão sem as provas fica no grupo "sem prova de
   encerramento" da listagem, só para informar, com uma linha por entrada:
   sessão, tipo, caminho relativo a `$JANGADA_ESTADO` e tamanho.
+- **`encerradas/`:** cada pasta `SESSAO.AAAAMMDD-HHMMSS-PID` é um dado da
+  sessão, tipo `registros da sessão`, com as mesmas provas e o mesmo prazo, e
+  nome fora do padrão fica. Os relatórios de delegação vão com ela; na sessão
+  antiga, eles ficam em `agentes/` sem prazo. Subpasta a que o agente tirou a
+  permissão de leitura entra na medida só por ela mesma; na remoção, a
+  permissão volta pelo descritor, sem seguir link.
 - **Aprovação do dono:** `--limpar-antigos --aprovadas` lê somente
   `$JANGADA_CONFIG/limpeza-aprovada.txt`, escrito à mão pelo dono. Um nome
   exato por linha, no padrão `^[A-Za-z0-9_.-]+$`, exceto `.` e `..`;
@@ -1232,7 +1263,7 @@ bordas para conferir assinaturas não entra nessas contagens.
   só para decidir o dono dessa pasta: arquivo em `revisoes/arquivo/` com
   esse nome de sessão, com ou sem pendências; qualquer linha do consumo
   com essa sessão, com ou sem `fim`; cópia de estado; sessão viva no tmux;
-  `sessoes/NOME`; `fim-NOME.log` ou `validacao-NOME-rN.*` em `agentes/`;
+  `sessoes/NOME`; pasta de NOME em `encerradas/`; `fim-NOME.log` ou `validacao-NOME-rN.*` em `agentes/`;
   rodada em `revisoes/`; `revisoes/inicios/NOME`; `provedores/*/NOME`; e o nome
   inteiro em qualquer linha de registro `.jsonl` da raiz do estado
   (`eventos-agentes.jsonl`, `validar.jsonl`, `delegacoes.jsonl`,

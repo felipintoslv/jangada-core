@@ -7,7 +7,8 @@ Uma tarefa passa por três comandos: `jangada-agente` abre a sessão,
 `jangada-agente-fim` encerra e limpa. Com `--integrar`, ele avança a base
 até o commit aprovado, depois de confirmação humana, e mantém a sessão.
 Veja a [segurança operacional](historico/estabilizacao/SEGURANCA_OPERACIONAL.md), registro histórico. O estado de cada sessão fica em
-`~/.local/state/jangada/agentes/SESSAO.json`, com o contrato descrito em
+`~/.local/state/jangada/sessoes/SESSAO/SESSAO.json` (em `agentes/SESSAO.json`,
+se a sessão é anterior a 25/12/2026), com o contrato descrito em
 `agentes/claude/skills/jangada/agentes.md`.
 
 Os comandos deste ciclo moram em `bin/` e a skill em
@@ -627,14 +628,20 @@ Sem `--integrar`, o encerramento conserva a conferência de alterações
 pendentes e a confirmação humana antes de remover a worktree. O ramo fica.
 Uma confirmação de descarte perde arquivos sem commit: faça cópia antes.
 Chamado de dentro da própria sessão, o `limpar` roda em segundo plano, com
-registro em `agentes/fim-SESSAO.log`, porque fechar o tmux encerraria o próprio
-comando. O registro é sempre um arquivo novo: o que o agente tiver posto nesse
-nome sai antes. Se não der para criá-lo, ou se `agentes/` for link, o
-encerramento recusa.
+registro em `fim-SESSAO.log`, na pasta dos registros da sessão, porque fechar o
+tmux encerraria o próprio comando. O registro é sempre um arquivo novo: o que o
+agente tiver posto nesse nome sai antes. Se não der para criá-lo, ou se a pasta
+for link, o encerramento recusa.
+
+Por último, a pasta `sessoes/SESSAO` vai inteira para
+`encerradas/SESSAO.DATA-HORA-PID`, e o nome fica livre. Se ainda houver processo
+com ela montada depois de 15 s, o comando avisa e a deixa no lugar; repita
+depois. A sessão antiga, em `agentes/`, tem os registros apagados, como antes.
 
 O encerramento deixa no estado as pastas do Codex (`codex/SESSAO` e
 `codex/revisao-codex-SESSAO`), as dos provedores (`provedores/PROVEDOR/SESSAO`),
-`revisoes/inicios/SESSAO`, o `agentes/fim-SESSAO.log` e as sobras das rodadas.
+`revisoes/inicios/SESSAO`, as pastas dela em `encerradas/` e, da sessão antiga, o
+`agentes/fim-SESSAO.log` e as sobras das rodadas.
 Nada as apaga sozinho. `jangada-agentes --limpar-antigos [--dias N]` lista as
 de sessões com prova de encerramento há mais de N dias (padrão 30): arquivo
 em `revisoes/arquivo/`, linha no `consumo-tarefas.jsonl`, sem cópia
@@ -654,10 +661,11 @@ somente leitura no isolamento e nunca é alterada pelo comando.
 ## Sessões órfãs
 
 As consultas `jangada-agentes --lista`, `--lista-atualizada` e `--waybar`
-só leem o estado em `~/.local/state/jangada/agentes`. A limpeza é a ação
+só leem o estado, em `sessoes/` e `agentes/`. A limpeza é a ação
 explícita `jangada-agentes --limpar-orfaos` (contrato K4 em
-`docs/modularizacao-3.0/03-contratos.md`). Ela remove o estado de sessão sem
-tmux e sem processo vivo. Ficam o `concluido` e o `aguardando` dentro de
+`docs/modularizacao-3.0/03-contratos.md`). Ela retira o estado de sessão sem
+tmux e sem processo vivo: de `sessoes/`, move a pasta para `encerradas/`; de
+`agentes/`, apaga o registro. Ficam o `concluido` e o `aguardando` dentro de
 `JANGADA_AGENTES_GUARDAR` horas (padrão 24) e o `interrompido` dentro de 7
 dias. Sessão de agente sem processo e com a pasta no disco vira
 `interrompido` em vez de sair.

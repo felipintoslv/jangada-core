@@ -123,11 +123,11 @@ ficar somente leitura dentro deles vem depois.
 | Base | `/` somente leitura, `/dev`, `/proc`, `/tmp` próprio, `--unshare-pid`, `--die-with-parent` | um `rm` no `/tmp` não apaga os temporários do sistema; o agente não vê nem mata os processos da sessão, e o que ele deixou rodando morre com ele |
 | `/run` | Docker, containerd, podman, tailscale, sshd local e D-Bus do sistema ocultos | esses sockets dão root ou mudam a máquina |
 | `/run/user` e `XDG_RUNTIME_DIR` | `/run/user` inteiro coberto por uma pasta vazia em memória, com ou sem `XDG_RUNTIME_DIR`, e a pasta dele também vazia; o D-Bus da sessão volta pelo `xdg-dbus-proxy`, que só deixa falar com `org.freedesktop.Notifications` e, com o agy instalado, `org.freedesktop.secrets` | some o socket do Hyprland (`hyprctl dispatch` rodaria comando fora), do Wayland, do gpg-agent e do systemd do usuário, mesmo com `XDG_RUNTIME_DIR` vazio ou fora de `/run/user`; sem ele, o agente fica sem D-Bus; o agy lê o login do keyring e os hooks avisam pelo `notify-send` |
-| Graváveis | pasta da tarefa, `~/.claude` (ou `CLAUDE_CONFIG_DIR`), `agentes/` (ou só a pasta da sessão no lugar dela: [registros da sessão](#registros-da-sessão)), `validar.jsonl`, `eventos-agentes.jsonl` e `delegacoes.jsonl` do estado, e o que estiver em `JANGADA_ISOLAR_ESCRITA`; por cima, as pastas de dados do Claude e a pasta do agy vêm de `provedores/` do estado, uma por sessão | o resto do estado (barra, marcas das migrações) alimenta código que roda fora; uma sessão não lê a conversa de outra |
+| Graváveis | pasta da tarefa, `~/.claude` (ou `CLAUDE_CONFIG_DIR`), a pasta da sessão no lugar de `agentes/` ([registros da sessão](#registros-da-sessão)), `validar.jsonl`, `eventos-agentes.jsonl` e `delegacoes.jsonl` do estado, e o que estiver em `JANGADA_ISOLAR_ESCRITA`; por cima, as pastas de dados do Claude e a pasta do agy vêm de `provedores/` do estado, uma por sessão | o resto do estado (barra, marcas das migrações) alimenta código que roda fora; uma sessão não lê a conversa de outra |
 | Camada temporária | `~/.cache`; do Claude, `shell-snapshots`, `session-env` e `ide`; do agy, `bin`, `agents`, `builtin` e `updater` | o agente lê o conteúdo de fora, e o que grava some no fim (sobreposição do bwrap; sem suporte, o agente recebe uma pasta vazia em memória, e o `bin` do agy, somente leitura). O agy regrava o `agentapi` antes de cada comando, e o que ele regrava dentro não roda fora |
 | Somente leitura | do Claude: `settings*.json`, `CLAUDE.md`, `commands`, `agents`, `skills`, `hooks`, `plugins`, scripts soltos; clones do AUR | tudo isso define comando ou instrução que valeria numa sessão aberta fora |
 | Git | a sessão é um clone próprio, com refs, índice e objetos novos dentro da pasta dela; os objetos da raiz entram pelo `objects/info/alternates`, somente leitura, e a raiz e as outras sessões não aparecem (na casa inteira, aparecem somente leitura); no clone e direto no repositório, `config`, `hooks`, `commondir`, `config.worktree`, `worktrees`, `modules` e o `alternates` ficam somente leitura; numa sessão antiga em worktree, o `.git` comum inteiro somente leitura, liberados `objects`, o gitdir do worktree e, das refs e dos `logs`, só a pasta do ramo da sessão (`refs/heads/agente`) e a das cópias do `reverter` (`refs/heads/backup`) | um agente não move o ramo de outro nem grava objeto na raiz ou noutra sessão; `core.fsmonitor`, hooks, `commondir` e um `alternates` trocado rodariam fora ou trariam objetos de fora no próximo `git status` |
-| Ocultos | `.ssh`, `.gnupg`, `.password-store`, `.aws`, `.azure`, `.kube`, `.docker`, `.netrc`, `.git-credentials`, `gh`, `rclone`, `gcloud`, `op`, `sops`, Bitwarden, `.vault-token`, `.pgpass`, `.my.cnf`, `.pypirc`, perfis de navegador e do Thunderbird, keyrings, kwallet e o banco do `cliphist`; `JANGADA_ISOLAR_OCULTAR` troca a lista. A pasta `painel-chave` do estado, com o token do `jangada-painel`, a `sessoes`, com os registros de cada sessão, a `revisoes`, com as revisões feitas fora do isolamento, e as `fotos` e `integracoes`, com as árvores da entrega que o `jangada-validar` e o `--integrar` extraem fora dele, ficam ocultas sempre; das fotos, só a escolhida em `JANGADA_ISOLAR_FOTO` volta ao revisor, somente leitura | segredos e o histórico da área de transferência; o painel responde a quem alcança a porta, e o agente isolado alcança; a aprovação que o `--integrar` aceita não pode ser escrita pelo agente revisado; as árvores da entrega trazem os links versionados dela e por isso ficam fora de `revisoes`, onde o `jangada-isolar` recusa link |
+| Ocultos | `.ssh`, `.gnupg`, `.password-store`, `.aws`, `.azure`, `.kube`, `.docker`, `.netrc`, `.git-credentials`, `gh`, `rclone`, `gcloud`, `op`, `sops`, Bitwarden, `.vault-token`, `.pgpass`, `.my.cnf`, `.pypirc`, perfis de navegador e do Thunderbird, keyrings, kwallet e o banco do `cliphist`; `JANGADA_ISOLAR_OCULTAR` troca a lista. A pasta `painel-chave` do estado, com o token do `jangada-painel`, a `sessoes` e a `encerradas`, com os registros de cada sessão, a `revisoes`, com as revisões feitas fora do isolamento, e as `fotos` e `integracoes`, com as árvores da entrega que o `jangada-validar` e o `--integrar` extraem fora dele, ficam ocultas sempre; das fotos, só a escolhida em `JANGADA_ISOLAR_FOTO` volta ao revisor, somente leitura | segredos e o histórico da área de transferência; o painel responde a quem alcança a porta, e o agente isolado alcança; a aprovação que o `--integrar` aceita não pode ser escrita pelo agente revisado; as árvores da entrega trazem os links versionados dela e por isso ficam fora de `revisoes`, onde o `jangada-isolar` recusa link |
 | Atendente da revisão | numa sessão de agente com cópia em `revisoes/SESSAO.json`, a pasta do soquete do atendente, somente leitura, em `/tmp/.jangada-atendente` (`JANGADA_VALIDAR_SOQUETE`) | o agente pede a revisão a um processo de fora, mas não troca nem apaga o soquete |
 
 Para ver os argumentos sem abrir nada: `jangada-isolar --mostrar -- true`.
@@ -138,12 +138,25 @@ O `--mostrar` não abre o atendente.
 Com `JANGADA_SESSAO=X` e `sessoes/X` no estado, o `jangada-isolar` monta essa
 pasta, gravável, no caminho de `agentes/`. Nenhum caminho muda para os
 comandos de dentro, e nada das outras sessões, de `projetos/` nem de
-`runtime/` aparece. Nenhum comando cria `sessoes/X` ainda; sem ela, `agentes/`
-inteira continua gravável.
+`runtime/` aparece.
 
-- **`sessoes/` oculta:** em todo isolamento ela é uma pasta vazia, somente
-  leitura. É criada antes, com 0700, para não aparecer se nascer com a sessão
-  aberta. Uma sessão aberta por versão anterior a vê até ser reaberta.
+- **Sessão antiga:** sem `sessoes/X` e com `agentes/X.json`, a sessão vê
+  `agentes/` inteira, gravável, até ser encerrada.
+- **Sem sessão:** sem `JANGADA_SESSAO`, ou com um nome sem registro (o revisor
+  Codex usa `revisao-codex-SESSAO`), `agentes/` é uma pasta vazia, gravável só
+  em memória. Vale para revisores, cota, catálogo e confiança do agy. As duas
+  travas comuns não entram: quem as toma é o `jangada-delegar`, fora desse
+  isolamento, antes de chamar o agy.
+- **Pastas da chamada:** a pesquisa e a leitura pelo agy gravam
+  `pesquisa-*` e `apoio-runtime-*`. O `jangada-delegar` cria as duas antes, na
+  pasta da sessão que chamou ou em `agentes/`, e passa os caminhos em
+  `JANGADA_ISOLAR_REGISTROS`. Só elas aparecem. A variável é recusada com
+  `JANGADA_SESSAO`, sem a chave `delegacao-*` da chamada, com link ou com outro
+  nome. A `apoio-runtime-*` é apagada no fim da chamada.
+- **`sessoes/` e `encerradas/` ocultas:** em todo isolamento são pastas vazias,
+  somente leitura. São criadas antes, com 0700, para não aparecerem se nascerem
+  com a sessão aberta. Uma sessão aberta por versão anterior à que as oculta as
+  vê até ser reaberta.
 - **Travas:** `.agy-execucao.lock` (somente leitura) e `codex-economico.lock`
   vêm de `agentes/`, uma a uma, para valerem entre sessões. São criadas fora,
   com 0600, abertas sem seguir link e montadas por descritor. Precisam ser
@@ -153,7 +166,7 @@ inteira continua gravável.
   outro dono ou sem permissão; `sessoes/` ou `agentes/` como link;
   `JANGADA_SESSAO` vazia ou inválida; trava inválida; entrada ou saída padrão
   aberta num registro de outra sessão.
-- **Limite:** uma sessão sem pasta própria grava em `agentes/` e pode apagar e
+- **Limite:** uma sessão antiga grava em `agentes/` e pode apagar e
   recriar uma trava. Quem já está aberto fica com o arquivo antigo, e a trava
   deixa de valer entre os dois.
 
@@ -780,7 +793,7 @@ e o processo de `inotifywait` são encerrados junto com o isolamento.
 | Arquivo | O que cobre |
 |---|---|
 | `testes/isolar.sh` | argumentos do bwrap (gravável, somente leitura, oculto, `/tmp`, marca), repositório direto, `JANGADA_AGENTE_ISOLAR=0`, variável sem marca não dispensa, recusa sem bwrap e um isolamento de verdade: gravação, commit, chave oculta, D-Bus restrito e PID próprio |
-| `testes/isolar-sessao.sh` | registros da sessão com bwrap real: a sessão com pasta própria não alcança as outras, hooks e delegação gravam na pasta dela, travas valem entre sessões, um caso por recusa e argumentos iguais aos de antes para quem não tem a pasta |
+| `testes/isolar-sessao.sh` | registros da sessão com bwrap real: a sessão com pasta própria não alcança as outras, hooks e delegação gravam na pasta dela, travas valem entre sessões, um caso por recusa, argumentos iguais aos de antes para a sessão antiga, `agentes/` vazia sem sessão, só as pastas da chamada ao agy, e o ciclo completo da sessão nova e da antiga num tmux próprio |
 | `testes/git-forjado.sh` | `.git` forjado, link e `commondir` para fora recusados pelo `jangada-isolar`, pelo `jangada-agente` e pela restauração, sem mudança na vítima; repositório comum, clone, worktree, submódulo e repositório nu abrem no bwrap |
 | `testes/rodar.sh` | `--p3` com bwrap real e `jangada.conf` hostil, `.git` forjado, links em `--cwd` e no script, protocolo, `proibir_flags`, prazo, corte, registro e teto, sinais, encerramento com execução ativa e códigos do `jangada-rodar` |
 | `testes/restaurar.sh` | comando gravado e `.isolar: false` ignorados, `JANGADA_AGENTE_ISOLAR=0` abre fora, campos inválidos recusados, perfil não desliga o isolamento, protocolo refeito sem seguir link, delegação passada ao isolamento |
