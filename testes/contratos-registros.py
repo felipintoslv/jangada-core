@@ -383,7 +383,7 @@ class Gerador:
         """delegacoes.jsonl (seção 9): uma delegação ao agy atendida, outra recusada
         por cota e uma ao modelo local, que grava as medidas de cada chamada."""
         codigos = []
-        for cota in ('0.9', '0.1'):
+        for cota in ('0.9', '0'):
             feito = self.como_agente(self.comando('jangada-delegar'), 'explorador', 'mapeie', '--permitir-remoto', pasta=self.projeto,
                                      FALSO_COTA=cota, FALSO_RESPOSTA='relatorio em a.sh:1',
                                      JANGADA_DELEGAR_CACHE='0')
