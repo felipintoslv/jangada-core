@@ -310,8 +310,14 @@ flowchart TD
   `@jangada_provedor`, que o `jangada-coordenador`, o `jangada-agente` e a
   restauração do `jangada-agentes` gravam ao criar a sessão. Só entram
   `coordenador` ou `autor` com `claude`, `codex` ou `agy`; sessão sem as
-  opções, como as abertas antes desta versão, mostra só o nome. O título da
-  janela continua sendo o nome da sessão.
+  opções, como as abertas antes desta versão, mostra só o nome. Entre o papel
+  e o nome, o `jangada-barra-tmux` mostra a situação do registro
+  (`trabalhando`, `esperando você`, `terminou` ou `interrompido`), atualizada
+  a cada 5 segundos, e nada quando o estado está ausente, velho ou
+  desconhecido. `terminou` indica só que o agente encerrou a vez dele, não o
+  aceite da tarefa. `esperando você` aparece também com permissão pendente
+  fora da lista após 5 segundos, o que no agy pode ocorrer durante um comando
+  longo já aprovado. O título da janela continua sendo o nome da sessão.
 
 ### Autor agy
 
