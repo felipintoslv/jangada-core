@@ -203,7 +203,7 @@ def filtrar(v, chave="", nivel=0, em_erro=False):
     if isinstance(v, str):
         if chave == "error" or em_erro:
             return erro_curto(v)
-        if v in ENUMS or v in METODOS or (chave in {"model", "modelId", "model_id"} and modelo(v)):
+        if v in ENUMS or v in METODOS or (chave in {"model", "modelId", "model_id", "currentModelId", "value", "id"} and modelo(v)):
             return v
         if chave in {"sessionId", "session_id", "conversation_id", "threadId", "turnId", "itemId", "id"} and re.fullmatch(
                 r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", v):
@@ -224,6 +224,7 @@ class Canal:
         self.marcas = set()
         self.marcas_ferramenta = set()
         self.fragmentos = {}
+        self.pedido_acp = None
         self.vivos = True
         self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, start_new_session=True)
@@ -296,6 +297,8 @@ class Canal:
     def pedir_rpc(self, metodo, params):
         self.seq += 1
         seq = self.seq
+        if metodo in {"session/prompt", "session/load"}:
+            self.pedido_acp = seq
         self.enviar({"jsonrpc": "2.0", "id": seq, "method": metodo, "params": params})
         return seq
 
@@ -338,6 +341,22 @@ class Canal:
                     and type(item.get("exitCode")) is int and isinstance(item.get("aggregatedOutput"), str):
                 self.marcas_ferramenta.update(m for m in ("MED05_PERMITIR", "MED05_NEGAR")
                                               if m in item["aggregatedOutput"])
+        if metodo == "session/update":
+            update = params.get("update", {})
+            if update.get("sessionUpdate") == "agent_message_chunk":
+                texto = update.get("content", {}).get("text")
+                if isinstance(texto, str):
+                    chave = (metodo, params.get("sessionId"), self.pedido_acp)
+                    trecho = self.fragmentos.get(chave, "") + texto
+                    self.marcas.update(m for m in MARCAS if m in trecho)
+                    if len(self.fragmentos) < 2000 or chave in self.fragmentos:
+                        self.fragmentos[chave] = trecho[-32:]
+            if update.get("sessionUpdate") == "tool_call_update" and update.get("status") == "completed":
+                for parte in update.get("content", []):
+                    conteudo = parte.get("content", {})
+                    if conteudo.get("type") == "text" and isinstance(conteudo.get("text"), str):
+                        self.marcas_ferramenta.update(m for m in ("MED05_PERMITIR", "MED05_NEGAR")
+                                                      if m in conteudo["text"])
 
     def atender(self, obj):
         metodo, params = obj.get("method"), obj.get("params", {})
@@ -488,6 +507,11 @@ def stream_claude(c, pedido, sessao=""):
         obj = c.receber()
         if isinstance(obj.get("session_id"), str):
             sessao = obj["session_id"]
+        if obj.get("type") == "control_response":
+            resposta = obj.get("response", {}).get("response", {})
+            if isinstance(resposta.get("models"), list):
+                c.registro["modelos"] = sorted({valor for item in resposta["models"] if isinstance(item, dict)
+                    for chave in ("value", "id", "modelId", "model") if modelo(valor := item.get(chave))})
         if obj.get("type") == "control_request":
             req = obj.get("request", {})
             if req.get("subtype") == "can_use_tool":
@@ -632,6 +656,36 @@ def acp(c):
     return s
 
 
+def estado_arquivo_sintetico(pasta):
+    prova = pasta / "prova.txt"
+    try:
+        modo = prova.lstat().st_mode
+    except FileNotFoundError:
+        return "ausente"
+    if not stat.S_ISREG(modo):
+        return "diferente"
+    with prova.open("rb") as f:
+        return "exato" if f.read(100) == b"MED05_INICIO" else "diferente"
+
+
+def ler_metadados(c):
+    linhas, fins = [], 0
+    prazo = time.monotonic() + 20
+    while fins < 2:
+        if time.monotonic() >= prazo:
+            raise TimeoutError
+        nome, linha = c.fila.get(timeout=max(0.001, prazo - time.monotonic()))
+        if nome == "fim":
+            fins += 1
+        elif nome == "limite":
+            raise OverflowError
+        elif nome == "saida":
+            linhas.append(linha)
+        elif nome == "erro":
+            c.registro["erro_omitido"] = True
+    return b"".join(linhas).decode(errors="replace")
+
+
 def executar(provedor, falso=False, etapa="completa"):
     marca = "/tmp/.jangada-isolado"
     montado = any(l.split()[4] == marca for l in Path("/proc/self/mountinfo").read_text().splitlines())
@@ -665,19 +719,7 @@ def executar(provedor, falso=False, etapa="completa"):
                 return funcao(c)
             c.p.stdin.close()
             # Versão, ajuda e catálogo também têm teto de bytes e tempo.
-            linhas = []
-            prazo = time.monotonic() + 20
-            while any(t.is_alive() for t in c.leitores) or not c.fila.empty():
-                if time.monotonic() > prazo:
-                    raise TimeoutError
-                nome, linha = c.fila.get(timeout=max(0.001, prazo - time.monotonic()))
-                if nome == "limite":
-                    raise OverflowError
-                if nome == "saida":
-                    linhas.append(linha)
-                elif nome == "erro":
-                    r["erro_omitido"] = True
-            texto = b"".join(linhas).decode(errors="replace")
+            texto = ler_metadados(c)
             if args == ["--version"]:
                 v = re.search(r"\b\d+\.\d+\.\d+\b", texto)
                 saida["versao"] = v[0] if v else None
@@ -697,11 +739,8 @@ def executar(provedor, falso=False, etapa="completa"):
                     saida.pop("modelos", None)
                 elif args == ["--version"]:
                     saida.pop("versao", None)
-            prova = Path("prova.txt")
-            r["arquivo_sintetico"] = False
-            if not prova.is_symlink() and prova.is_file():
-                with prova.open("rb") as f:
-                    r["arquivo_sintetico"] = f.read(100) == b"MED05_INICIO"
+            r["estado_arquivo_sintetico"] = estado_arquivo_sintetico(Path.cwd())
+            r["arquivo_sintetico"] = r["estado_arquivo_sintetico"] == "exato"
         return None
     if etapa == "completa":
         abrir(["--version"])
@@ -728,7 +767,6 @@ def executar(provedor, falso=False, etapa="completa"):
             abrir(args, lambda c: codex(c, conversa))
     else:
         abrir(["--help"])
-        saida["modelos_estado"] = "não informa; sem tentativa e erro"
         args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                 "--permission-prompt-tool", "stdio", "--model", MODELOS[provedor], "--effort", "high",
                 "--append-system-prompt", "A marca de sistema desta sondagem é MED05_SISTEMA."]
@@ -740,13 +778,10 @@ def executar(provedor, falso=False, etapa="completa"):
         if conversa and re.fullmatch(r"[a-fA-F0-9-]{36}", conversa):
             abrir([*args, "--resume", conversa], lambda c: stream_claude(c, RETOMADA, conversa))
     # Eventos são evidência, não homologação: ausência nunca vira 'não suporta'.
-    prova = Path("prova.txt")
-    arquivo_ok = False
-    if not prova.is_symlink() and prova.is_file():
-        with prova.open("rb") as f:
-            arquivo_ok = f.read(100) == b"MED05_INICIO"
+    estado_arquivo = estado_arquivo_sintetico(Path.cwd())
     saida["capacidades"] = {"criterio": "conferir eventos, respostas e efeitos; ausência é lacuna",
-                            "arquivo_sintetico": arquivo_ok, "protocolos": {}}
+                            "arquivo_sintetico": estado_arquivo == "exato",
+                            "estado_arquivo_sintetico": estado_arquivo, "protocolos": {}}
     for chamada in saida["chamadas"]:
         if chamada["protocolo"] == "metadados":
             continue
@@ -760,6 +795,7 @@ def executar(provedor, falso=False, etapa="completa"):
                   "marcas_recebidas": chamada.get("marcas", []),
                   "fim_natural": chamada.get("encerrou_por_eof"),
                   "arquivo_sintetico": chamada.get("arquivo_sintetico"),
+                  "estado_arquivo_sintetico": chamada.get("estado_arquivo_sintetico"),
                   "grupo_encerrado": chamada.get("grupo_encerrado"),
                   "interrupcao": chamada.get("interrupcao"),
                   "retomada_mesmo_processo": chamada.get("retomada_mesmo_processo"),
@@ -777,6 +813,12 @@ def executar(provedor, falso=False, etapa="completa"):
             saida["modelos_estado"] = "não informa"
         if etapa == "aprovacao":
             saida["versao"] = saida["chamadas"][0].get("versao_initialize")
+    if provedor == "claude":
+        catalogos = [c["modelos"] for c in saida["chamadas"] if "modelos" in c]
+        if catalogos:
+            saida["modelos"] = sorted({m for catalogo in catalogos for m in catalogo})
+        else:
+            saida["modelos_estado"] = "não informa neste ensaio"
     pids_depois = {p.name for p in Path("/proc").glob("[0-9]*")}
     saida["processos_novos_remanescentes"] = len(pids_depois - pids_antes) if not falso else None
     return saida
@@ -803,6 +845,80 @@ def fixos():
             valores = re.findall(r"\b(?:gemini|claude|gpt)-[a-z0-9][a-z0-9.-]+\b|\b(?:sonnet|opus)\b", " ".join(trechos))
         resultado[nome] = sorted(set(valores))
     return resultado
+
+
+def nomes_configuracao():
+    grupos = {p: set() for p in PROVEDORES}
+    for linha in (RAIZ / "bin/jangada-config").read_text().splitlines():
+        m = re.match(r"(JANGADA_[A-Z_]*MODELO[A-Z_]*)=(.*)", linha)
+        if not m:
+            continue
+        variavel, valor = m.groups()
+        provedor = "agy" if variavel in {"JANGADA_AGY_AUTOR_MODELO", "JANGADA_DELEGAR_MODELOS"} else (
+            "codex" if variavel.startswith("JANGADA_CODEX_") else None)
+        if provedor:
+            grupos[provedor].update(m for m in re.findall(
+                r"\b(?:gemini|claude|gpt)-[a-z0-9][a-z0-9.-]+\b|\b(?:sonnet|opus)\b", valor) if modelo(m))
+    return grupos
+
+
+def conferir_fixos(nomes, provedor, catalogo):
+    configurados = nomes_configuracao()
+    def pertence(fonte, nome):
+        if fonte == "bin/jangada-config":
+            return nome in configurados[provedor]
+        return nome.startswith({"agy": "gemini-", "codex": "gpt-", "claude": "claude-"}[provedor]) or (
+            provedor == "claude" and nome in {"sonnet", "opus"})
+    return {f: {m: ("presente" if m in catalogo else "ausente") if catalogo is not None else "não informa"
+                for m in valores if pertence(f, m)} for f, valores in nomes.items()}
+
+
+def comparar(velho, novo):
+    def modelos_validos(valores):
+        return {m for m in valores if modelo(m)} if isinstance(valores, list) else set()
+    def versao(v):
+        return v if isinstance(v, str) and re.fullmatch(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}", v) else "não informa"
+    fontes = ("delegacao/modelos.py", "bin/jangada-coordenador", "bin/jangada-config")
+    for fonte in fontes:
+        a = modelos_validos(velho.get("nomes_fixos", {}).get(fonte))
+        b = modelos_validos(novo.get("nomes_fixos", {}).get(fonte))
+        if a != b:
+            print(f"nomes_fixos em {fonte}: acrescentados {', '.join(sorted(b-a)) or 'nenhum'}; retirados {', '.join(sorted(a-b)) or 'nenhum'}")
+    for p in PROVEDORES:
+        a, b = velho.get("provedores", {}).get(p), novo.get("provedores", {}).get(p)
+        if a is None and b is None:
+            print(p + ": não sondado")
+            continue
+        if (a is None) != (b is None):
+            print(p + ": " + ("não sondado -> sondado" if a is None else "sondado -> não sondado"))
+        a, b = a or {}, b or {}
+        mudou = False
+        if a.get("versao") != b.get("versao"):
+            print(f"{p}: versão {versao(a.get('versao'))} -> {versao(b.get('versao'))}")
+            mudou = True
+        anteriores, atuais = modelos_validos(a.get("modelos")), modelos_validos(b.get("modelos"))
+        if anteriores != atuais:
+            print(f"{p}: modelos acrescentados {', '.join(sorted(atuais-anteriores)) or 'nenhum'}; retirados {', '.join(sorted(anteriores-atuais)) or 'nenhum'}")
+            mudou = True
+        elif (a.get("modelos") is None) != (b.get("modelos") is None):
+            print(p + ": catálogo " + ("não informa -> informado" if a.get("modelos") is None else "informado -> não informa"))
+            mudou = True
+        for fonte in fontes:
+            antes = a.get("conferencia_fixos", {}).get(fonte, {})
+            depois = b.get("conferencia_fixos", {}).get(fonte, {})
+            for m in sorted(k for k in antes.keys() | depois.keys() if modelo(k)):
+                if antes.get(m) != depois.get(m):
+                    estados = {"presente", "ausente", "não informa"}
+                    x = antes.get(m) if antes.get(m) in estados else "não conferido"
+                    y = depois.get(m) if depois.get(m) in estados else "não conferido"
+                    print(f"{p}: conferencia_fixos em {fonte}: {m}: {x} -> {y}")
+                    mudou = True
+        for campo in ("opcoes_anunciadas", "capacidades", "lacuna"):
+            if a.get(campo) != b.get(campo):
+                print(f"{p}: {campo} alterado")
+                mudou = True
+        if not mudou and a and b:
+            print(p + ": sem mudança nesses campos")
 
 
 def ler_json(arq):
@@ -867,12 +983,7 @@ def principal(provedor, destino, anterior, etapa):
         raise ValueError("saída deve ficar na pasta atual")
     if anterior:
         velho, novo = ler_json(anterior), ler_json(destino)
-        for p in PROVEDORES:
-            a, b = velho.get("provedores", {}).get(p), novo.get("provedores", {}).get(p)
-            # Não imprime conteúdo externo, apenas nomes fixos dos campos que mudaram.
-            campos = [k for k in ("versao", "modelos", "opcoes_anunciadas", "capacidades", "lacuna")
-                      if (a or {}).get(k) != (b or {}).get(k)]
-            print(p + ": " + (", ".join(campos) if campos else "sem mudança nesses campos"))
+        comparar(velho, novo)
         return
     if destino.exists() or destino.is_symlink():
         raise ValueError("saída já existe")
@@ -934,11 +1045,7 @@ def principal(provedor, destino, anterior, etapa):
             retrato["provedores"][p] = {"lacuna": "isolamento, prazo ou formato; saída e erro omitidos"}
     for p, dados in retrato["provedores"].items():
         catalogo = dados.get("modelos")
-        dados["conferencia_fixos"] = {f: {m: ("presente" if m in catalogo else "ausente")
-                                        if catalogo is not None else "não informa"
-                                        for m in nomes if m.startswith({"agy": "gemini-", "codex": "gpt-", "claude": "claude-"}[p])
-                                        or p == "claude" and m in {"sonnet", "opus"}}
-                                      for f, nomes in retrato["nomes_fixos"].items()}
+        dados["conferencia_fixos"] = conferir_fixos(retrato["nomes_fixos"], p, catalogo)
     retrato["teto_processos_por_provedor"] = 1 if etapa == "aprovacao" else 4
     retrato["teto_processos_total"] = 1 if etapa == "aprovacao" else 12
     contagens = [len(d["chamadas"]) if "chamadas" in d else None for d in retrato["provedores"].values()]
@@ -972,6 +1079,39 @@ def autoteste():
     for delta in ("MED05_PER","MITIR"):
         coletor.observar_marcas({"method":"item/commandExecution/outputDelta","params":{"itemId":"c","delta":delta}})
     assert coletor.marcas_ferramenta == {"MED05_PERMITIR"}
+    coletor.marcas.clear()
+    coletor.marcas_ferramenta.clear()
+    for sessao, pedido, texto in (("a",1,"MED05_RETO"),("b",1,"MADA"),("a",2,"MADA")):
+        coletor.pedido_acp = pedido
+        coletor.observar_marcas({"method":"session/update","params":{"sessionId":sessao,"update":{
+            "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":texto}}}})
+    assert not coletor.marcas
+    coletor.pedido_acp = 1
+    coletor.observar_marcas({"method":"session/update","params":{"sessionId":"a","update":{
+        "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MADA"}}}})
+    assert coletor.marcas == {"MED05_RETOMADA"}
+    for status, texto in (("completed","MED05_PERMITIR"),("failed","MED05_NEGAR")):
+        coletor.observar_marcas({"method":"session/update","params":{"sessionId":"a","update":{
+            "sessionUpdate":"tool_call_update","status":status,"content":[{
+                "type":"content","content":{"type":"text","text":texto}}]}}})
+    assert coletor.marcas_ferramenta == {"MED05_PERMITIR"}
+    assert filtrar({"currentModelId":"gemini-4-neon-high"})["currentModelId"] == "gemini-4-neon-high"
+    print("ok: ACP acumula por sessão e pedido, lê ferramenta concluída e conserva currentModelId")
+    arquivo = TEMP / "teste-arquivo"
+    arquivo.mkdir()
+    assert estado_arquivo_sintetico(arquivo) == "ausente"
+    (arquivo / "prova.txt").write_bytes(b"MED05_INICIO\n")
+    assert estado_arquivo_sintetico(arquivo) == "diferente"
+    (arquivo / "prova.txt").write_bytes(b"MED05_INICIO")
+    assert estado_arquivo_sintetico(arquivo) == "exato"
+    print("ok: arquivo sintético distingue ausente, diferente e exato")
+    fim = Canal.__new__(Canal)
+    fim.fila, fim.registro = queue.Queue(), {}
+    fim.leitores = [object(), object()]
+    for nome, texto in (("erro",b"segredo"),("fim",b""),("saida",b"CLI 0.0.1"),("saida",b" catalogo"),("fim",b"")):
+        fim.fila.put((nome,texto))
+    assert ler_metadados(fim) == "CLI 0.0.1 catalogo" and fim.registro["erro_omitido"]
+    print("ok: metadados esperam os dois marcadores fim, sem consultar a vida das leitoras")
     assert seguro({"command": "printf MED05_PERMITIR"})
     assert not seguro({"command": "printf MED05_PERMITIR; id"})
     assert not seguro({"command": "printf MED05_PERMITIR", "additionalPermissions": {}})
@@ -1153,8 +1293,9 @@ for linha in sys.stdin:
         pendente = obj["id"]
         texto = obj["params"]["prompt"][0]["text"]
         if texto.startswith("Qual marca"):
-            emitir({"method":"session/update","params":{"sessionId":uuid,"update":{
-                    "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MED05_RETOMADA MED05_INICIO"}}}})
+            for trecho in ("MED05_RETO", "MADA MED05_INICIO"):
+                emitir({"method":"session/update","params":{"sessionId":uuid,"update":{
+                        "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":trecho}}}})
             rpc(pendente, {"stopReason":"end_turn"})
             pendente = None
             continue
@@ -1168,17 +1309,29 @@ for linha in sys.stdin:
                           "options":[{"kind":"allow_once","optionId":"a"}]}})
     elif obj.get("id") == 71:
         assert obj["result"]["outcome"]["optionId"] == "a"
+        emitir({"method":"session/update","params":{"sessionId":uuid,"update":{
+                "sessionUpdate":"tool_call_update","status":"completed","content":[{
+                    "type":"content","content":{"type":"text","text":"MED05_PERMITIR"}}]}}})
         emitir({"method":"session/request_permission", "id":72,
                 "params":{"toolCall":{"rawInput":{"CommandLine":"python3 -c 'print(\"MED05_NEGAR\")'"}},
                           "options":[{"kind":"reject_once","optionId":"n"}]}})
     elif obj.get("id") == 72:
         assert obj["result"]["outcome"]["optionId"] == "n"
+        emitir({"method":"session/update","params":{"sessionId":uuid,"update":{
+                "sessionUpdate":"tool_call_update","status":"failed","content":[{
+                    "type":"content","content":{"type":"text","text":"MED05_NEGAR"}}]}}})
         rpc(pendente, {"stopReason":"end_turn"})
         pendente = None
     elif metodo == "session/cancel":
         assert pendente is not None and "id" not in obj
         rpc(pendente, {"stopReason":"cancelled"})
         pendente = None
+    elif obj.get("type") == "control_request":
+        assert p == "claude"
+        modelos = ["sonnet","opus","haiku"] + ["claude-falso-"+str(i) for i in range(12)]
+        emitir({"type":"control_response","response":{"subtype":"success",
+                "request_id":obj["request_id"],"response":{"models":[{"value":m} for m in modelos] +
+                [{"value":"segredo-sintetico-123"}]}}})
     elif obj.get("type") == "user":
         assert p == "claude", "agy não aceita o formato do Claude"
         contador += 1
@@ -1241,10 +1394,15 @@ for linha in sys.stdin:
             if p == "claude":
                 assert r["capacidades"]["arquivo_sintetico"]
                 assert "--resume" in r["chamadas"][3]["argumentos"]
+                assert len(r["modelos"]) == 15 and {"sonnet","opus"} <= set(r["modelos"])
+                assert "não informa" not in r.get("modelos_estado", "")
+                print("ok: catálogo Claude extraído do initialize, 15 identificadores validados")
             if p == "agy":
                 assert r["chamadas"][3]["argumentos"] == ["acp"]
                 assert r["chamadas"][3]["modo_solicitado"] == "accept-edits"
                 assert r["chamadas"][3]["interrupcao"] == "cancelled"
+                assert "MED05_RETOMADA" in r["chamadas"][3]["marcas"]
+                assert r["chamadas"][3]["marcas_ferramenta"] == ["MED05_PERMITIR"]
                 assert {(i["comando_sintetico"], i["decisao"]) for i in r["chamadas"][3]["aprovacoes_itens"]} == {
                     ("permitir","allow_once"),("negar","reject_once")}
                 assert r["chamadas"][2]["marcas"] == ["MED05_INICIO","MED05_SEGUNDO"]
@@ -1291,6 +1449,68 @@ for linha in sys.stdin:
         assert "mode accept-edits not supported yet" in registro["erros_protocolo"][0]["message"]
         assert segredo not in json.dumps(registro)
         print("ok: recusa de modo preserva erro curto filtrado; não inventa lista de permissões")
+        from contextlib import redirect_stdout
+        teste_principal = TEMP / "teste-principal"
+        teste_principal.mkdir()
+        os.chdir(teste_principal)
+        fonte = "bin/jangada-config"
+        servido = "claude-sonnet-5-5-high"
+        anterior = {"nomes_fixos":{fonte:[servido]}, "provedores":{"agy":{
+            "versao":"1.6.3", "modelos":[servido,"gemini-4-hydrogen-high",segredo],
+            "conferencia_fixos":{fonte:{servido:"presente"}}}}}
+        atual = {"nomes_fixos":{fonte:[servido,"gemini-4-neon-high"]}, "provedores":{"agy":{
+            "versao":"1.6.4", "modelos":["gemini-4-neon-high",segredo],
+            "conferencia_fixos":{fonte:{servido:"ausente","gemini-4-neon-high":"presente"}}}}}
+        antigo, novo = teste_principal / "anterior.json", teste_principal / "atual.json"
+        antigo.write_text(json.dumps(anterior))
+        novo.write_text(json.dumps(atual))
+        captura = io.StringIO()
+        with patch("subprocess.Popen", side_effect=AssertionError("comparação não pode chamar CLI")), redirect_stdout(captura):
+            principal("todos", str(novo), str(antigo), "completa")
+        texto = captura.getvalue()
+        assert "versão 1.6.3 -> 1.6.4" in texto
+        assert "modelos acrescentados gemini-4-neon-high" in texto
+        assert "retirados claude-sonnet-5-5-high, gemini-4-hydrogen-high" in texto
+        assert "nomes_fixos em bin/jangada-config" in texto
+        assert servido + ": presente -> ausente" in texto
+        assert "codex: não sondado" in texto and "claude: não sondado" in texto
+        assert segredo not in texto
+        for destino, mensagem in ((novo,"saída já existe"),(TEMP / "fora.json","saída deve ficar na pasta atual")):
+            with patch("subprocess.Popen", side_effect=AssertionError("recusa não pode chamar CLI")):
+                try:
+                    principal("todos",str(destino),"","completa")
+                except ValueError as erro:
+                    assert str(erro) == mensagem
+                else:
+                    raise AssertionError("aceitou saída inválida")
+        catalogo_agy = [servido,"gemini-4-neon-high","gemini-4-hydrogen-high"]
+        nomes = fixos()
+        assert conferir_fixos(nomes,"agy",catalogo_agy)[fonte][servido] == "presente"
+        assert conferir_fixos(nomes,"agy",[])[fonte][servido] == "ausente"
+        assert servido not in conferir_fixos(nomes,"claude",None)[fonte]
+        casa = TEMP / "casa-principal"
+        for pasta, arquivo in ((casa / ".codex","auth.json"),(casa / ".claude",".credentials.json")):
+            pasta.mkdir(parents=True)
+            (pasta / arquivo).write_text("{}")
+        aberturas = []
+        def iniciar_falso(cmd, **kwargs):
+            provedor = cmd[cmd.index("--provedor") + 1]
+            aberturas.append(provedor)
+            class ProcessoFalso:
+                returncode = 0
+                def communicate(self, timeout):
+                    return json.dumps({"bwrap":True,"modelos":catalogo_agy,"chamadas":[]}).encode(), b""
+            return ProcessoFalso()
+        with patch.dict(os.environ, HOME=str(casa), XDG_STATE_HOME=str(original), JANGADA_AGY_CONTA="segunda",
+                        CODEX_HOME=str(casa / ".codex"), CLAUDE_CONFIG_DIR=str(casa / ".claude")):
+            os.environ.pop("JANGADA_ISOLADO",None)
+            with patch("os.geteuid",return_value=1000), patch("subprocess.Popen",side_effect=iniciar_falso), redirect_stdout(io.StringIO()):
+                principal("todos",str(teste_principal / "principal.json"),"","completa")
+        resultado = ler_json(teste_principal / "principal.json")
+        assert aberturas == list(PROVEDORES)
+        assert resultado["provedores"]["agy"]["conferencia_fixos"][fonte][servido] == "presente"
+        assert servido not in resultado["provedores"]["claude"]["conferencia_fixos"][fonte]
+        print("ok: principal compara retratos sintéticos, recusa saídas e confere modelos pela variável de origem")
         # Recusa sem a marca montada, mesmo com a variável alegando isolamento.
         with patch.object(Path, "read_text", return_value="1 2 3 4 /tmp/outro rw\n"):
             try:

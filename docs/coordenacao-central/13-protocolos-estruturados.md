@@ -3,7 +3,8 @@
 **Recomendação em 27/12/2026: manter o tmux para a entrega de autor.**
 Não liberar a substituição pela MED-06 com as provas atuais.
 O ACP do agy é o candidato prioritário para um futuro piloto, inclusive quando o dono usa somente agy.
-Ele já permite decisões por pedido e cancelamento, mas falta provar a política fechada, o efeito do aceite e a recuperação da memória.
+Ele permite decisões por pedido, acompanha seus desfechos e recupera memória após load na mesma conexão.
+Faltam provar a política fechada, a saída e o efeito observado, a retomada em outro processo e o fluxo completo de autor.
 Codex e Claude também deixam lacunas; nenhum protocolo recebe autorização para operações fora do isolamento.
 
 Este estudo altera somente a sondagem e a documentação.
@@ -14,7 +15,7 @@ As fronteiras seguem o [02](02-coordenador-contextos.md), os riscos do [04](04-g
 
 Os ensaios reais foram executados pelo coordenador, fora da sessão autora, dentro do `jangada-isolar`.
 A autora escreveu e testou o script com clientes falsos, sem rede, e examinou os retratos recebidos.
-O script consolidado está no commit `5bf819a`; as primeiras execuções usaram versões anteriores dele.
+O script da segunda rodada real do agy está no commit `5bf819a`; as primeiras execuções usaram versões anteriores dele.
 O comportamento do agy 1.5.31, registrado em 15/12/2026, não foi usado como prova da versão 1.6.4.
 
 São **16 processos reais contados pelo script de sondagem**, incluindo versão, ajuda e catálogo.
@@ -84,7 +85,7 @@ Aceitar uma resposta de permissão não comprova que o comando rodou.
 | Fim e retomada | E5: código 0, fim natural e grupo encerrado; M1 identifica `--conversation ID` | O script não abriu outro processo com essa opção | Retomada persistente e interrupção pelo mesmo canal |
 
 Neste formato, o resultado é um objeto dentro de `result`, não o resultado textual do Claude.
-O script agora usa um cliente separado para evitar repetir o erro de E4.
+O script usa um cliente próprio para o agy, porque o formato difere do Claude.
 
 ### agy 1.6.4: ACP
 
@@ -94,9 +95,9 @@ O script agora usa um cliente separado para evitar repetir o erro de E4.
 | Capacidades anunciadas | E5: `loadSession`, `sessionCapabilities` com resume, fork e close; `_meta.antigravity` anuncia systemPrompt.append, autoReview e turnUsage | Anúncio não comprova funcionamento; fork, close, append e autoReview não foram ensaiados como controles | Semântica e limites dessas extensões |
 | Modelo e esforço | E5 lista modelos e opções model, thought_level e mode; thought_level informa high. M1 observou currentModelId `gemini-4-neon-high` | A projeção omitiu currentModelId em E5; não houve troca controlada de modelo ou esforço | Respeito à seleção fechada por tarefa quando o padrão da conta diverge |
 | Modo | E5: `session/set_mode` para accept-edits foi respondido e houve `current_mode_update` com accept-edits | O modo permite edições; não é a lista fechada de comandos | Correspondência completa com a política atual do autor |
-| Permissões | E5: dois `session/request_permission`, ligados a comandos sintéticos distintos; respostas selecionaram `allow_once` e `reject_once` | As duas decisões foram confirmadas no protocolo, sem liberação ampla | Que o comando aceito executou; que a negativa impediu qualquer efeito do item |
+| Permissões | E5: pedidos nas ordens 17 e 24; decisões allow_once e reject_once nas ordens 18 e 25. O aceito passa a in_progress e completed nas ordens 19 e 20; o negado termina failed na ordem 27 | Desfechos confirmados pelo protocolo, sem liberação ampla | Saída, código de saída e efeito observado dos comandos |
 | Ferramentas e pergunta | E5: pedidos de run_command e atualizações de ferramenta | O ensaio priorizou permissões | Pergunta nativa com resposta estruturada distinta da permissão |
-| Retomada | E5: `session/load` respondido e novo prompt terminou | `MED05_INICIO` pode vir do histórico repetido pelo load; `MED05_RETOMADA` não apareceu | Memória recuperada em resposta nova e retomada em outro processo |
+| Retomada | E5: memória recuperada em resposta nova depois do load, na mesma conexão; marca MED05_INICIO e trechos nas ordens 39, 40 e 44, posteriores ao pedido 35 | MED05_RETOMADA não foi reconhecida pelo coletor que examinava cada trecho isoladamente; o texto omitido impede recomposição | Retomada em outro processo e separação entre conversas |
 | Cancelamento | E5: `session/cancel` enviado na mesma conexão; prompt terminou com stopReason cancelled | Não demonstra reversão do que já executou | Recuperação de tarefa após queda abrupta |
 | Consumo e fim | E5: usage nos resultados, atualizações de consumo, código 0 e fim natural | Os campos conservados não explicam todas as parcelas do total | Cota restante e comparação de custo entre provedores |
 
@@ -104,6 +105,13 @@ O script agora usa um cliente separado para evitar repetir o erro de E4.
 As opções model, thought_level e mode não demonstram esse controle.
 O anúncio de autoReview também não demonstra substituição da lista de permissões da conta.
 Essa lacuna bloqueia a equivalência com o autor atual; não pode ser preenchida por instrução ao modelo.
+
+Em E5, o load foi enviado na ordem 29; os eventos de histórico nas ordens 30 a 33 não são `agent_message_chunk`.
+O filtro conserva esse nome: dois eventos têm outro tipo omitido e os outros dois são `tool_call`.
+Os trechos `agent_message_chunk` das ordens 39, 40 e 44 são posteriores ao novo pedido da ordem 35.
+Esse pedido usa `RETOMADA`, que não contém `MED05_INICIO`.
+Como o coletor só extrai marcas desse tipo de trecho no ACP, a marca INICIO prova memória em resposta nova após load.
+Isso não prova persistência entre processos nem separação entre conversas.
 
 ### codex-cli 0.180.0: app-server
 
@@ -126,13 +134,20 @@ Essa correção não acrescenta prova aos retratos antigos: execução do comand
 
 | Tema | Fato e prova | Limitação | Lacuna |
 |---|---|---|---|
-| Turnos | E2, chamada 3: dois resultados success na mesma sessão; marcas INICIO e SEGUNDO | O arquivo sintético ficou ausente | Turno completo de autor com efeito de escrita conferido |
+| Turnos | E2, chamada 3: dois resultados success na mesma sessão; marcas INICIO e SEGUNDO | O arquivo sintético ficou ausente ou com conteúdo diferente do exato | Turno completo de autor com efeito de escrita conferido |
 | Retomada | E2, chamada 4: `--resume` com o ID anterior, processo novo, marcas RETOMADA e INICIO | Continuidade demonstrada somente nesse caso sintético | Isolamento entre conversas e recuperação após queda no meio de ferramenta |
 | Pergunta | E2: `control_request` can_use_tool para AskUserQuestion; resposta estruturada allow e conclusão | Foi o único pedido de controle observado | Aprovar e negar uma permissão de Bash por item |
 | Ferramentas e permissão | E2 contém mensagens de ferramenta; o init informa permissionMode auto | `--permission-prompt-tool stdio` não forçou pedidos para os comandos do ensaio | Modo explícito que preserve a política e prova negativa de recusa |
-| Modelo e esforço | Argumentos sonnet e high aceitos; init informa `claude-sonnet-5-6` | A resolução do alias foi observada, sem catálogo; esforço efetivo não foi medido | Disponibilidade de opus e aplicação efetiva de high |
+| Modelo e esforço | Argumentos sonnet e high aceitos; init informa claude-sonnet-5-6. O initialize devolve 15 entradas de catálogo em E2, chamadas 3 e 4, ordem 7 | A projeção descartou os identificadores dessas entradas; esforço efetivo não foi medido | Conferência nominal dos modelos disponíveis, inclusive opus, e aplicação efetiva de high |
 | Instrução de sistema | E2: `--append-system-prompt` e marca SISTEMA na resposta da chamada 3 | Isso não prova cumprimento de todas as instruções | Robustez sob retomada longa, compactação e conteúdo adversarial |
 | Consumo, erro e fim | E2: usage, duração, stop_reason e is_error nos resultados; código 0 e fim natural | Houve notificações system com outcome error, sem detalhe conservado, antes de turnos bem-sucedidos | Causa dessas notificações e cobertura dos erros recuperáveis |
+
+As 15 entradas estão em `control_response.response.response.models`, na ordem 7 das duas chamadas.
+Os objetos ficaram vazios na projeção recebida. A perda dos identificadores é uma lacuna do ensaio, não ausência de catálogo do CLI.
+O script extrai identificadores validados por `modelo()` dessa resposta.
+Na chamada 3, a ordem 11 contém uma entrada de ferramenta com content e a ordem 13 contém seu resultado sem marca de erro.
+O booleano `arquivo_sintetico: false` não distingue ausência de conteúdo diferente; uma quebra de linha final já impede a igualdade exata.
+O script registra os estados ausente, diferente e exato, conservando o booleano de igualdade para compatibilidade.
 
 ## Catálogos e nomes fixos do projeto
 
@@ -144,14 +159,15 @@ O catálogo é uma fotografia da conta naquela data; presença não garante cota
 |---|---|---|
 | modelos.py, autores e par único | agy: gemini-4-neon-high e gemini-4-hydrogen-high | Ambos presentes em E4 e E5 |
 | modelos.py, autores e revisores | Codex: gpt-6-luna e gpt-6.1-sol | Ambos presentes em E1 e E3 |
-| modelos.py, autores e revisores | Claude: sonnet e opus | Catálogo não informa; sonnet foi usado e resolveu para claude-sonnet-5-6 |
-| jangada-coordenador | agy: gemini-4-hydrogen-high; Codex: gpt-6-astra; Claude: opus | Os dois primeiros presentes; opus não informa |
+| modelos.py, autores e revisores | Claude: sonnet e opus | Catálogo de 15 entradas recebido, mas identificadores perdidos; conferência nominal inconclusiva. Sonnet foi usado e resolveu para claude-sonnet-5-6 |
+| jangada-coordenador | agy: gemini-4-hydrogen-high; Codex: gpt-6-astra; Claude: opus | Os dois primeiros presentes; opus inconclusivo pela perda dos identificadores em E2 |
 | jangada-config, autor e delegação | agy: gemini-4-neon-high, gemini-4-hydrogen-high e claude-sonnet-5-5-high | Os três presentes no catálogo agy de E4 e E5 |
 
 `claude-sonnet-5-5-high` no agy não é o alias sonnet do CLI Claude.
-O campo automático `conferencia_fixos` agrupa nomes por prefixo; a leitura manual acima inclui o modelo Claude servido pelo agy.
+Os retratos originais agruparam `conferencia_fixos` por prefixo; a tabela inclui o modelo Claude servido pelo agy, conservado no catálogo bruto.
+A conferência do script associa os nomes de `jangada-config` à variável de origem: `JANGADA_DELEGAR_MODELOS` pertence ao agy.
 O Codex informou nove IDs por `model/list`, com catálogo completo; o agy informou 23 por `agy models`.
-Claude não informou catálogo e não houve tentativa e erro para descobrir nomes.
+Claude devolveu um catálogo de 15 entradas; a projeção perdeu os identificadores e não houve tentativa e erro para descobrir nomes.
 Os modelos econômicos opcionais do Codex não têm nome fixo preenchido no padrão de `jangada-config`.
 
 ## Isolamento, login e regra 9
@@ -219,7 +235,7 @@ Não há prova aqui de que qualquer cliente proíba uma implementação futura d
 | Protocolo | Basta nesse cenário hoje? | Motivo |
 |---|---|---|
 | agy stream-json | Não para substituir o autor no piloto | Conversa funciona, mas não há resposta de permissão observada no canal |
-| agy ACP | Não para a entrega MED-06; é o candidato prioritário | Já funciona com o login agy real e decisões por item. Faltam política fechada, efeito do aceite e memória recuperada |
+| agy ACP | Não para a entrega MED-06; é o candidato prioritário | Decisões, desfechos e memória após load confirmados na mesma conexão. Faltam política fechada, saída e efeito observado, retomada em outro processo e fluxo completo de autor |
 | Codex app-server | Não | Precisa de CLI e login Codex; o transporte não é fornecido pelo agy |
 | Claude stream-json | Não | Precisa de CLI e login Claude; modelos Claude no catálogo agy não fornecem esse protocolo |
 
@@ -239,25 +255,27 @@ Não trocar silenciosamente para Codex ou Claude para contornar o uso de um úni
 | Critério | Prova necessária para o aceite futuro |
 |---|---|
 | C1. Política fechada no ACP | Identificar uma entrada aceita ou um controle confiável equivalente. Com permissões pessoais amplas, demonstrar a lista exata por sessão e recusa de comando externo à lista. Não aceitar somente um prompt declarando a regra |
-| C2. Efeito das decisões | Correlacionar pedido, decisão, término do mesmo item, código e efeito sintético observado. Comando aceito deve executar; comando negado não deve produzir efeito nem ser reenviado por outra ferramenta |
-| C3. Memória após load | Validar a resposta de um turno novo depois do load, com marca que não esteja no pedido novo. Excluir eventos de histórico repetido da prova; separar duas conversas e dois projetos |
-| C4. Persistência entre processos | Encerrar o cliente, reabrir somente os dados da sessão correta e retomar por ID. Conferir memória, política e ausência de acesso a conversa alheia |
+| C2. Efeito das decisões | E5 confirma completed e failed após as decisões. Falta conferir saída, código de saída e efeito observado vinculados ao mesmo item; o negado não deve produzir efeito nem ser reenviado por outra ferramenta |
+| C3. Separação de conversas após load | A memória em resposta nova na mesma conexão está demonstrada em E5. Falta separar duas conversas e dois projetos, com marcas distintas e exclusão do histórico repetido na prova |
+| C4. Persistência entre processos | Ainda não ensaiada no agy. Encerrar o cliente, reabrir somente os dados da sessão correta e retomar por ID. Conferir memória, política e ausência de acesso a conversa alheia |
 | C5. Fluxo completo de autor | Edição, teste por rodar/verificacao, pergunta mediada, commit e revisão exata em tarefa sintética. A falta de atendente ou de política deve recusar o caminho externo |
 | C6. Autoridade e falhas | Negar decisão forjada pelo executor, item alterado e aprovação repetida. Ensaiar queda, prazo e cancelamento sem execução duplicada ou processo órfão |
 | C7. Configuração efetiva | Confirmar modelo, esforço, modo e instruções realmente aplicados. Distinguir anúncio, opção aceita e efeito observado; recusar seleção incompatível |
 | C8. Experiência e observabilidade | Definir o acesso a cota, compactação e ações nativas preservadas; exibir erros filtrados e consumo desconhecido sem inventar zero |
 
 Codex precisaria ainda comprovar efeito do aceite e memória, mesmo com seus controles de turno já confirmados.
-Claude precisaria provar a negativa de permissão e a escrita do autor, além do esforço efetivo.
+Claude precisaria provar a negativa de permissão e a escrita exata do autor, além do esforço efetivo.
+Em E2, o arquivo ficou ausente ou com conteúdo diferente do exato; os identificadores do catálogo também exigem preservação.
 Nenhuma dessas pendências justifica novas chamadas nesta MED-05, cujo total encerrou em 16.
 
 ## Verificação e apoio
 
 O script passou em `bash -n`, `shellcheck -x -S warning`, nos seis testes de `ambiente-fixo.py` e no `--autoteste` sem rede.
-Os clientes falsos agora recusam o formato antigo do agy e ensaiam permissões, cancelamento, erros filtrados e marcas partidas.
+Os clientes falsos recusam o formato com `type` no agy e ensaiam permissões, cancelamento, erros filtrados e marcas partidas.
 Isso verifica o cliente de sondagem; os fatos reais são os retratos e M1, com os limites descritos acima.
 A suíte completa será executada pelo coordenador fora da sessão, conforme o pedido.
-O primeiro `jangada-validar` depende de aval explícito posterior e não foi executado.
+O coordenador disparou a revisão 1, com STATUS: REVISAR, e disparará a rodada 2 após as correções.
+A sessão autora não executou `jangada-validar`.
 
 Em 27/12/2026 houve uma única chamada de apoio arquitetural, separada dos 16 processos da sondagem.
 Destino: agy; modelo solicitado: `gemini-4-neon-high`.
