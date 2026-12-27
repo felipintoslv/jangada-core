@@ -7,6 +7,13 @@ quem revisa é o modelo forte do mesmo provedor, e a aprovação dele tem nome,
 marca e código próprios. A integração aceita essa marca somente depois das
 conferências da entrega, da suíte isolada e da confirmação do dono no terminal.
 
+Em 27/12/2026, o teste real num projeto descartável comprovou o ciclo só com
+agy: Neon escreveu, Hydrogen revisou e coordenou. A revisão aprovou a tarefa
+correta e reprovou o defeito plantado. O coordenador pediu autorização para
+integrar, mas não explicou que o comando cabe ao dono nesse modo. O teste não
+comprovou os ciclos só com Claude ou só com Codex, nem a resposta do coordenador
+pelo `jangada-perguntar`.
+
 ## Uso
 
 ```sh

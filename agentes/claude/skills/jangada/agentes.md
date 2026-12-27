@@ -337,6 +337,31 @@ conferência de processo zumbi e o prazo; outros erros continuam sendo falhas.
 | `jangada-painel` | comando opcional, fora do Core por ora |
 | `jangada-gancho` | roda os ganchos do usuário em `~/.config/jangada/ganchos/` |
 
+## Provedor único
+
+O dono liga o modo num terminal comum, fora do tmux do jangada:
+
+```sh
+jangada-modo unico PROVEDOR --projeto PASTA --ate 3d
+jangada-modo --lista
+jangada-modo dois --projeto PASTA
+```
+
+Use a pasta principal do projeto. Para ligar, o dono digita o nome do projeto.
+Os pares autor/revisor são: agy `gemini-4-neon-high`/`gemini-4-hydrogen-high`;
+Claude `sonnet`/`opus`; Codex `gpt-6-luna`/`gpt-6.1-sol`.
+A revisão usa processo novo do mesmo provedor, sem troca em caso de falha.
+A aprovação é `APROVADO_PROVEDOR_UNICO` (código 6), sem revisão independente.
+O coordenador confere parecer do commit final, escopo e base atual;
+não integra nem usa `git merge`. Entrega ao dono
+`jangada-agente-fim --integrar SESSAO` e os 12 primeiros caracteres do commit.
+O comando confere os arquivos e a suíte isolada; o dono digita esses caracteres no terminal.
+Ao vencer ou desligar, a sessão aberta segue rodando e o trabalho é preservado;
+não pode ser reaberta, revisada ou integrada. Religar não recupera a validade dessa sessão.
+O canal `jangada-perguntar` só existe com `mediacao: true` na política congelada;
+sem ela, o autor pergunta na janela. O modo não liga a mediação.
+Regras e limites do teste real: [provedor único](../../../../docs/provedor-unico.md).
+
 ## Revisão incremental e integração
 
 Uma aprovação anterior protegida, com autoria, árvore, base e execução local
@@ -842,7 +867,8 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   as janelas ativas `gemini-weekly` e `gemini-5h` (ids exatos, pelo menos 20%,
   `disabled: true` não conta); `3p` e outros grupos não decidem. Registro agy
   com `modelo: gemini-4-argon-high` continua válido na leitura e a retomada
-  regrava o Hydrogen. A homologação real com o Hydrogen ainda não foi feita.
+  regrava o Hydrogen. O ciclo só com agy e coordenação Hydrogen foi testado em
+  27/12/2026, nos limites de `docs/provedor-unico.md`.
 - **Troca de catálogo do agy quebra o coordenador em silêncio**: em 02/12/2026
   o `gemini-4-argon-high` saiu do `agy models` e o grupo `gemini-argon-wtu`
   saiu do `/usage`. O coordenador agy, com modelo e grupo fixos, passou a

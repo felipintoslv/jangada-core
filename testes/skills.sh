@@ -48,6 +48,9 @@ conferir "coordenador: o comando de abertura declara quem coordena" \
   grep -q '^jangada-agente --janela --coordenador VOCE ' "$origem/coordenador/SKILL.md"
 conferir "coordenador: o nome declarado é claude, codex ou agy" \
   grep -q '`VOCE` é `claude`, `codex` ou `agy`' "$origem/coordenador/SKILL.md"
+for trecho in 'APROVADO_PROVEDOR_UNICO' 'jangada-agente-fim --integrar'; do
+  conferir "coordenador: provedor único orienta $trecho" grep -Fq "$trecho" "$origem/coordenador/SKILL.md"
+done
 for trecho in '.jangada/regras-do-dono.md' '.jangada/estado.md' '.jangada/armadilhas.md' \
   'diário' 'sessões reais, ramos e worktrees' 'resumo antes de abrir tarefas' \
   'Autorizações registradas ainda válidas' 'ausentes não autorizam inventar decisões' \

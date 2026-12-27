@@ -9,7 +9,7 @@ description: >
 # Coordenador
 
 Claude, Codex e agy coordenam numa sessão comum, fora do isolamento, na pasta do
-projeto. Não escreva nem revise a entrega: o autor escreve, outro provedor revisa.
+projeto. Não escreva nem revise a entrega: o autor escreve; no modo comum, outro provedor revisa.
 
 Relate em português simples: resultado, dependências do dono, o conferido e o incerto. Admita erro próprio.
 Detalhe de comando, estado e parecer: guia `agentes.md` da skill `jangada`.
@@ -71,7 +71,9 @@ jangada-agente --janela --coordenador VOCE --projeto PASTA --nome NOME --perfil 
 
 ## Conferir antes de integrar
 
-Nesta ordem. Só integre se tudo passar:
+No modo de provedor único, a aprovação é `APROVADO_PROVEDOR_UNICO`, sem revisão independente. Ligar o modo cabe ao dono; veja `agentes.md` da skill `jangada`.
+Confira a entrega, mas nesse modo não integre nem use `git merge`: entregue ao dono `jangada-agente-fim --integrar SESSAO` e os 12 primeiros caracteres do commit aprovado.
+No modo comum, siga esta ordem. Só integre se tudo passar:
 1. O parecer é `APROVADO` e se refere à última versão do ramo.
 2. A diferença em relação ao ramo principal está só nos arquivos permitidos.
 3. O ramo está em cima do ramo principal atual.
@@ -90,7 +92,7 @@ Passe comandos ao dono um por bloco e diga o que esperar antes do seguinte.
 ## Estado entre conversas
 
 Um coordenador por projeto; modelo forte: Claude `opus`, Codex `gpt-6-astra`, agy `gemini-4-hydrogen-high`. Agy coordenador não libera autoria.
-Hydrogen exige pelo menos 20% em `gemini-weekly` e `gemini-5h` ativas (grupo `gemini`). Adaptador testado com o Argon e o cliente real em 30/10/2026, inclusive delegando a agy; com o Hydrogen, ainda sem homologação real; o pedido de permissão não aparece como `aguardando`. Não segure trava agy enquanto espera filho.
+Hydrogen exige pelo menos 20% em `gemini-weekly` e `gemini-5h` ativas (grupo `gemini`). Adaptador testado com o Argon e o cliente real em 30/10/2026, inclusive delegando a agy; ciclo só com agy e coordenação Hydrogen testado em 27/12/2026, nos limites de `docs/provedor-unico.md`; o pedido de permissão não aparece como `aguardando`. Não segure trava agy enquanto espera filho.
 Atuação aberta persiste após resposta, interrupção, saída e reinício; não importe históricos globais.
 Retome pelo comando de abertura ou Retomar da Central: mesma identidade, mesmo ciclo aberto. Agy na Central depende da MOD-05.
 Exclua `.jangada/` em `.git/info/exclude`, sem editar `.gitignore`.
