@@ -575,9 +575,13 @@ O `jangada_git_seguro` mantém os erros e os avisos do Git. Só as consultas que
 antes descartavam esses erros usam `jangada_git_consulta`: ela chama o mesmo
 executor e publica o erro guardado quando há prazo vencido ou interrupção.
 
+Em `jangada-agente-fim`, `jangada-agentes` e `jangada-validar`, toda leitura
+da raiz usa `jangada_raiz_ler`, com prazo, memória limitada, mensagem que cita
+o worktree e `--no-optional-locks`, nos dois modos; `jangada_git_do_dono` fica
+para escritas na raiz ou no espelho e leituras do espelho protegido.
+
 `jangada_git_do_dono` aplica as mesmas restrições de configuração, sem prazo
-nem limite de memória. Serve para a raiz do dono e para o espelho protegido,
-quando não leem a pasta do agente. Os prazos existentes no Git de
+nem limite de memória. Os prazos existentes no Git de
 `nucleo/entrega_unica.py` permanecem, e seu tratamento fica para a ISO-06b. O fetch de
 encerramento leva primeiro o commit do clone ao espelho, com prazo e
 conferência do hash, e depois do espelho à raiz, sem prazo. O avanço rápido
@@ -585,7 +589,7 @@ na raiz também não tem prazo. Um rebase no clone tem prazo; se interrompido,
 o encerramento tenta `rebase --abort`, também com prazo, e recusa a integração
 dizendo o resultado e a pasta. A raiz não muda.
 
-Em raiz rasa, o encerramento mantém o fetch direto com prazo, `transfer.fsckObjects=true`,
+Em raiz rasa ou parcial, o encerramento mantém o fetch direto com prazo, `transfer.fsckObjects=true`,
 `JANGADA_GIT_ENVIO`, conferência da ref e confirmação antes de preservar a pasta.
 
 A cobertura de outros comandos, leitores diretos de arquivos e a busca

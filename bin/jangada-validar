@@ -245,8 +245,8 @@ if [[ -n "$atendido" ]]; then
     || { echo "jangada-validar: a cópia protegida da sessão não traz pasta e ramo válidos" >&2; exit 1; }
   conferir_clone "$pasta_atendida"
   # No clone da sessão o ramo mora nele; num worktree antigo, na raiz.
-  cabeca_atendida="$(jangada_git_consulta -C "$(jangada_repo_do_ramo "$raiz_atendida" "$worktree_atendido")" \
-           rev-parse --verify --quiet "refs/heads/$ramo_atendido^{commit}")" \
+  cabeca_atendida="$(jangada_raiz_ler "$(jangada_repo_do_ramo "$raiz_atendida" "$worktree_atendido")" \
+           "$pasta_atendida" --consulta rev-parse --verify --quiet "refs/heads/$ramo_atendido^{commit}")" \
     || { echo "jangada-validar: não foi possível ler o ramo em $pasta_atendida" >&2; exit 1; }
   if [[ "$cabeca_atendida" != "$atendido" ]]; then
     echo "jangada-validar: pedido recusado: $atendido não é a cabeça do ramo $ramo_atendido da sessão" >&2
@@ -588,7 +588,7 @@ if [[ -z "$base" ]]; then
   for r in main master; do
     rc=0
     if [[ -n "$raiz_clone" ]]; then
-      jangada_git_do_dono -C "$raiz_clone" rev-parse --verify --quiet "refs/heads/$r" >/dev/null || rc=$?
+      jangada_raiz_ler "$raiz_clone" "$origem_dir" rev-parse --verify --quiet "refs/heads/$r" >/dev/null || rc=$?
     else
       origem_git rev-parse --verify --quiet "refs/heads/$r" >/dev/null || rc=$?
     fi
@@ -599,8 +599,10 @@ fi
 # No clone, a base é a da raiz: o ramo base do clone é do agente, que o move.
 base_sha=""
 if [[ -n "$raiz_clone" && -n "$base" ]]; then
-  base_sha="$(jangada_git_do_dono -C "$raiz_clone" rev-parse --verify --quiet "refs/heads/$base^{commit}")" \
-    || { echo "jangada-validar: a base $base não existe em $raiz_clone" >&2; exit 1; }
+  rc=0
+  base_sha="$(jangada_raiz_ler "$raiz_clone" "$origem_dir" rev-parse --verify --quiet "refs/heads/$base^{commit}")" || rc=$?
+  jangada_git_interrompido "$rc" && exit "$rc"
+  ((rc == 0)) || { echo "jangada-validar: a base $base não existe em $raiz_clone" >&2; exit 1; }
 elif [[ -n "$base" ]]; then
   rc=0
   base_sha="$(origem_git rev-parse --verify --quiet "$base^{commit}")" || rc=$?
@@ -617,16 +619,15 @@ cabeca="$(origem_git rev-parse --verify 'HEAD^{commit}')"
 espelhar() {
   # O agente pode ter trocado o alternates desde a primeira conferência.
   conferir_clone "$origem_dir"
-  local comum_base origem_base="" substituicoes trocas=()
+  local comum_base substituicoes trocas=()
   if [[ -n "$raiz_clone" ]]; then
-    comum_base="$(jangada_git_do_dono -C "$raiz_clone" rev-parse --path-format=absolute --git-common-dir)" || return 1
-    origem_base=dono
+    comum_base="$(jangada_raiz_ler "$raiz_clone" "$origem_dir" rev-parse --path-format=absolute --git-common-dir)" || return 1
   else
     comum_base="$(origem_git rev-parse --path-format=absolute --git-common-dir)" || return 1
   fi
   comum_base="$(realpath -e -- "$comum_base")" && espelho="$(jangada_espelho "$comum_base")" || return 1
   chave="$(printf '%s' "$rotulo" | sha256sum | cut -c1-16)"
-  if ! { { [[ -z "$base_sha" ]] || trazer "$comum_base" "$base_sha" base "$origem_base"; } && trazer "$comum" "$cabeca" cabeca; }; then
+  if ! { { [[ -z "$base_sha" ]] || trazer "$comum_base" "$base_sha" base; } && trazer "$comum" "$cabeca" cabeca; }; then
     if [[ -e "$comum_base/shallow" ]]; then
       echo "jangada-validar: ${raiz_clone:-$origem_dir} é um repositório raso, e a revisão precisa da história inteira: git -C ${raiz_clone:-$origem_dir} fetch --unshallow" >&2
     fi
@@ -647,12 +648,8 @@ espelhar() {
 # por causa do shallow sai com 0.
 trazer() {
   local ref="refs/jangada/$chave/$3"
-  if [[ "${4:-}" == dono ]]; then
-    espelho_git fetch -q --no-tags --upload-pack "$JANGADA_GIT_ENVIO" "$1" "+$2:$ref" || return 1
-  else
-    jangada_git_seguro -C "$origem_dir" --git-dir="$espelho" fetch -q --no-tags \
-      --upload-pack "$JANGADA_GIT_ENVIO" "$1" "+$2:$ref" || return 1
-  fi
+  jangada_raiz_ler "${raiz_clone:-$origem_dir}" "$origem_dir" --git-dir="$espelho" fetch -q --no-tags \
+    --upload-pack "$JANGADA_GIT_ENVIO" "$1" "+$2:$ref" || return "$?"
   [[ "$(espelho_git rev-parse --verify --quiet "$ref")" == "$2" ]]
 }
 if ! espelhar; then

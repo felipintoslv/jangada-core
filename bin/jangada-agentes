@@ -153,15 +153,22 @@ provedor_unico() {
 
 # O aviso da sessão S com a marca conferida contra o commit do ramo e o da base.
 aviso_unico() {
-  local copia="$JANGADA_ESTADO/revisoes/$1.json" raiz ramo base candidato="" base_sha=""
+  local copia="$JANGADA_ESTADO/revisoes/$1.json" raiz ramo base worktree candidato="" base_sha="" rc=0
   pode_ser_unica "$1" || return 0
   raiz="$(jq -r '.raiz // "" | tostring' "$copia" 2>/dev/null || true)"
   ramo="$(jq -r '.ramo // "" | tostring' "$copia" 2>/dev/null || true)"
   base="$(jq -r '.base // "" | tostring' "$copia" 2>/dev/null || true)"
+  worktree="$(jq -r '.worktree // "" | tostring' "$copia" 2>/dev/null || true)"
   if [[ "$ramo" =~ ^agente/[a-z0-9_][a-z0-9_-]*$ && "$raiz" == /* && -d "$raiz" && -n "$base" ]] \
      && jangada_alternates_regular "$raiz"; then
-    candidato="$(jangada_git_do_dono -C "$raiz" rev-parse --verify --quiet "$ramo^{commit}" 2>/dev/null || true)"
-    base_sha="$(jangada_git_do_dono -C "$raiz" rev-parse --verify --quiet "$base^{commit}" 2>/dev/null || true)"
+    candidato="$(jangada_raiz_ler "$raiz" "$worktree" --consulta rev-parse --verify --quiet "$ramo^{commit}")" || rc=$?
+    if ! jangada_git_interrompido "$rc"; then
+      base_sha="$(jangada_raiz_ler "$raiz" "$worktree" --consulta rev-parse --verify --quiet "$base^{commit}")" || rc=$?
+    fi
+    if jangada_git_interrompido "$rc"; then
+      echo "leitura não concluída em ${worktree:-$raiz}; situação de provedor único desconhecida"
+      return 0
+    fi
   fi
   provedor_unico aviso "$1" "$candidato" "$base_sha"
 }
@@ -1200,7 +1207,7 @@ previa() {
 
   # Último parecer feito fora do isolamento (revisoes/, oculta para o agente),
   # com a marca de aprovação conferida contra o commit atual do ramo.
-  local revisoes="$JANGADA_ESTADO/revisoes" validacao fora ramo_s raiz_s cabeca base_s v="" t="" b="" c="" l="" i=""
+  local revisoes="$JANGADA_ESTADO/revisoes" validacao fora ramo_s raiz_s cabeca base_s worktree_s arvore_atual="" base_atual="" leitura_rc=0 v="" t="" b="" c="" l="" i=""
   fora="$(mais_recente "$revisoes/validacao-$s-r")"
   if [[ -n "$fora" ]]; then
     echo ""
@@ -1210,16 +1217,23 @@ previa() {
     ramo_s="$(jq -r '.ramo // "" | tostring' "$revisoes/$s.json" 2>/dev/null || true)"
     raiz_s="$(jq -r '.raiz // "" | tostring' "$revisoes/$s.json" 2>/dev/null || true)"
     base_s="$(jq -r '.base // "" | tostring' "$revisoes/$s.json" 2>/dev/null || true)"
+    worktree_s="$(jq -r '.worktree // "" | tostring' "$revisoes/$s.json" 2>/dev/null || true)"
     cabeca=""
     [[ "$ramo_s" =~ ^agente/[a-z0-9_][a-z0-9_-]*$ && "$raiz_s" == /* && -d "$raiz_s" ]] \
       && jangada_alternates_regular "$raiz_s" \
-      && cabeca="$(jangada_git_do_dono -C "$raiz_s" rev-parse --verify --quiet "$ramo_s^{commit}" 2>/dev/null || true)"
+      && { cabeca="$(jangada_raiz_ler "$raiz_s" "$worktree_s" --consulta rev-parse --verify --quiet "$ramo_s^{commit}")" || leitura_rc=$?; }
     [[ -f "$revisoes/validacao-$s.aprovado" ]] \
       && IFS=$'\t' read -r c l i v t b < <(jq -r 'objects | [.candidate_sha, .limpo, .independent, .local_verified, .candidate_tree, .base_sha] | map(tostring) | @tsv' \
         "$revisoes/validacao-$s.aprovado" 2>/dev/null)
-    if [[ -n "$c" && "$c" == "$cabeca" ]] && { [[ "$v" != true ]] \
-       || [[ "$t" != "$(jangada_git_do_dono -C "$raiz_s" rev-parse --verify --quiet "$cabeca^{tree}" 2>/dev/null || true)" ]] \
-       || [[ -z "$base_s" || "$b" != "$(jangada_git_do_dono -C "$raiz_s" rev-parse --verify --quiet "$base_s^{commit}" 2>/dev/null || true)" ]]; }; then
+    if ! jangada_git_interrompido "$leitura_rc" && [[ -n "$c" && "$c" == "$cabeca" && "$v" == true ]]; then
+      arvore_atual="$(jangada_raiz_ler "$raiz_s" "$worktree_s" --consulta rev-parse --verify --quiet "$cabeca^{tree}")" || leitura_rc=$?
+      if ! jangada_git_interrompido "$leitura_rc" && [[ -n "$base_s" ]]; then
+        base_atual="$(jangada_raiz_ler "$raiz_s" "$worktree_s" --consulta rev-parse --verify --quiet "$base_s^{commit}")" || leitura_rc=$?
+      fi
+    fi
+    if jangada_git_interrompido "$leitura_rc"; then
+      echo "(leitura não concluída em ${worktree_s:-$raiz_s}; aprovação atual desconhecida)"
+    elif [[ -n "$c" && "$c" == "$cabeca" ]] && { [[ "$v" != true || "$t" != "$arvore_atual" || -z "$base_s" || "$b" != "$base_atual" ]]; }; then
       echo "(aprovação incompleta ou inválida para a árvore e a base atuais)"
     elif [[ -n "$c" && "$c" == "$cabeca" && "$l" == true && "$i" != true ]]; then
       echo "(autorrevisão do commit atual do ramo, ${c:0:12}: não vale como revisão independente)"
@@ -1252,15 +1266,15 @@ previa() {
 previa_integracao() {
   local s="$1" meta="$JANGADA_ESTADO/revisoes/$1.json"
   [[ "$s" =~ ^[A-Za-z0-9_.-]+$ && "$s" != . && "$s" != .. ]] || return 1
-  local raiz ramo base candidato base_sha resumo="" marca="{}" parecer="" local_estado="não informado" marca_atual=false unico="{}"
+  local raiz ramo base worktree candidato base_sha resumo="" marca="{}" parecer="" local_estado="não informado" marca_atual=false unico="{}"
   raiz="$(jq -er '.raiz' "$meta")" && ramo="$(jq -er '.ramo' "$meta")" \
-    && base="$(jq -er '.base' "$meta")" || return 1
+    && base="$(jq -er '.base' "$meta")" && worktree="$(jq -r '.worktree // ""' "$meta")" || return 1
   [[ "$raiz" == /* && "$ramo" =~ ^agente/[a-z0-9_][a-z0-9_-]*$ ]] || return 1
-  jangada_git_do_dono -C / check-ref-format --branch "$base" >/dev/null || return 1
+  jangada_git_seguro --pasta-mensagem "${worktree:-$raiz}" -C / check-ref-format --branch "$base" >/dev/null || return 1
   jangada_alternates_regular "$raiz" || { echo "$JANGADA_ALTERNATES_MOTIVO" >&2; return 1; }
-  candidato="$(jangada_git_do_dono -C "$raiz" rev-parse --verify "$ramo^{commit}")" \
-    && base_sha="$(jangada_git_do_dono -C "$raiz" rev-parse --verify "$base^{commit}")" || return 1
-  resumo="$(jangada_git_do_dono -c core.quotePath=false -C "$raiz" diff --no-renames --numstat "$base_sha" "$candidato" \
+  candidato="$(jangada_raiz_ler "$raiz" "$worktree" rev-parse --verify "$ramo^{commit}")" \
+    && base_sha="$(jangada_raiz_ler "$raiz" "$worktree" rev-parse --verify "$base^{commit}")" || return 1
+  resumo="$(jangada_raiz_ler "$raiz" "$worktree" -c core.quotePath=false diff --no-renames --numstat "$base_sha" "$candidato" \
     | while IFS=$'\t' read -r adicoes remocoes caminho; do
         if [[ "$adicoes" == - ]]; then
           printf '[binário] %s\n' "$caminho"

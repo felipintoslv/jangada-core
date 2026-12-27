@@ -682,6 +682,19 @@ jangada_git_consulta() (
   exit "$rc"
 )
 
+# Toda leitura da raiz tem prazo, mesmo quando o destino é um espelho protegido.
+# --no-optional-locks impede que uma consulta atualize o índice do dono.
+jangada_raiz_ler() {
+  local raiz="$1" pasta="${2:-$1}" executor=jangada_git_seguro rc=0
+  shift 2
+  if [[ "${1:-}" == --consulta ]]; then executor=jangada_git_consulta; shift; fi
+  "$executor" --pasta-mensagem "$pasta" --no-optional-locks -C "$raiz" "$@" || rc=$?
+  if jangada_git_interrompido "$rc"; then
+    echo "jangada: leitura não concluída em $pasta (código $rc)" >&2
+  fi
+  return "$rc"
+}
+
 # Ausência de ref pode ser opcional; prazo e interrupção nunca são ausência.
 jangada_git_interrompido() {
   case "$1" in 124|137|129|130|143) return 0 ;; *) return 1 ;; esac
@@ -1300,13 +1313,13 @@ _jangada_agy_worktree_da_raiz() {
   done
   for linha in "$raiz" "$worktree"; do
     if [[ "$linha" == "$raiz" ]]; then
-      topo="$(jangada_git_do_dono -C "$linha" rev-parse --show-toplevel 2>/dev/null)" || return 1
+      topo="$(jangada_raiz_ler "$linha" "$worktree" --consulta rev-parse --show-toplevel)" || return 1
     else
       topo="$(jangada_git_consulta -C "$linha" rev-parse --show-toplevel)" || return 1
     fi
     [[ "$(realpath -e -- "$topo" 2>/dev/null)" == "$linha" ]] || return 1
   done
-  comum_r="$(jangada_git_do_dono -C "$raiz" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  comum_r="$(jangada_raiz_ler "$raiz" "$worktree" --consulta rev-parse --path-format=absolute --git-common-dir)" || return 1
   comum_w="$(jangada_git_consulta -C "$worktree" rev-parse --path-format=absolute --git-common-dir)" || return 1
   comum_r="$(realpath -e -- "$comum_r" 2>/dev/null)" && comum_w="$(realpath -e -- "$comum_w" 2>/dev/null)" || return 1
   [[ "$comum_r" == "$comum_w" ]] || return 1
