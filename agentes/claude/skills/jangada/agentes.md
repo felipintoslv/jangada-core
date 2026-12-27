@@ -185,6 +185,13 @@ confiança dos hooks para fazer a barra funcionar.
 O Codex sempre exige isolamento, inclusive com `--sem-isolar` e
 `JANGADA_AGENTE_ISOLAR=0`. A chamada direta ao adaptador é recusada.
 
+Na sondagem MED-05 com Codex 0.180.0, `turn/start` devolveu o ID antes de
+`turn/started`; a interrupção imediata recebeu erro `-32600`. Espere o evento
+de início do mesmo turno antes de interromper. Conserve notificações que
+chegam antes da resposta RPC e confira os IDs da conversa e do turno ao
+esperar a conclusão. Com `on-request` e `workspace-write`, `printf` passou
+sem pedir aprovação: isso não demonstra ausência do canal de aprovação.
+
 Quatro pegadinhas do Codex econômico (`delegacao/codex.py`):
 
 - Quem chama o Codex de fora do isolamento (executor econômico,
@@ -886,6 +893,11 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   `verificacao` concorrente, modo `-p`, hooks, TUI com `ask_question`,
   `transcript.jsonl`, retomada e espera de permissão), rode manualmente a
   bateria repetível `testes/sondagem-agy.sh`.
+- Copiar só `contas/agy.json` para um estado temporário mantém os caminhos
+  originais das contas, mas `jangada_contas_agy` recusa esses caminhos: exige
+  a pasta padrão ou uma pasta dentro de `contas/` do estado daquela chamada.
+  A conferência ocorre antes do CLI, mesmo com `--conta` explícito. Registre
+  a lacuna; não copie login nem troque sua origem para contornar a recusa.
 - O seletor do `jangada-agente` oferece o padrão e os perfis, cada um com a
   descrição calculada entre parênteses. Os perfis de `agentes/perfis/`
   são quatro: `claude-codex.conf` e `codex-claude.conf`, com revisor de outro

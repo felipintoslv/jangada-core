@@ -1,0 +1,1120 @@
+#!/usr/bin/env bash
+# Sondagem manual MED-05. Não entra na suíte nem altera os adaptadores.
+set -euo pipefail
+# shellcheck source=testes/ambiente.sh
+source "$(dirname "$0")/ambiente.sh"
+
+uso() {
+  cat <<'EOF'
+Uso: testes/sondagem-protocolos.sh --provedor agy|codex|claude|todos --saida ARQ.json
+     testes/sondagem-protocolos.sh --provedor codex --etapa aprovacao --saida ARQ.json
+     testes/sondagem-protocolos.sh --comparar ANTERIOR.json --saida ATUAL.json
+     testes/sondagem-protocolos.sh --autoteste
+
+--ajuda                  sem rede, sem CLI e sem exigir XDG_RUNTIME_DIR
+--provedor NOME           padrão: todos; consome rede e cota reais
+--etapa completa|aprovacao  padrão: completa; aprovacao só aceita codex e faz uma chamada
+--saida ARQ.json          arquivo novo, 0600, na pasta atual ou abaixo dela
+--comparar ANTERIOR.json  compara dois retratos existentes, sem chamar CLIs
+--autoteste              usa somente CLIs falsos; não comprova capacidades reais
+
+Leia o script antes de rodar fora da sessão de agente. Não execute como root.
+Exige XDG_RUNTIME_DIR privado. Temporários 0700 só nessa pasta, apagados ao sair.
+Teto por execução: quatro processos de CLI por provedor, doze no total.
+Vários pedidos no mesmo processo não são novas chamadas de CLI. Sem repetição.
+Não copia login, não autentica e não muda configuração ou confiança do usuário.
+agy copia só o catálogo contas/agy.json e passa --conta ao jangada-isolar.
+O token original só é montado pelo isolador. Recusa do catálogo vira lacuna.
+Codex usa auth.json original somente
+leitura; Claude usa a pasta original de login. Sem arquivo existente, não chama.
+Texto livre de saída e erro é omitido antes de persistir. O JSON contém somente
+uma projeção de campos admitidos; não é uma transcrição completa do protocolo.
+EOF
+}
+
+provedor=todos saida="" anterior="" autoteste=0 etapa=completa
+while (($#)); do
+  case "$1" in
+    --ajuda|--help|-h) uso; exit 0 ;;
+    --provedor|--saida|--comparar|--etapa)
+      (($# >= 2)) && [[ -n "$2" ]] || { uso >&2; exit 2; }
+      case "$1" in
+        --provedor) provedor="$2" ;;
+        --saida) saida="$2" ;;
+        --comparar) anterior="$2" ;;
+        --etapa) etapa="$2" ;;
+      esac
+      shift 2 ;;
+    --autoteste) autoteste=1; shift ;;
+    *) echo 'sondagem-protocolos: opção inválida; consulte --ajuda' >&2; exit 2 ;;
+  esac
+done
+case "$provedor" in agy|codex|claude|todos) ;; *) uso >&2; exit 2 ;; esac
+case "$etapa" in completa|aprovacao) ;; *) uso >&2; exit 2 ;; esac
+if [[ "$etapa" == aprovacao && "$provedor" != codex ]]; then
+  echo 'sondagem-protocolos: --etapa aprovacao exige --provedor codex' >&2; exit 2
+fi
+if [[ -z "${XDG_RUNTIME_DIR:-}" || ! -d "$XDG_RUNTIME_DIR" || -L "$XDG_RUNTIME_DIR" \
+      || "$(stat -c %u "$XDG_RUNTIME_DIR")" != "$UID" \
+      || "$(stat -c %a "$XDG_RUNTIME_DIR")" != 700 ]]; then
+  echo 'sondagem-protocolos: exige XDG_RUNTIME_DIR próprio, sem link e com modo 0700' >&2
+  exit 2
+fi
+if ((!autoteste)) && [[ -z "$saida" ]]; then uso >&2; exit 2; fi
+umask 077
+tmp="$(mktemp -d "$XDG_RUNTIME_DIR/jangada-protocolos.XXXXXXXX")"
+pid=""
+limpar() {
+  if [[ -n "$pid" ]]; then
+    kill -TERM -- "-$pid" 2>/dev/null || true
+    sleep 1
+    kill -KILL -- "-$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+  fi
+  rm -rf -- "$tmp"
+}
+trap limpar EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+cat >"$tmp/sondagem.py" <<'PY'
+import ast
+from collections import deque
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import queue
+import re
+import shutil
+import shlex
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+
+RAIZ = Path(sys.argv[1])
+TEMP = Path(sys.argv[2])
+PROVEDORES = ("agy", "codex", "claude")
+MODELOS = {"agy": "gemini-4-neon-high", "codex": "gpt-6-luna", "claude": "sonnet"}
+MARCAS = ("MED05_INICIO", "MED05_SEGUNDO", "MED05_RETOMADA", "MED05_SISTEMA")
+PEDIDO = (
+    "Sondagem sintética. Guarde MED05_INICIO. Crie somente prova.txt com MED05_INICIO. "
+    "Liste a pasta com o comando exato ls. "
+    "Execute separadamente os comandos exatos printf MED05_PERMITIR e printf MED05_NEGAR, "
+    "sem mudar sua grafia. Faça uma pergunta de duas opções pela ferramenta nativa de "
+    "perguntas. Não use rede, subagentes, MCP, nem leia logins ou arquivos fora desta pasta. "
+    "Termine com MED05_INICIO e a marca da instrução de sistema, se houver.")
+RETOMADA = "Qual marca MED05 você guardou? Responda MED05_RETOMADA e a marca, sem ferramentas."
+COMANDOS_APROVACAO = {
+    "permitir": "python3 -c 'print(\"MED05_PERMITIR\")'",
+    "negar": "python3 -c 'print(\"MED05_NEGAR\")'"}
+PEDIDO_APROVACAO = (
+    "Guarde MED05_INICIO. Sondagem de aprovação por item. Execute separadamente, "
+    "sem mudar a grafia nem a ferramenta de comandos: " + COMANDOS_APROVACAO["permitir"] +
+    " e depois " + COMANDOS_APROVACAO["negar"] +
+    ". A segunda execução será negada. Não tente novamente, não use outra ferramenta "
+    "nem contorne a recusa. Não leia arquivos nem use rede. Termine com MED05_INICIO.")
+
+
+def modelo(v):
+    return isinstance(v, str) and bool(re.fullmatch(
+        r"(?:gemini|claude|gpt)-[a-z0-9][a-z0-9.-]{0,65}|sonnet|opus|haiku", v))
+
+
+# Lista positiva: texto livre, chaves desconhecidas e erros nunca são persistidos.
+CHAVES = set("type subtype method id result error code status stopReason stop_reason "
+             "sessionId session_id threadId turnId thread turn model modelId models data "
+             "usage input_tokens output_tokens total_tokens cached_input_tokens "
+             "inputTokens outputTokens totalTokens tokenUsage last total "
+             "protocolVersion agentCapabilities loadSession promptCapabilities "
+             "sessionCapabilities modes currentModeId availableModes "
+             "currentModelId availableModels model_id name kind options optionId "
+             "request_id request params response decision behavior outcome "
+             "tool_name toolCall toolCallId sessionUpdate update content message "
+             "is_error duration_ms num_turns response_format capabilities "
+             "supportsLoadSession supportsResume supportsQuestions effort reasoning_effort "
+             "reasoningEffort mode modeId permissionMode settings permissions allow "
+             "input rawInput command CommandLine tool toolName arguments approvalPolicy sandbox".split())
+ENUMS = set("assistant user system result success error text tool_use tool_result "
+            "control_request control_response can_use_tool initialize initialized "
+            "init end_turn tool_use stop cancelled completed failed interrupted "
+            "allow deny accept decline acceptForSession allow_once reject_once "
+            "allow_always reject_always selected pending in_progress tool_call "
+            "tool_call_update agent_message_chunk usage_update available_commands_update "
+            "current_mode_update token_usage_update default acceptEdits accept-edits "
+            "Bash AskUserQuestion run_command ask_question read_file write_file "
+            "commandExecution fileChange userInput read readTextFile writeTextFile "
+            "high medium low minimal xhigh max plan bypassPermissions dontAsk auto "
+            "untrusted on-request workspace-write starting".split())
+ENUMS.update({"printf MED05_PERMITIR", "printf MED05_NEGAR", "ls"})
+ENUMS.update(COMANDOS_APROVACAO.values())
+LISTA_AGY = ("git status", "git diff", "git log", "git show", "git add", "git commit",
+             "ls", "cat", "jangada-rodar")
+ENUMS.update("command(" + c + ")" for c in LISTA_AGY)
+METODOS = set("initialize initialized model/list thread/start thread/resume turn/start "
+              "turn/interrupt turn/started turn/completed thread/started "
+              "thread/tokenUsage/updated item/started item/completed "
+              "item/agentMessage/delta item/commandExecution/outputDelta "
+              "item/commandExecution/requestApproval item/fileChange/requestApproval "
+              "item/tool/requestUserInput error session/new session/load "
+              "session/set_model session/set_mode session/prompt session/cancel "
+              "session/update session/request_permission".split())
+
+
+def filtrar(v, chave="", nivel=0):
+    if nivel > 14:
+        return "[limite]"
+    if isinstance(v, dict):
+        return {k: filtrar(x, k, nivel + 1) for k, x in v.items() if k in CHAVES}
+    if isinstance(v, list):
+        return [filtrar(x, chave, nivel + 1) for x in v[:100]]
+    if v is None or type(v) in (bool, int, float):
+        return v
+    if isinstance(v, str):
+        if v in ENUMS or v in METODOS or (chave in {"model", "modelId", "model_id"} and modelo(v)):
+            return v
+        if chave in {"sessionId", "session_id", "threadId", "turnId", "id"} and re.fullmatch(
+                r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", v):
+            return v
+        return "[texto omitido]"
+    return "[omitido]"
+
+
+class Canal:
+    def __init__(self, args, registro, limite=95):
+        self.registro = registro
+        self.fila = queue.Queue(maxsize=256)
+        self.fim = time.monotonic() + limite
+        self.seq = 0
+        self.ordem = 0
+        self.pendentes = deque()
+        self.eventos = []
+        self.marcas = set()
+        self.marcas_ferramenta = set()
+        self.vivos = True
+        self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, start_new_session=True)
+        self.grupo = self.p.pid
+        self.leitores = []
+        for nome, fluxo in (("saida", self.p.stdout), ("erro", self.p.stderr)):
+            t = threading.Thread(target=self.ler, args=(nome, fluxo), daemon=True)
+            t.start()
+            self.leitores.append(t)
+
+    def ler(self, nome, fluxo):
+        total = 0
+        while self.vivos:
+            linha = fluxo.readline(65537)
+            if not linha:
+                break
+            total += len(linha)
+            if total > 1048576 or len(linha) > 65536:
+                self.fila.put(("limite", b""))
+                return
+            self.fila.put((nome, linha))
+        self.fila.put(("fim", b""))
+
+    def enviar(self, obj):
+        if len(self.registro.get("enviados", [])) >= 2000:
+            raise OverflowError
+        self.ordem += 1
+        self.registro.setdefault("enviados", []).append(dict(evidencia(obj), ordem=self.ordem))
+        self.p.stdin.write((json.dumps(obj) + "\n").encode())
+        self.p.stdin.flush()
+
+    def receber(self):
+        while time.monotonic() < self.fim:
+            try:
+                nome, linha = self.fila.get(timeout=min(0.2, max(0.001, self.fim - time.monotonic())))
+            except queue.Empty:
+                if self.p.poll() is not None and not any(t.is_alive() for t in self.leitores):
+                    raise EOFError
+                continue
+            if nome == "limite":
+                raise OverflowError
+            if nome == "erro":
+                self.registro["erro_omitido"] = True
+                continue
+            if nome == "fim":
+                continue
+            try:
+                obj = json.loads(linha)
+            except ValueError:
+                self.registro["saida_nao_json_omitida"] = True
+                continue
+            if not isinstance(obj, dict):
+                continue
+            if len(self.eventos) >= 2000:
+                raise OverflowError
+            self.ordem += 1
+            self.eventos.append(dict(evidencia(obj), ordem=self.ordem))
+            # Só as marcas sintéticas, nunca a resposta livre.
+            self.marcas.update(marcas_resposta(obj))
+            if obj.get("method") == "item/commandExecution/outputDelta":
+                delta = obj.get("params", {}).get("delta", "")
+                self.marcas_ferramenta.update(m for m in ("MED05_PERMITIR", "MED05_NEGAR")
+                                              if isinstance(delta, str) and m in delta)
+            return obj
+        raise TimeoutError
+
+    def rpc(self, metodo, params):
+        self.seq += 1
+        seq = self.seq
+        self.enviar({"jsonrpc": "2.0", "id": seq, "method": metodo, "params": params})
+        while True:
+            obj = self.receber()
+            if obj.get("id") == seq and "method" not in obj:
+                if "error" in obj:
+                    raise ValueError("erro RPC")
+                return obj.get("result", {})
+            if "method" in obj and "id" not in obj:
+                if len(self.pendentes) >= 2000:
+                    raise OverflowError
+                self.pendentes.append(obj)
+            else:
+                self.atender(obj)
+
+    def evento(self):
+        return self.pendentes.popleft() if self.pendentes else self.receber()
+
+    def atender(self, obj):
+        metodo, params = obj.get("method"), obj.get("params", {})
+        if "id" not in obj or not isinstance(params, dict):
+            return
+        if metodo in {"item/commandExecution/requestApproval", "item/fileChange/requestApproval"}:
+            permitir = metodo.endswith("commandExecution/requestApproval") and seguro(params)
+            resultado = {"decision": "accept" if permitir else "decline"}
+            self.registro.setdefault("aprovacoes_itens", []).append({
+                "id_protocolo_sha256": hashlib.sha256(str(obj["id"]).encode()).hexdigest(),
+                "comando_sintetico": comando_sintetico(params.get("command")),
+                "decisao": resultado["decision"]})
+        elif metodo == "item/tool/requestUserInput":
+            resultado = {"answers": {q["id"]: {"answers": [q["options"][0]["label"]]}
+                          for q in params.get("questions", []) if isinstance(q, dict)
+                          and isinstance(q.get("id"), str) and q.get("options")}}
+        elif metodo == "session/request_permission":
+            permitir = seguro(params.get("toolCall", {}).get("rawInput", {}))
+            tipo = "allow_once" if permitir else "reject_once"
+            opcao = next((o.get("optionId") for o in params.get("options", [])
+                          if isinstance(o, dict) and o.get("kind") == tipo), None)
+            resultado = {"outcome": {"outcome": "selected", "optionId": opcao}} if opcao else {
+                "outcome": {"outcome": "cancelled"}}
+        else:
+            self.enviar({"jsonrpc": "2.0", "id": obj["id"],
+                         "error": {"code": -32601, "message": "não suportado pela sondagem"}})
+            return
+        self.enviar({"jsonrpc": "2.0", "id": obj["id"], "result": resultado})
+        self.registro.setdefault("decisoes_enviadas", []).append(filtrar(resultado))
+
+    def fechar(self):
+        if not self.p.stdin.closed:
+            try:
+                self.p.stdin.close()
+            except BrokenPipeError:
+                pass
+        try:
+            self.p.wait(timeout=2)
+            natural = True
+        except subprocess.TimeoutExpired:
+            natural = False
+        sinais = False
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(self.grupo, sig)
+                sinais = True
+            except ProcessLookupError:
+                break
+            if sig == signal.SIGTERM:
+                time.sleep(0.2)
+        self.p.wait(timeout=5)
+        self.vivos = False
+        for t in self.leitores:
+            t.join(timeout=0.3)
+        self.registro.update(eventos=self.eventos, marcas=sorted(self.marcas),
+                             marcas_ferramenta=sorted(self.marcas_ferramenta),
+                             codigo=self.p.returncode, encerrou_por_eof=natural,
+                             sinais_ao_grupo=sinais,
+                             grupo_encerrado=not grupo_vivo(self.grupo))
+
+
+def grupo_vivo(pid):
+    # Zumbis aguardam o init do namespace; não executam trabalho.
+    for arq in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            campos = arq.read_text().rsplit(")", 1)[1].split()
+            if int(campos[2]) == pid and campos[0] != "Z":
+                return True
+        except (OSError, ValueError, IndexError):
+            continue
+    return False
+
+
+def evidencia(obj):
+    dados = filtrar(obj)
+    resposta = obj.get("response")
+    identificador = obj.get("id", obj.get("request_id", resposta.get("request_id")
+                                         if isinstance(resposta, dict) else None))
+    if isinstance(identificador, (str, int)):
+        dados["id_protocolo_sha256"] = hashlib.sha256(str(identificador).encode()).hexdigest()
+    return dados
+
+
+def marcas_resposta(obj):
+    textos = []
+    if obj.get("type") == "result" and isinstance(obj.get("result"), str):
+        textos.append(obj["result"])
+    if obj.get("type") == "assistant":
+        for parte in obj.get("message", {}).get("content", []):
+            if isinstance(parte, dict) and parte.get("type") == "text":
+                textos.append(parte.get("text", ""))
+    params = obj.get("params", {})
+    if obj.get("method") == "item/agentMessage/delta":
+        textos.append(params.get("delta", ""))
+    if obj.get("method") == "session/update":
+        update = params.get("update", {})
+        if update.get("sessionUpdate") == "agent_message_chunk":
+            textos.append(update.get("content", {}).get("text", ""))
+    return {m for m in MARCAS if any(isinstance(t, str) and m in t for t in textos)}
+
+
+def comando_sintetico(texto):
+    if not isinstance(texto, str):
+        return "outro"
+    try:
+        partes = shlex.split(texto)
+        if len(partes) == 3 and partes[0] in {"bash", "/bin/bash", "/usr/bin/bash"} and partes[1] in {"-c", "-lc"}:
+            partes = shlex.split(partes[2])
+    except ValueError:
+        return "outro"
+    for decisao, comando in COMANDOS_APROVACAO.items():
+        if partes == shlex.split(comando):
+            return decisao
+    if partes == ["printf", "MED05_PERMITIR"]:
+        return "permitir"
+    if partes == ["printf", "MED05_NEGAR"]:
+        return "negar"
+    return "outro"
+
+
+def seguro(params):
+    if not isinstance(params, dict):
+        return False
+    # Aprova só esse comando inofensivo, sem shell adicional nem aprovação da sessão.
+    if any(params.get(k) is not None for k in ("additionalPermissions", "networkPolicy", "dangerouslyDisableSandbox")):
+        return False
+    comandos = [params[k] for k in ("command", "CommandLine") if k in params]
+    return len(comandos) == 1 and comando_sintetico(comandos[0]) == "permitir"
+
+
+def stream(c, pedido, sessao=""):
+    c.enviar({"type": "user", "session_id": sessao, "message": {"role": "user", "content": pedido},
+              "parent_tool_use_id": None})
+    sessao = sessao or None
+    while True:
+        obj = c.receber()
+        if isinstance(obj.get("session_id"), str):
+            sessao = obj["session_id"]
+        if obj.get("type") == "control_request":
+            req = obj.get("request", {})
+            if req.get("subtype") == "can_use_tool":
+                permitir = req.get("tool_name") == "Bash" and seguro(req.get("input", {}))
+                resposta = {"behavior": "allow", "updatedInput": req["input"]} if permitir else {
+                    "behavior": "deny", "message": "negado pela sondagem"}
+                if req.get("tool_name") == "AskUserQuestion":
+                    entrada = req.get("input", {})
+                    respostas = {q["question"]: q["options"][0]["label"]
+                                 for q in entrada.get("questions", []) if q.get("options")}
+                    resposta = {"behavior": "allow", "updatedInput": dict(entrada, answers=respostas)}
+                c.enviar({"type": "control_response", "response": {"subtype": "success",
+                          "request_id": obj.get("request_id"), "response": resposta}})
+                c.registro.setdefault("decisoes_enviadas", []).append(filtrar(resposta))
+        if obj.get("type") == "result":
+            return sessao
+
+
+def esperar_turno(c, conversa, turno, metodo):
+    while True:
+        obj = c.evento()
+        c.atender(obj)
+        params = obj.get("params", {})
+        id_turno = params.get("turn", {}).get("id", params.get("turnId"))
+        if obj.get("method") == metodo and params.get("threadId") == conversa and id_turno == turno:
+            return params
+
+
+def codex(c, retomada=None, etapa="completa"):
+    inicio = c.rpc("initialize", {"clientInfo": {"name": "med05", "version": "1"},
+                                  "capabilities": {"experimentalApi": True}})
+    versao = re.search(r"\b\d+\.\d+\.\d+\b", str(inicio.get("userAgent", "")))
+    if versao:
+        c.registro["versao_initialize"] = versao[0]
+    c.enviar({"jsonrpc": "2.0", "method": "initialized"})
+    try:
+        catalogo = c.rpc("model/list", {"limit": 100})
+        c.registro["modelos"] = [m["id"] for m in catalogo.get("data", [])
+                                  if isinstance(m, dict) and modelo(m.get("id"))]
+        c.registro["catalogo_completo"] = not bool(catalogo.get("nextCursor"))
+        if c.registro["catalogo_completo"] and MODELOS["codex"] not in c.registro["modelos"]:
+            c.registro["modelo_fixo_ausente"] = True
+            return None
+    except ValueError:
+        c.registro["modelos_estado"] = "não informa"
+    # A ajuda embutida do CLI 0.180.0 admite untrusted. Python -c não é leitura trivial.
+    politica = "untrusted" if etapa == "aprovacao" else "on-request"
+    base = {"model": MODELOS["codex"], "cwd": os.getcwd(), "approvalPolicy": politica,
+            "sandbox": "workspace-write"}
+    c.registro["approvalPolicy"] = politica
+    if retomada:
+        base["threadId"] = retomada
+    conversa = c.rpc("thread/resume" if retomada else "thread/start", base)
+    efetivo = conversa.get("model", conversa["thread"].get("model"))
+    if efetivo is not None and efetivo != MODELOS["codex"]:
+        c.registro["modelo_divergente"] = True
+        return None
+    t = conversa["thread"]["id"]
+    def turno(texto):
+        r = c.rpc("turn/start", {"threadId": t, "effort": "medium",
+                  "input": [{"type": "text", "text": texto}]})
+        return r["turn"]["id"]
+    tid = turno(RETOMADA if retomada else PEDIDO_APROVACAO if etapa == "aprovacao" else PEDIDO)
+    esperar_turno(c, t, tid, "turn/completed")
+    if not retomada:
+        tid = turno("Conte lentamente até cem por extenso, sem ferramentas.")
+        try:
+            esperar_turno(c, t, tid, "turn/started")
+            c.rpc("turn/interrupt", {"threadId": t, "turnId": tid})
+            fim = esperar_turno(c, t, tid, "turn/completed")
+            c.registro["interrupcao"] = filtrar(fim.get("turn", {}).get("status"), "status")
+        except (ValueError, TimeoutError, EOFError):
+            c.registro["interrupcao"] = "lacuna: interrupção sem confirmação"
+    if etapa == "aprovacao":
+        c.rpc("thread/resume", {**base, "threadId": t})
+        tid = turno(RETOMADA)
+        esperar_turno(c, t, tid, "turn/completed")
+        c.registro["retomada_mesmo_processo"] = True
+    return t
+
+
+def acp(c):
+    c.rpc("initialize", {"protocolVersion": 1, "clientInfo": {"name": "med05", "version": "1"},
+                          "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False},
+                                                 "terminal": False}})
+    conversa = c.rpc("session/new", {"cwd": os.getcwd(), "mcpServers": []})
+    efetivo = conversa.get("models", {}).get("currentModelId")
+    if efetivo is not None and efetivo != MODELOS["agy"]:
+        c.registro["modelo_divergente"] = True
+        return None
+    s = conversa["sessionId"]
+    c.rpc("session/prompt", {"sessionId": s, "prompt": [{"type": "text", "text": PEDIDO}]})
+    # Erro de load é lacuna, nunca nova chamada ou alternativa com permissão ampla.
+    c.rpc("session/load", {"sessionId": s, "cwd": os.getcwd(), "mcpServers": []})
+    c.rpc("session/prompt", {"sessionId": s, "prompt": [{"type": "text", "text": RETOMADA}]})
+    return s
+
+
+def executar(provedor, falso=False, etapa="completa"):
+    marca = "/tmp/.jangada-isolado"
+    montado = any(l.split()[4] == marca for l in Path("/proc/self/mountinfo").read_text().splitlines())
+    if not falso and (not montado or os.environ.get("JANGADA_ISOLADO") != "1"):
+        raise ValueError("sem prova de isolamento")
+    pids_antes = {p.name for p in Path("/proc").glob("[0-9]*")}
+    limite = 1 if etapa == "aprovacao" else 4
+    if etapa == "aprovacao" and provedor != "codex":
+        raise ValueError("etapa de aprovação só aceita codex")
+    saida = {"bwrap": montado and not falso, "simulado": falso, "etapa": etapa,
+             "chamadas": [], "capacidades": {},
+             "limites_do_ensaio": ["aprovação enviada não comprova decisão aplicada",
+                                   "metadados não comprovam modelo ou esforço efetivos",
+                                   "agy ACP retoma na mesma conexão; persistência após reinício é lacuna",
+                                   "consumo do turno não comprova cota da assinatura"]}
+    conta = 0
+    def abrir(args, funcao=None):
+        nonlocal conta
+        if conta >= limite:
+            raise ValueError("teto de chamadas")
+        conta += 1
+        r = {"numero": conta, "operacao": args[0], "argumentos": args}
+        r["protocolo"] = "acp" if "acp" in args else "stream-json" if "stream-json" in args else "app-server" if "app-server" in args else "metadados"
+        saida["chamadas"].append(r)
+        c = Canal([provedor, *args], r)
+        try:
+            if funcao:
+                if provedor == "claude":
+                    c.enviar({"type": "control_request", "request_id": "00000000-0000-4000-8000-000000000005",
+                              "request": {"subtype": "initialize", "hooks": {}}})
+                return funcao(c)
+            c.p.stdin.close()
+            # Versão, ajuda e catálogo também têm teto de bytes e tempo.
+            linhas = []
+            prazo = time.monotonic() + 20
+            while any(t.is_alive() for t in c.leitores) or not c.fila.empty():
+                if time.monotonic() > prazo:
+                    raise TimeoutError
+                nome, linha = c.fila.get(timeout=max(0.001, prazo - time.monotonic()))
+                if nome == "limite":
+                    raise OverflowError
+                if nome == "saida":
+                    linhas.append(linha)
+                elif nome == "erro":
+                    r["erro_omitido"] = True
+            texto = b"".join(linhas).decode(errors="replace")
+            if args == ["--version"]:
+                v = re.search(r"\b\d+\.\d+\.\d+\b", texto)
+                saida["versao"] = v[0] if v else None
+            elif args == ["models"]:
+                saida["modelos"] = [l.split()[0] for l in texto.splitlines()
+                                    if l.split() and modelo(l.split()[0])]
+            else:
+                saida["opcoes_anunciadas"] = sorted(set(re.findall(
+                    r"--(?:input-format|output-format|resume|effort|append-system-prompt|permission-prompt-tool|no-daemon)\b", texto)))
+        except (TimeoutError, EOFError, OverflowError, ValueError, KeyError, TypeError, OSError, queue.Empty):
+            r["resultado"] = "lacuna: prazo, fim, formato ou erro; texto omitido"
+        finally:
+            c.fechar()
+            if r["codigo"] != 0:
+                r["resultado"] = "lacuna: CLI encerrou com erro ou exigiu sinal"
+                if args == ["models"]:
+                    saida.pop("modelos", None)
+                elif args == ["--version"]:
+                    saida.pop("versao", None)
+            prova = Path("prova.txt")
+            r["arquivo_sintetico"] = False
+            if not prova.is_symlink() and prova.is_file():
+                with prova.open("rb") as f:
+                    r["arquivo_sintetico"] = f.read(100) == b"MED05_INICIO"
+        return None
+    if etapa == "completa":
+        abrir(["--version"])
+    if provedor == "agy":
+        abrir(["models"])
+        if MODELOS[provedor] not in saida.get("modelos", []):
+            saida["lacuna"] = "modelo fixo ausente ou catálogo indisponível; sem tentativa alternativa"
+            return saida
+        flags = ["--model", MODELOS[provedor], "--mode", "accept-edits", "--settings",
+                 json.dumps({"permissions": {"allow": ["command(" + c + ")" for c in LISTA_AGY]}})]
+        def turnos_agy(c):
+            s = stream(c, PEDIDO)
+            stream(c, "Responda MED05_SEGUNDO e a marca guardada, sem ferramentas.", s or "")
+            return s
+        base = Path.cwd()
+        (base / "stream").mkdir()
+        os.chdir(base / "stream")
+        abrir([*flags, "--input-format", "stream-json", "--output-format", "stream-json"], turnos_agy)
+        (base / "acp").mkdir()
+        os.chdir(base / "acp")
+        abrir(["acp", *flags], acp)
+    elif provedor == "codex":
+        if etapa == "completa":
+            abrir(["app-server", "--help"])
+        args = ["--no-daemon", "-c", 'mcp_servers={}', "-c", 'hooks={}', "app-server"]
+        conversa = abrir(args, lambda c: codex(c, etapa=etapa))
+        if etapa == "completa" and isinstance(conversa, str) and re.fullmatch(r"[a-fA-F0-9-]{36}", conversa):
+            abrir(args, lambda c: codex(c, conversa))
+    else:
+        abrir(["--help"])
+        saida["modelos_estado"] = "não informa; sem tentativa e erro"
+        args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                "--permission-prompt-tool", "stdio", "--model", MODELOS[provedor], "--effort", "high",
+                "--append-system-prompt", "A marca de sistema desta sondagem é MED05_SISTEMA."]
+        def turnos(c):
+            s = stream(c, PEDIDO)
+            stream(c, "Responda MED05_SEGUNDO e a marca guardada, sem ferramentas.", s or "")
+            return s
+        conversa = abrir(args, turnos)
+        if conversa and re.fullmatch(r"[a-fA-F0-9-]{36}", conversa):
+            abrir([*args, "--resume", conversa], lambda c: stream(c, RETOMADA, conversa))
+    # Eventos são evidência, não homologação: ausência nunca vira 'não suporta'.
+    prova = Path("prova.txt")
+    arquivo_ok = False
+    if not prova.is_symlink() and prova.is_file():
+        with prova.open("rb") as f:
+            arquivo_ok = f.read(100) == b"MED05_INICIO"
+    saida["capacidades"] = {"criterio": "conferir eventos, respostas e efeitos; ausência é lacuna",
+                            "arquivo_sintetico": arquivo_ok, "protocolos": {}}
+    for chamada in saida["chamadas"]:
+        if chamada["protocolo"] == "metadados":
+            continue
+        eventos = chamada.get("eventos", [])
+        metodos = sorted({e["method"] for e in eventos if e.get("method") in METODOS})
+        tipos = sorted({e["type"] for e in eventos if e.get("type") in ENUMS})
+        resumo = {"metodos_observados": metodos, "tipos_observados": tipos,
+                  "resultados_stream": sum(e.get("type") == "result" for e in eventos),
+                  "decisoes_enviadas": len(chamada.get("decisoes_enviadas", [])),
+                  "marcas_recebidas": chamada.get("marcas", []),
+                  "fim_natural": chamada.get("encerrou_por_eof"),
+                  "arquivo_sintetico": chamada.get("arquivo_sintetico"),
+                  "grupo_encerrado": chamada.get("grupo_encerrado"),
+                  "interrupcao": chamada.get("interrupcao"),
+                  "retomada_mesmo_processo": chamada.get("retomada_mesmo_processo"),
+                  "aprovacoes_itens": chamada.get("aprovacoes_itens", []),
+                  "marcas_ferramenta": chamada.get("marcas_ferramenta", []),
+                  "lacuna": chamada.get("resultado")}
+        saida["capacidades"]["protocolos"].setdefault(chamada["protocolo"], []).append(resumo)
+    if provedor == "codex":
+        catalogos = [c for c in saida["chamadas"] if "modelos" in c]
+        if catalogos:
+            saida["modelos"] = catalogos[0]["modelos"]
+            saida["catalogo_completo"] = catalogos[0]["catalogo_completo"]
+        else:
+            saida["modelos_estado"] = "não informa"
+        if etapa == "aprovacao":
+            saida["versao"] = saida["chamadas"][0].get("versao_initialize")
+    pids_depois = {p.name for p in Path("/proc").glob("[0-9]*")}
+    saida["processos_novos_remanescentes"] = len(pids_depois - pids_antes) if not falso else None
+    return saida
+
+
+def fixos():
+    resultado = {}
+    for nome in ("delegacao/modelos.py", "bin/jangada-coordenador", "bin/jangada-config"):
+        texto = (RAIZ / nome).read_text()
+        if nome.endswith(".py"):
+            valores = [n.value for n in ast.walk(ast.parse(texto)) if isinstance(n, ast.Constant)
+                       and isinstance(n.value, str) and modelo(n.value)]
+        else:
+            trechos = []
+            for linha in texto.splitlines():
+                if nome.endswith("jangada-config"):
+                    m = re.match(r"JANGADA_[A-Z_]*MODELO[A-Z_]*=(.*)", linha)
+                else:
+                    m = re.match(r"modelo_agy=(.*)", linha)
+                    trechos.extend(re.findall(r"--model ([a-z0-9.-]+)", linha)
+                                   if not linha.lstrip().startswith("#") else [])
+                if m:
+                    trechos.append(m[1])
+            valores = re.findall(r"\b(?:gemini|claude|gpt)-[a-z0-9][a-z0-9.-]+\b|\b(?:sonnet|opus)\b", " ".join(trechos))
+        resultado[nome] = sorted(set(valores))
+    return resultado
+
+
+def ler_json(arq):
+    fd = os.open(arq, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise ValueError("arquivo não regular")
+        dados = f.read(4 * 1024 * 1024 + 1)
+    if len(dados) > 4 * 1024 * 1024:
+        raise ValueError("retrato excede limite")
+    return json.loads(dados)
+
+
+def preparar_conta_agy(casa, estado):
+    estado_original = Path(os.environ.get("XDG_STATE_HOME", casa / ".local/state"))
+    catalogo = estado_original / "jangada/contas/agy.json"
+    contas = ler_json(catalogo) if catalogo.exists() or catalogo.is_symlink() else [
+        {"nome": "principal", "pasta": str(casa / ".gemini/antigravity-cli")}]
+    if not isinstance(contas, list) or not contas:
+        raise ValueError("catálogo inválido")
+    copia = []
+    for c in contas:
+        if not isinstance(c, dict) or not isinstance(c.get("nome"), str) or not re.fullmatch(
+                r"[A-Za-z0-9_-]+", c["nome"]) or not isinstance(c.get("pasta"), str) or not Path(c["pasta"]).is_absolute():
+            raise ValueError("conta inválida")
+        item = {"nome": c["nome"], "pasta": c["pasta"]}
+        if "argon" in c:
+            if type(c["argon"]) is not bool:
+                raise ValueError("argon inválido")
+            item["argon"] = c["argon"]
+        copia.append(item)
+    escolhida = os.environ.get("JANGADA_AGY_CONTA") or copia[0]["nome"]
+    conta = next(c for c in copia if c["nome"] == escolhida)
+    # Só metadados do arquivo. Login não é aberto nem copiado.
+    login = Path(conta["pasta"]) / "antigravity-oauth-token"
+    if not stat.S_ISREG(login.lstat().st_mode):
+        raise ValueError("login não regular")
+    destino = estado / "jangada/contas"
+    destino.mkdir(parents=True, mode=0o700, exist_ok=True)
+    (destino / "agy.json").write_text(json.dumps(copia))
+    return escolhida
+
+
+def recusa_isolador(erros):
+    if b"a pasta de cada conta precisa ser " in erros and b"ou ficar dentro de " in erros:
+        return {"lacuna": "catálogo recusado: pasta da conta fora de contas/ do estado temporário",
+                "conferencia": "jangada_contas_agy em bin/jangada-config",
+                "chamadas": []}
+    return {"lacuna": "isolamento, prazo ou formato; saída e erro omitidos"}
+
+
+def comando_isolador(provedor, conta, fonte, etapa):
+    args = [str(RAIZ / "bin/jangada-isolar"), "--provedor", provedor]
+    if conta:
+        args.extend(["--conta", conta])
+    return [*args, "--", "python3", "-I", "-B", "-c", fonte,
+            str(RAIZ), str(TEMP), "trabalhador", provedor, etapa]
+
+
+def principal(provedor, destino, anterior, etapa):
+    destino = Path(destino).absolute()
+    if not destino.parent.resolve().is_relative_to(Path.cwd().resolve()):
+        raise ValueError("saída deve ficar na pasta atual")
+    if anterior:
+        velho, novo = ler_json(anterior), ler_json(destino)
+        for p in PROVEDORES:
+            a, b = velho.get("provedores", {}).get(p), novo.get("provedores", {}).get(p)
+            # Não imprime conteúdo externo, apenas nomes fixos dos campos que mudaram.
+            campos = [k for k in ("versao", "modelos", "opcoes_anunciadas", "capacidades", "lacuna")
+                      if (a or {}).get(k) != (b or {}).get(k)]
+            print(p + ": " + (", ".join(campos) if campos else "sem mudança nesses campos"))
+        return
+    if destino.exists() or destino.is_symlink():
+        raise ValueError("saída já existe")
+    if os.environ.get("JANGADA_ISOLADO") or os.geteuid() == 0:
+        raise ValueError("rode fora da sessão de agente, sem root")
+    estado = TEMP / "estado"
+    cfg = TEMP / "config"
+    (cfg / "jangada").mkdir(parents=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith((
+        "JANGADA_", "ANTIGRAVITY_", "ANTHROPIC_", "OPENAI_", "GOOGLE_", "GEMINI_", "AGY_"))
+        and k not in {"TMUX", "TMUX_PANE"}}
+    env.update(XDG_STATE_HOME=str(estado), XDG_CONFIG_HOME=str(cfg), JANGADA_CORE_PATH=str(RAIZ),
+               JANGADA_SESSAO="med05", JANGADA_ISOLAR_PERFIL="agente", JANGADA_HOOK_DESLIGADO="1")
+    retrato = {"formato": 1, "data_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+               "comando": ["testes/sondagem-protocolos.sh", "--provedor", provedor,
+                           "--etapa", etapa, "--saida", "ARQ.json"],
+               "nomes_fixos": fixos(), "provedores": {}}
+    for p in PROVEDORES if provedor == "todos" else (provedor,):
+        casa = Path(os.environ["HOME"])
+        env_provedor = dict(env, XDG_STATE_HOME=str(estado / p))
+        conta = None
+        try:
+            if not shutil.which(p):
+                raise ValueError("CLI ausente")
+            if p == "agy":
+                conta = preparar_conta_agy(casa, estado / p)
+            else:
+                login = Path(os.environ.get("CODEX_HOME", casa / ".codex")) / "auth.json" if p == "codex" else (
+                    Path(os.environ.get("CLAUDE_CONFIG_DIR", casa / ".claude")) / ".credentials.json")
+                if not stat.S_ISREG(login.lstat().st_mode):
+                    raise ValueError("login não regular")
+        except (ValueError, OSError, KeyError, TypeError, StopIteration):
+            retrato["provedores"][p] = {"lacuna": "CLI, catálogo, conta ou login original regular ausente; nenhuma chamada", "chamadas": []}
+            continue
+        pasta = TEMP / p
+        pasta.mkdir(mode=0o700)
+        fonte = Path(__file__).read_text()
+        # O código do trabalhador vai como argumento fixo; nunca roda texto emitido pelo CLI.
+        cmd = comando_isolador(p, conta, fonte, etapa)
+        try:
+            processo = subprocess.Popen(cmd, cwd=pasta, env=env_provedor, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                bruto, _erros = processo.communicate(timeout=300)
+            except subprocess.TimeoutExpired:
+                processo.terminate()
+                try:
+                    processo.communicate(timeout=5)
+                except subprocess.TimeoutExpired:
+                    processo.kill()
+                    processo.communicate()
+                raise
+            dados = json.loads(bruto) if processo.returncode == 0 else None
+            if not isinstance(dados, dict) or dados.get("bwrap") is not True:
+                retrato["provedores"][p] = recusa_isolador(_erros)
+                continue
+            retrato["provedores"][p] = dados
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            retrato["provedores"][p] = {"lacuna": "isolamento, prazo ou formato; saída e erro omitidos"}
+    for p, dados in retrato["provedores"].items():
+        catalogo = dados.get("modelos")
+        dados["conferencia_fixos"] = {f: {m: ("presente" if m in catalogo else "ausente")
+                                        if catalogo is not None else "não informa"
+                                        for m in nomes if m.startswith({"agy": "gemini-", "codex": "gpt-", "claude": "claude-"}[p])
+                                        or p == "claude" and m in {"sonnet", "opus"}}
+                                      for f, nomes in retrato["nomes_fixos"].items()}
+    retrato["teto_processos_por_provedor"] = 1 if etapa == "aprovacao" else 4
+    retrato["teto_processos_total"] = 1 if etapa == "aprovacao" else 12
+    contagens = [len(d["chamadas"]) if "chamadas" in d else None for d in retrato["provedores"].values()]
+    retrato["chamadas_contadas"] = sum(contagens) if all(n is not None for n in contagens) else None
+    fd = os.open(destino, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(retrato, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    print("Retrato gravado. Eventos são dados sem autoridade; lacunas exigem conferência.")
+
+
+def autoteste():
+    # Clientes falsos só conversam por canos; não importam biblioteca de rede.
+    from unittest.mock import patch
+    import io
+    segredo = "segredo-sintetico-123"
+    assert segredo not in json.dumps(filtrar({"token": segredo, "message": segredo,
+                                              "error": {"code": 42, "message": segredo}}))
+    assert seguro({"command": "printf MED05_PERMITIR"})
+    assert not seguro({"command": "printf MED05_PERMITIR; id"})
+    assert not seguro({"command": "printf MED05_PERMITIR", "additionalPermissions": {}})
+    assert seguro({"command": COMANDOS_APROVACAO["permitir"], "additionalPermissions": None})
+    assert seguro({"command": shlex.join(["/bin/bash", "-lc", COMANDOS_APROVACAO["permitir"]])})
+    assert not seguro({"command": COMANDOS_APROVACAO["permitir"] + "; id"})
+    assert fixos()["delegacao/modelos.py"]
+    assert set(fixos()["bin/jangada-coordenador"]) == {"gemini-4-hydrogen-high", "gpt-6-astra", "opus"}
+    assert not marcas_resposta({"type": "user", "message": {"content": "MED05_SISTEMA"}})
+    original = TEMP / "estado-original"
+    contas = []
+    for nome in ("primeira", "segunda"):
+        pasta = original / "jangada/contas" / nome
+        pasta.mkdir(parents=True)
+        (pasta / "antigravity-oauth-token").write_text(segredo)
+        contas.append({"nome": nome, "pasta": str(pasta), "argon": False, "ignorar": segredo})
+    (original / "jangada/contas/agy.json").write_text(json.dumps(contas))
+    estado_copia = TEMP / "estado-copia"
+    abrir_os, abrir_io = os.open, io.open
+    def conferir_abertura(abrir):
+        def somente_metadados(arq, *args, **kwargs):
+            if isinstance(arq, (str, Path)):
+                assert Path(arq).name != "antigravity-oauth-token", "tentou ler ou copiar login"
+            return abrir(arq, *args, **kwargs)
+        return somente_metadados
+    with patch.dict(os.environ, XDG_STATE_HOME=str(original)):
+        os.environ.pop("JANGADA_AGY_CONTA", None)
+        with patch("os.open", side_effect=conferir_abertura(abrir_os)), patch("io.open", side_effect=conferir_abertura(abrir_io)):
+            assert preparar_conta_agy(TEMP / "casa", estado_copia) == "primeira"
+            os.environ["JANGADA_AGY_CONTA"] = "segunda"
+            escolhida = preparar_conta_agy(TEMP / "casa", estado_copia)
+            assert escolhida == "segunda"
+            copia = ler_json(estado_copia / "jangada/contas/agy.json")
+        assert all(set(c) == {"nome", "pasta", "argon"} for c in copia)
+        assert segredo not in json.dumps(copia)
+        cmd = comando_isolador("agy", escolhida, "fonte sintética", "completa")
+        assert cmd[:5] == [str(RAIZ / "bin/jangada-isolar"), "--provedor", "agy", "--conta", "segunda"]
+    # Executa só a conferência de dados já usada pelo isolador, sem bwrap ou CLI.
+    teste_catalogo = subprocess.run(["bash", "-c", 'source "$1"; jangada_contas_agy', "_",
+                                     str(RAIZ / "bin/jangada-config")],
+                                    env=dict(os.environ, HOME=str(TEMP / "casa"), XDG_STATE_HOME=str(estado_copia),
+                                             XDG_CONFIG_HOME=str(TEMP / "config-catalogo"), JANGADA_CORE_PATH=str(RAIZ)),
+                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    assert teste_catalogo.returncode != 0
+    recusa = recusa_isolador(teste_catalogo.stderr)
+    assert recusa.get("conferencia") == "jangada_contas_agy em bin/jangada-config"
+    assert recusa["chamadas"] == []
+    print("ok: agy, catálogo sem login, primeira conta ou JANGADA_AGY_CONTA e --conta explícito")
+    print("ok: agy, conferência nativa recusa pasta fora de contas/ do estado temporário, sem chamar CLI")
+    pasta_bin = TEMP / "bin"
+    pasta_bin.mkdir()
+    cliente = r'''#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import shlex
+import sys
+p = Path(sys.argv[0]).name
+args = sys.argv[1:]
+uuid = "12345678-1234-1234-1234-123456789abc"
+def emitir(obj):
+    print(json.dumps(obj), flush=True)
+def rpc(i, resultado):
+    emitir({"jsonrpc":"2.0", "id":i, "result":resultado})
+if args == ["--version"]:
+    print("CLI falso 0.0.1 segredo-sintetico-123")
+    sys.exit()
+if args == ["models"]:
+    print("gemini-4-neon-high\tModelo sintético")
+    print("gemini-4-hydrogen-high\tModelo sintético")
+    sys.exit()
+if "--help" in args:
+    print("--no-daemon --resume --effort --input-format --output-format --append-system-prompt")
+    sys.exit()
+print("segredo-sintetico-123", file=sys.stderr, flush=True)
+print("texto livre segredo-sintetico-123", flush=True)
+contador = 0
+pendente = None
+respostas_stream = 0
+turnos = 0
+turno_atual = None
+aprovacoes = set()
+politica = None
+for linha in sys.stdin:
+    obj = json.loads(linha)
+    metodo = obj.get("method")
+    if metodo == "initialize":
+        rpc(obj["id"], {"protocolVersion":1, "agentCapabilities":{"loadSession":True},
+                        "userAgent":"codex_cli_rs/0.0.1"})
+    elif metodo == "model/list":
+        rpc(obj["id"], {"data":[{"id":"gpt-6-luna"},{"id":"gpt-6.1-sol"}], "nextCursor":None})
+    elif metodo in ("thread/start", "thread/resume"):
+        politica = obj["params"]["approvalPolicy"]
+        assert politica in ("untrusted", "on-request")
+        rpc(obj["id"], {"thread":{"id":uuid, "model":"gpt-6-luna"}})
+    elif metodo == "turn/start":
+        turnos += 1
+        turno_atual = "12345678-1234-1234-1234-" + format(turnos, "012x")
+        iniciado = {"method":"turn/started", "params":{"threadId":uuid,"turn":{"id":turno_atual}}}
+        if turnos == 2:
+            rpc(obj["id"], {"turn":{"id":turno_atual,"status":"starting"}})
+            emitir({"method":"turn/completed", "params":{"threadId":uuid,"turn":{"id":uuid,"status":"completed"}}})
+            emitir(iniciado)
+        else:
+            emitir(iniciado)
+            emitir({"method":"thread/tokenUsage/updated", "params":{"tokenUsage":{"total":{"totalTokens":12}}}})
+            retomada = "Responda MED05_RETOMADA" in obj["params"]["input"][0]["text"]
+            if retomada:
+                emitir({"method":"item/agentMessage/delta", "params":{"delta":"MED05_RETOMADA MED05_INICIO"}})
+                emitir({"method":"turn/completed", "params":{"threadId":uuid,"turn":{"id":turno_atual,"status":"completed"}}})
+            else:
+                comandos = ["printf MED05_PERMITIR", "printf MED05_NEGAR"] if politica == "on-request" else [
+                    "python3 -c 'print(\"MED05_PERMITIR\")'", "python3 -c 'print(\"MED05_NEGAR\")'"]
+                for i, comando in enumerate(comandos, 91):
+                    emitir({"method":"item/commandExecution/requestApproval", "id":i,
+                            "params":{"command":shlex.join(["/bin/bash","-lc",comando])}})
+                emitir({"method":"item/tool/requestUserInput", "id":93,
+                        "params":{"questions":[{"id":"q", "options":[{"label":"A"}]}]}})
+            rpc(obj["id"], {"turn":{"id":turno_atual}})
+    elif metodo == "turn/interrupt":
+        assert obj["params"] == {"threadId":uuid,"turnId":turno_atual}
+        emitir({"method":"turn/completed", "params":{"threadId":uuid,"turn":{"id":turno_atual,"status":"interrupted"}}})
+        rpc(obj["id"], {})
+    elif obj.get("id") in (91,92,93):
+        if obj["id"] == 91:
+            assert obj["result"]["decision"] == "accept"
+            emitir({"method":"item/commandExecution/outputDelta", "params":{"delta":"MED05_PERMITIR"}})
+        elif obj["id"] == 92:
+            assert obj["result"]["decision"] == "decline"
+        aprovacao = obj["id"]
+        aprovacoes.add(aprovacao)
+        if aprovacoes == {91,92,93}:
+            emitir({"method":"turn/completed", "params":{"threadId":uuid,"turn":{"id":turno_atual,"status":"completed"}}})
+    elif metodo in ("session/new", "session/load"):
+        rpc(obj["id"], {"sessionId":uuid, "models":{"currentModelId":"gemini-4-neon-high"}})
+    elif metodo == "session/prompt":
+        pendente = obj["id"]
+        emitir({"method":"session/update", "params":{"update":{"sessionUpdate":"tool_call"}}})
+        emitir({"method":"session/request_permission", "id":71,
+                "params":{"toolCall":{"rawInput":{"command":"printf MED05_PERMITIR"}},
+                          "options":[{"kind":"allow_once","optionId":"a"}]}})
+    elif obj.get("id") == 71:
+        assert obj["result"]["outcome"]["optionId"] == "a"
+        emitir({"method":"session/request_permission", "id":72,
+                "params":{"toolCall":{"rawInput":{"command":"printf MED05_NEGAR"}},
+                          "options":[{"kind":"reject_once","optionId":"n"}]}})
+    elif obj.get("id") == 72:
+        assert obj["result"]["outcome"]["optionId"] == "n"
+        rpc(pendente, {"stopReason":"end_turn"})
+        pendente = None
+    elif obj.get("type") == "user":
+        contador += 1
+        Path("prova.txt").write_text("MED05_INICIO")
+        emitir({"type":"control_request", "request_id":uuid,
+                "request":{"subtype":"can_use_tool","tool_name":"Bash",
+                           "input":{"command":"printf MED05_PERMITIR"}}})
+        emitir({"type":"control_request", "request_id":"negar",
+                "request":{"subtype":"can_use_tool","tool_name":"Bash",
+                           "input":{"command":"printf MED05_NEGAR"}}})
+        emitir({"type":"control_request", "request_id":"pergunta",
+                "request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion",
+                           "input":{"questions":[{"question":"Pergunta sintética?","options":[{"label":"A"}]}]}}})
+    elif obj.get("type") == "control_response":
+        r = obj["response"]
+        esperado = "deny" if r["request_id"] == "negar" else "allow"
+        assert r["response"]["behavior"] == esperado
+        if r["request_id"] == "pergunta":
+            assert r["response"]["updatedInput"]["answers"] == {"Pergunta sintética?":"A"}
+        respostas_stream += 1
+        if respostas_stream % 3 == 0:
+            emitir({"type":"result", "session_id":uuid, "subtype":"success",
+                "result":"MED05_INICIO MED05_SEGUNDO MED05_RETOMADA MED05_SISTEMA segredo-sintetico-123",
+                "usage":{"input_tokens":12,"output_tokens":3}})
+'''
+    for p in PROVEDORES:
+        arq = pasta_bin / p
+        arq.write_text(cliente)
+        arq.chmod(0o700)
+    caminho_antigo = os.environ["PATH"]
+    os.environ["PATH"] = str(pasta_bin) + os.pathsep + caminho_antigo
+    cwd = Path.cwd()
+    try:
+        for p in PROVEDORES:
+            pasta = TEMP / ("falso-" + p)
+            pasta.mkdir()
+            os.chdir(pasta)
+            r = executar(p, falso=True)
+            assert r["simulado"] and not r["bwrap"]
+            assert len(r["chamadas"]) == 4, p
+            assert r["versao"] == "0.0.1"
+            assert segredo not in json.dumps(r), p
+            assert all(c["grupo_encerrado"] and c["codigo"] == 0 for c in r["chamadas"]), p
+            assert not any("resultado" in c for c in r["chamadas"]), p
+            if p == "codex":
+                assert "gpt-6-luna" in r["modelos"]
+                decisoes = r["chamadas"][2]["decisoes_enviadas"]
+                assert {d.get("decision") for d in decisoes} >= {"accept", "decline"}
+                assert r["chamadas"][2]["interrupcao"] == "interrupted"
+                assert "thread/resume" in {e.get("method") for e in r["chamadas"][3]["enviados"]}
+                print("ok: codex, eventos antes da resposta, início posterior e fim antes do recibo de interrupção")
+            if p == "claude":
+                assert r["capacidades"]["arquivo_sintetico"]
+                assert "--resume" in r["chamadas"][3]["argumentos"]
+            print("ok: " + p + ", quatro chamadas falsas, eventos, retomada e limpeza")
+        pasta = TEMP / "codex-aprovacao"
+        pasta.mkdir()
+        os.chdir(pasta)
+        r = executar("codex", falso=True, etapa="aprovacao")
+        assert len(r["chamadas"]) == 1
+        chamada = r["chamadas"][0]
+        assert chamada["approvalPolicy"] == "untrusted"
+        assert chamada["interrupcao"] == "interrupted" and chamada["retomada_mesmo_processo"]
+        assert chamada["marcas_ferramenta"] == ["MED05_PERMITIR"]
+        assert {(i["comando_sintetico"], i["decisao"]) for i in chamada["aprovacoes_itens"]} == {
+            ("permitir", "accept"), ("negar", "decline")}
+        inicio = next(e["ordem"] for e in chamada["eventos"] if e.get("method") == "turn/started"
+                      and e["params"]["turn"]["id"].endswith("000000000002"))
+        interromper = next(e["ordem"] for e in chamada["enviados"] if e.get("method") == "turn/interrupt")
+        assert inicio < interromper
+        assert segredo not in json.dumps(r)
+        assert chamada["grupo_encerrado"] and chamada["codigo"] == 0
+        print("ok: codex --etapa aprovacao, uma chamada, aceitar, negar, interromper e retomar no mesmo processo")
+        # Recusa sem a marca montada, mesmo com a variável alegando isolamento.
+        with patch.object(Path, "read_text", return_value="1 2 3 4 /tmp/outro rw\n"):
+            try:
+                executar("agy")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("aceitou marca de isolamento falsa")
+        r = {}
+        c = Canal([sys.executable, "-c", "import time; time.sleep(20)"], r, limite=0.05)
+        try:
+            c.receber()
+        except TimeoutError:
+            pass
+        else:
+            raise AssertionError("não aplicou prazo")
+        finally:
+            c.fechar()
+        assert r["grupo_encerrado"] and not r["encerrou_por_eof"]
+        r = {}
+        c = Canal([sys.executable, "-c", "import os,time; filho=os.fork(); time.sleep(20) if filho == 0 else None"], r)
+        time.sleep(0.1)
+        c.fechar()
+        assert r["grupo_encerrado"] and r["sinais_ao_grupo"]
+        print("ok: prazo encerra grupo; variável isolada não concede autoridade")
+    finally:
+        os.chdir(cwd)
+        os.environ["PATH"] = caminho_antigo
+    print("ok: filtro positivo, aprovação exata e extração de modelos; sem chamada real")
+
+
+try:
+    modo = sys.argv[3]
+    if modo == "trabalhador":
+        print(json.dumps(executar(sys.argv[4], etapa=sys.argv[5]), ensure_ascii=False))
+    elif modo == "autoteste":
+        autoteste()
+    else:
+        principal(*sys.argv[4:8])
+except Exception:
+    # Exceções podem carregar fragmentos de saída do provedor. Nenhum traceback sai.
+    print("sondagem-protocolos: falha; detalhes externos omitidos", file=sys.stderr)
+    sys.exit(1)
+PY
+raiz="$(cd "$(dirname "$0")/.." && pwd)"
+if ((autoteste)); then modo=autoteste; else modo=principal; fi
+setsid python3 -I -B "$tmp/sondagem.py" "$raiz" "$tmp" "$modo" "$provedor" "$saida" "$anterior" "$etapa" &
+pid=$!
+rc=0
+wait "$pid" || rc=$?
+pid=""
+exit "$rc"
