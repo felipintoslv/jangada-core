@@ -191,6 +191,11 @@ de início do mesmo turno antes de interromper. Conserve notificações que
 chegam antes da resposta RPC e confira os IDs da conversa e do turno ao
 esperar a conclusão. Com `on-request` e `workspace-write`, `printf` passou
 sem pedir aprovação: isso não demonstra ausência do canal de aprovação.
+As marcas podem vir partidas entre deltas; junte somente fragmentos do mesmo
+item e turno. A saída do comando pode aparecer só em `item/completed`.
+A projeção inicial descartava esses conteúdos. No retrato complementar,
+aprovação, recusa, interrupção e retomada foram confirmadas no protocolo;
+execução do comando aceito e recuperação da memória continuam como lacunas.
 
 Quatro pegadinhas do Codex econômico (`delegacao/codex.py`):
 
@@ -904,6 +909,14 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   `validar.jsonl`, `eventos-agentes.jsonl`, `delegacoes.jsonl` e `local.lock`
   continuam graváveis. A limpeza da conversa não desfaz esses efeitos.
   Não copie nem leia login.
+- No agy 1.6.4, `stream-json` usa `event`, não o `type` do Claude. O resultado
+  fica dentro de `result`, inclusive `response`, `error` e `usage`.
+  `control_request` não é suportado; não há resposta de permissão observada
+  nesse canal. A retomada anunciada usa `--conversation ID`.
+- `agy acp` 1.6.4 recusa `--model`, `--mode` e `--settings`. Abra sem essas
+  opções e solicite `session/set_mode` após `session/new`, conferindo a
+  resposta. A entrada equivalente da lista fechada de `--settings` permanece
+  como lacuna. Aceitar uma opção anunciada não pode ser presumido.
 - O seletor do `jangada-agente` oferece o padrão e os perfis, cada um com a
   descrição calculada entre parênteses. Os perfis de `agentes/perfis/`
   são quatro: `claude-codex.conf` e `codex-claude.conf`, com revisor de outro

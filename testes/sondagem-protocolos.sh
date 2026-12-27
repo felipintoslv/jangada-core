@@ -33,8 +33,8 @@ Os arquivos validar.jsonl, eventos-agentes.jsonl, delegacoes.jsonl e local.lock
 continuam montados com escrita, como nas demais chamadas sem sessão.
 Codex usa auth.json original somente
 leitura; Claude usa a pasta original de login. Sem arquivo existente, não chama.
-Texto livre de saída e erro é omitido antes de persistir. O JSON contém somente
-uma projeção de campos admitidos; não é uma transcrição completa do protocolo.
+Texto livre é omitido. O campo error conserva até 240 caracteres, com palavras
+admitidas e outros termos ocultos. O JSON é uma projeção, não uma transcrição.
 EOF
 }
 
@@ -131,7 +131,24 @@ def modelo(v):
         r"(?:gemini|claude|gpt)-[a-z0-9][a-z0-9.-]{0,65}|sonnet|opus|haiku", v))
 
 
-# Lista positiva: texto livre, chaves desconhecidas e erros nunca são persistidos.
+# Texto livre é omitido; erros curtos conservam somente palavras admitidas.
+VOCABULARIO_ERRO = set("error erro invalid inválido missing required field event type "
+    "unsupported not supported yet is are input output format json stream-json "
+    "control_request permission_response approval interrupt cancel permission denied "
+    "unknown method params session mode model accept-edits unavailable failed failure "
+    "request response unexpected value expected must be have no active turn tool "
+    "authentication authorization token expired access limit exceeded timeout connection "
+    "server client argument option unrecognized settings resume conversation_id id "
+    "sessionid protocol parse cannot set load internal cancelled closed".split())
+VOCABULARIO_ERRO.update({"--model", "--mode", "--settings", "--input-format", "--output-format"})
+
+
+def erro_curto(texto):
+    partes = re.findall(r"[\w.-]+|\s+|[^\w\s]", texto[:4096])
+    return "".join(p if p.lower() in VOCABULARIO_ERRO or p.isspace() or p in ":,.;()[]'\"`-"
+                   else "[omitido]" for p in partes).strip()[:240]
+
+
 CHAVES = set("type subtype method id result error code status stopReason stop_reason "
              "sessionId session_id threadId turnId thread turn model modelId models data "
              "usage input_tokens output_tokens total_tokens cached_input_tokens "
@@ -144,7 +161,10 @@ CHAVES = set("type subtype method id result error code status stopReason stop_re
              "is_error duration_ms num_turns response_format capabilities "
              "supportsLoadSession supportsResume supportsQuestions effort reasoning_effort "
              "reasoningEffort mode modeId permissionMode settings permissions allow "
-             "input rawInput command CommandLine tool toolName arguments approvalPolicy sandbox".split())
+             "input rawInput command CommandLine tool toolName arguments approvalPolicy sandbox "
+             "event conversation_id init tools finished_reason item itemId contentIndex exitCode aggregatedOutput text "
+             "_meta antigravity systemPrompt append autoReview turnUsage resume fork close "
+             "configOptions configId category currentValue value".split())
 ENUMS = set("assistant user system result success error text tool_use tool_result "
             "control_request control_response can_use_tool initialize initialized "
             "init end_turn tool_use stop cancelled completed failed interrupted "
@@ -155,7 +175,7 @@ ENUMS = set("assistant user system result success error text tool_use tool_resul
             "Bash AskUserQuestion run_command ask_question read_file write_file "
             "commandExecution fileChange userInput read readTextFile writeTextFile "
             "high medium low minimal xhigh max plan bypassPermissions dontAsk auto "
-            "untrusted on-request workspace-write starting".split())
+            "untrusted on-request workspace-write starting agentMessage select model mode thought_level".split())
 ENUMS.update({"printf MED05_PERMITIR", "printf MED05_NEGAR", "ls"})
 ENUMS.update(COMANDOS_APROVACAO.values())
 LISTA_AGY = ("git status", "git diff", "git log", "git show", "git add", "git commit",
@@ -171,19 +191,21 @@ METODOS = set("initialize initialized model/list thread/start thread/resume turn
               "session/update session/request_permission".split())
 
 
-def filtrar(v, chave="", nivel=0):
+def filtrar(v, chave="", nivel=0, em_erro=False):
     if nivel > 14:
         return "[limite]"
     if isinstance(v, dict):
-        return {k: filtrar(x, k, nivel + 1) for k, x in v.items() if k in CHAVES}
+        return {k: filtrar(x, k, nivel + 1, em_erro or chave == "error") for k, x in v.items() if k in CHAVES}
     if isinstance(v, list):
-        return [filtrar(x, chave, nivel + 1) for x in v[:100]]
+        return [filtrar(x, chave, nivel + 1, em_erro) for x in v[:100]]
     if v is None or type(v) in (bool, int, float):
         return v
     if isinstance(v, str):
+        if chave == "error" or em_erro:
+            return erro_curto(v)
         if v in ENUMS or v in METODOS or (chave in {"model", "modelId", "model_id"} and modelo(v)):
             return v
-        if chave in {"sessionId", "session_id", "threadId", "turnId", "id"} and re.fullmatch(
+        if chave in {"sessionId", "session_id", "conversation_id", "threadId", "turnId", "itemId", "id"} and re.fullmatch(
                 r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", v):
             return v
         return "[texto omitido]"
@@ -201,6 +223,7 @@ class Canal:
         self.eventos = []
         self.marcas = set()
         self.marcas_ferramenta = set()
+        self.fragmentos = {}
         self.vivos = True
         self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, start_new_session=True)
@@ -258,19 +281,25 @@ class Canal:
                 raise OverflowError
             self.ordem += 1
             self.eventos.append(dict(evidencia(obj), ordem=self.ordem))
-            # Só as marcas sintéticas, nunca a resposta livre.
-            self.marcas.update(marcas_resposta(obj))
-            if obj.get("method") == "item/commandExecution/outputDelta":
-                delta = obj.get("params", {}).get("delta", "")
-                self.marcas_ferramenta.update(m for m in ("MED05_PERMITIR", "MED05_NEGAR")
-                                              if isinstance(delta, str) and m in delta)
+            self.observar_marcas(obj)
+            erro = obj.get("error")
+            if erro is None and isinstance(obj.get("result"), dict):
+                erro = obj["result"].get("error")
+            if erro is not None and len(self.registro.get("erros_protocolo", [])) < 10:
+                self.registro.setdefault("erros_protocolo", []).append(filtrar(erro, "error"))
             return obj
         raise TimeoutError
 
     def rpc(self, metodo, params):
+        return self.esperar_rpc(self.pedir_rpc(metodo, params))
+
+    def pedir_rpc(self, metodo, params):
         self.seq += 1
         seq = self.seq
         self.enviar({"jsonrpc": "2.0", "id": seq, "method": metodo, "params": params})
+        return seq
+
+    def esperar_rpc(self, seq):
         while True:
             obj = self.receber()
             if obj.get("id") == seq and "method" not in obj:
@@ -286,6 +315,29 @@ class Canal:
 
     def evento(self):
         return self.pendentes.popleft() if self.pendentes else self.receber()
+
+    def observar_marcas(self, obj):
+        self.marcas.update(marcas_resposta(obj))
+        params = obj.get("params", {})
+        metodo = obj.get("method")
+        if metodo in {"item/agentMessage/delta", "item/commandExecution/outputDelta"}:
+            texto = params.get("delta")
+            chave = (metodo, params.get("threadId"), params.get("turnId"), params.get("itemId"), params.get("contentIndex"))
+            if isinstance(texto, str):
+                trecho = self.fragmentos.get(chave, "") + texto
+                alvo = self.marcas if metodo == "item/agentMessage/delta" else self.marcas_ferramenta
+                marcas = MARCAS if alvo is self.marcas else ("MED05_PERMITIR", "MED05_NEGAR")
+                alvo.update(m for m in marcas if m in trecho)
+                if len(self.fragmentos) < 2000 or chave in self.fragmentos:
+                    self.fragmentos[chave] = trecho[-32:]
+        if metodo == "item/completed":
+            item = params.get("item", {})
+            if item.get("type") == "agentMessage" and isinstance(item.get("text"), str):
+                self.marcas.update(m for m in MARCAS if m in item["text"])
+            if item.get("type") == "commandExecution" and item.get("status") == "completed" \
+                    and type(item.get("exitCode")) is int and isinstance(item.get("aggregatedOutput"), str):
+                self.marcas_ferramenta.update(m for m in ("MED05_PERMITIR", "MED05_NEGAR")
+                                              if m in item["aggregatedOutput"])
 
     def atender(self, obj):
         metodo, params = obj.get("method"), obj.get("params", {})
@@ -309,6 +361,11 @@ class Canal:
                           if isinstance(o, dict) and o.get("kind") == tipo), None)
             resultado = {"outcome": {"outcome": "selected", "optionId": opcao}} if opcao else {
                 "outcome": {"outcome": "cancelled"}}
+            self.registro.setdefault("aprovacoes_itens", []).append({
+                "id_protocolo_sha256": hashlib.sha256(str(obj["id"]).encode()).hexdigest(),
+                "comando_sintetico": comando_sintetico(params.get("toolCall", {}).get("rawInput", {}).get("command",
+                    params.get("toolCall", {}).get("rawInput", {}).get("CommandLine"))),
+                "decisao": tipo if opcao else "cancelled"})
         else:
             self.enviar({"jsonrpc": "2.0", "id": obj["id"],
                          "error": {"code": -32601, "message": "não suportado pela sondagem"}})
@@ -366,6 +423,11 @@ def evidencia(obj):
                                          if isinstance(resposta, dict) else None))
     if isinstance(identificador, (str, int)):
         dados["id_protocolo_sha256"] = hashlib.sha256(str(identificador).encode()).hexdigest()
+    params = obj.get("params", {})
+    item = params.get("item", {}) if isinstance(params, dict) else {}
+    id_item = params.get("itemId", item.get("id")) if isinstance(params, dict) and isinstance(item, dict) else None
+    if isinstance(id_item, (str, int)):
+        dados["id_item_sha256"] = hashlib.sha256(str(id_item).encode()).hexdigest()
     return dados
 
 
@@ -377,6 +439,8 @@ def marcas_resposta(obj):
         for parte in obj.get("message", {}).get("content", []):
             if isinstance(parte, dict) and parte.get("type") == "text":
                 textos.append(parte.get("text", ""))
+    if obj.get("event") == "result" and isinstance(obj.get("result"), dict):
+        textos.append(obj["result"].get("response", ""))
     params = obj.get("params", {})
     if obj.get("method") == "item/agentMessage/delta":
         textos.append(params.get("delta", ""))
@@ -416,7 +480,7 @@ def seguro(params):
     return len(comandos) == 1 and comando_sintetico(comandos[0]) == "permitir"
 
 
-def stream(c, pedido, sessao=""):
+def stream_claude(c, pedido, sessao=""):
     c.enviar({"type": "user", "session_id": sessao, "message": {"role": "user", "content": pedido},
               "parent_tool_use_id": None})
     sessao = sessao or None
@@ -440,6 +504,29 @@ def stream(c, pedido, sessao=""):
                 c.registro.setdefault("decisoes_enviadas", []).append(filtrar(resposta))
         if obj.get("type") == "result":
             return sessao
+
+
+def stream_agy(c):
+    sessao = None
+    for texto in (PEDIDO, "Responda MED05_SEGUNDO e a marca guardada, sem ferramentas."):
+        c.enviar({"event": "user", "message": {"role": "user", "content": texto}})
+        while True:
+            obj = c.receber()
+            if obj.get("event") == "init":
+                sessao = obj.get("conversation_id", sessao)
+                atual = obj.get("init", {}).get("model")
+                if atual is not None and atual != MODELOS["agy"]:
+                    c.registro["modelo_divergente"] = True
+                    return None
+            if obj.get("event") == "result":
+                resultado = obj.get("result", {})
+                sessao = resultado.get("conversation_id", sessao)
+                if resultado.get("error"):
+                    return sessao
+                break
+    c.registro["retomada_apos_reinicio"] = "lacuna: --conversation não ensaiado em outro processo"
+    c.registro["resposta_permissao"] = "lacuna: sem caminho observado neste canal"
+    return sessao
 
 
 def esperar_turno(c, conversa, turno, metodo):
@@ -515,10 +602,33 @@ def acp(c):
         c.registro["modelo_divergente"] = True
         return None
     s = conversa["sessionId"]
-    c.rpc("session/prompt", {"sessionId": s, "prompt": [{"type": "text", "text": PEDIDO}]})
+    c.registro["lista_fechada_settings"] = "lacuna: ACP não aceita --settings; entrada equivalente não observada"
+    try:
+        c.rpc("session/set_mode", {"sessionId": s, "modeId": "accept-edits"})
+        c.registro["modo_solicitado"] = "accept-edits"
+    except ValueError:
+        c.registro["modo_solicitado"] = "lacuna: servidor recusou session/set_mode"
+    c.rpc("session/prompt", {"sessionId": s, "prompt": [{"type": "text", "text": PEDIDO_APROVACAO}]})
     # Erro de load é lacuna, nunca nova chamada ou alternativa com permissão ampla.
     c.rpc("session/load", {"sessionId": s, "cwd": os.getcwd(), "mcpServers": []})
     c.rpc("session/prompt", {"sessionId": s, "prompt": [{"type": "text", "text": RETOMADA}]})
+    if c.fim - time.monotonic() >= 15:
+        seq = c.pedir_rpc("session/prompt", {"sessionId": s, "prompt": [
+            {"type": "text", "text": "Conte lentamente até cem por extenso, sem ferramentas."}]})
+        while True:
+            obj = c.receber()
+            if obj.get("id") == seq and "method" not in obj:
+                c.registro["interrupcao"] = "lacuna: prompt encerrou antes de session/cancel"
+                break
+            c.atender(obj)
+            if obj.get("method") == "session/update" and obj.get("params", {}).get("update", {}).get(
+                    "sessionUpdate") == "agent_message_chunk":
+                c.enviar({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": s}})
+                fim = c.esperar_rpc(seq)
+                c.registro["interrupcao"] = filtrar(fim.get("stopReason"), "stopReason")
+                break
+    else:
+        c.registro["interrupcao"] = "lacuna: prazo restante insuficiente para cancelamento"
     return s
 
 
@@ -602,17 +712,13 @@ def executar(provedor, falso=False, etapa="completa"):
             return saida
         flags = ["--model", MODELOS[provedor], "--mode", "accept-edits", "--settings",
                  json.dumps({"permissions": {"allow": ["command(" + c + ")" for c in LISTA_AGY]}})]
-        def turnos_agy(c):
-            s = stream(c, PEDIDO)
-            stream(c, "Responda MED05_SEGUNDO e a marca guardada, sem ferramentas.", s or "")
-            return s
         base = Path.cwd()
         (base / "stream").mkdir()
         os.chdir(base / "stream")
-        abrir([*flags, "--input-format", "stream-json", "--output-format", "stream-json"], turnos_agy)
+        abrir([*flags, "--input-format", "stream-json", "--output-format", "stream-json"], stream_agy)
         (base / "acp").mkdir()
         os.chdir(base / "acp")
-        abrir(["acp", *flags], acp)
+        abrir(["acp"], acp)
     elif provedor == "codex":
         if etapa == "completa":
             abrir(["app-server", "--help"])
@@ -627,12 +733,12 @@ def executar(provedor, falso=False, etapa="completa"):
                 "--permission-prompt-tool", "stdio", "--model", MODELOS[provedor], "--effort", "high",
                 "--append-system-prompt", "A marca de sistema desta sondagem é MED05_SISTEMA."]
         def turnos(c):
-            s = stream(c, PEDIDO)
-            stream(c, "Responda MED05_SEGUNDO e a marca guardada, sem ferramentas.", s or "")
+            s = stream_claude(c, PEDIDO)
+            stream_claude(c, "Responda MED05_SEGUNDO e a marca guardada, sem ferramentas.", s or "")
             return s
         conversa = abrir(args, turnos)
         if conversa and re.fullmatch(r"[a-fA-F0-9-]{36}", conversa):
-            abrir([*args, "--resume", conversa], lambda c: stream(c, RETOMADA, conversa))
+            abrir([*args, "--resume", conversa], lambda c: stream_claude(c, RETOMADA, conversa))
     # Eventos são evidência, não homologação: ausência nunca vira 'não suporta'.
     prova = Path("prova.txt")
     arquivo_ok = False
@@ -646,9 +752,10 @@ def executar(provedor, falso=False, etapa="completa"):
             continue
         eventos = chamada.get("eventos", [])
         metodos = sorted({e["method"] for e in eventos if e.get("method") in METODOS})
-        tipos = sorted({e["type"] for e in eventos if e.get("type") in ENUMS})
+        tipos = sorted({e.get("event", e.get("type")) for e in eventos
+                        if e.get("event", e.get("type")) in ENUMS})
         resumo = {"metodos_observados": metodos, "tipos_observados": tipos,
-                  "resultados_stream": sum(e.get("type") == "result" for e in eventos),
+                  "resultados_stream": sum(e.get("event", e.get("type")) == "result" for e in eventos),
                   "decisoes_enviadas": len(chamada.get("decisoes_enviadas", [])),
                   "marcas_recebidas": chamada.get("marcas", []),
                   "fim_natural": chamada.get("encerrou_por_eof"),
@@ -658,6 +765,7 @@ def executar(provedor, falso=False, etapa="completa"):
                   "retomada_mesmo_processo": chamada.get("retomada_mesmo_processo"),
                   "aprovacoes_itens": chamada.get("aprovacoes_itens", []),
                   "marcas_ferramenta": chamada.get("marcas_ferramenta", []),
+                  "erros_protocolo": chamada.get("erros_protocolo", []),
                   "lacuna": chamada.get("resultado")}
         saida["capacidades"]["protocolos"].setdefault(chamada["protocolo"], []).append(resumo)
     if provedor == "codex":
@@ -849,6 +957,21 @@ def autoteste():
     segredo = "segredo-sintetico-123"
     assert segredo not in json.dumps(filtrar({"token": segredo, "message": segredo,
                                               "error": {"code": 42, "message": segredo}}))
+    erro = filtrar({"error":{"code":-32602,"message":"control_request is not supported yet token=" + segredo}})
+    assert "control_request is not supported yet" in erro["error"]["message"]
+    assert segredo not in json.dumps(erro)
+    assert filtrar({"message":"control_request is not supported yet"})["message"] == "[texto omitido]"
+    assert len(erro_curto("invalid " * 300)) <= 240
+    coletor = Canal.__new__(Canal)
+    coletor.marcas, coletor.marcas_ferramenta, coletor.fragmentos = set(), set(), {}
+    for item, delta in (("a","MED05_RETO"),("b","MADA")):
+        coletor.observar_marcas({"method":"item/agentMessage/delta","params":{"itemId":item,"delta":delta}})
+    assert not coletor.marcas
+    coletor.observar_marcas({"method":"item/agentMessage/delta","params":{"itemId":"a","delta":"MADA"}})
+    assert coletor.marcas == {"MED05_RETOMADA"}
+    for delta in ("MED05_PER","MITIR"):
+        coletor.observar_marcas({"method":"item/commandExecution/outputDelta","params":{"itemId":"c","delta":delta}})
+    assert coletor.marcas_ferramenta == {"MED05_PERMITIR"}
     assert seguro({"command": "printf MED05_PERMITIR"})
     assert not seguro({"command": "printf MED05_PERMITIR; id"})
     assert not seguro({"command": "printf MED05_PERMITIR", "additionalPermissions": {}})
@@ -926,6 +1049,13 @@ if args == ["models"]:
 if "--help" in args:
     print("--no-daemon --resume --effort --input-format --output-format --append-system-prompt")
     sys.exit()
+if p == "agy" and args[0] == "acp" and args != ["acp"]:
+    emitir({"error":"unsupported option --model --mode --settings"})
+    sys.exit(1)
+if p == "agy" and args[0] != "acp":
+    assert "-p" not in args
+    emitir({"event":"init", "conversation_id":uuid,
+            "init":{"model":"gemini-4-neon-high","cwd":str(Path.cwd()),"tools":[]}})
 print("segredo-sintetico-123", file=sys.stderr, flush=True)
 print("texto livre segredo-sintetico-123", flush=True)
 contador = 0
@@ -937,6 +1067,26 @@ aprovacoes = set()
 politica = None
 for linha in sys.stdin:
     obj = json.loads(linha)
+    if p == "agy" and args[0] != "acp":
+        evento = obj.get("event")
+        if evento is None:
+            emitir({"event":"result", "result":{"status":"error","error":"missing required field event"}})
+            sys.exit(1)
+        if evento == "control_request":
+            emitir({"event":"result", "result":{"status":"error","error":"control_request is not supported yet"}})
+            sys.exit(2)
+        if evento in {"interrupt","cancel","permission_response","approval"}:
+            print("unsupported event ignored", file=sys.stderr)
+            continue
+        assert evento == "user" and "type" not in obj and "session_id" not in obj
+        assert obj["message"]["role"] == "user"
+        contador += 1
+        Path("prova.txt").write_text("MED05_INICIO")
+        resposta = "MED05_INICIO" if contador == 1 else "MED05_SEGUNDO MED05_INICIO"
+        emitir({"event":"result","result":{"conversation_id":uuid,"status":"success",
+                "response":resposta,"error":None,"num_turns":contador,
+                "usage":{"input_tokens":12,"output_tokens":3},"finished_reason":"stop"}})
+        continue
     metodo = obj.get("method")
     if metodo == "initialize":
         rpc(obj["id"], {"protocolVersion":1, "agentCapabilities":{"loadSession":True},
@@ -960,7 +1110,9 @@ for linha in sys.stdin:
             emitir({"method":"thread/tokenUsage/updated", "params":{"tokenUsage":{"total":{"totalTokens":12}}}})
             retomada = "Responda MED05_RETOMADA" in obj["params"]["input"][0]["text"]
             if retomada:
-                emitir({"method":"item/agentMessage/delta", "params":{"delta":"MED05_RETOMADA MED05_INICIO"}})
+                for delta in ("MED05_RETO", "MADA MED05_INICIO"):
+                    emitir({"method":"item/agentMessage/delta", "params":{"threadId":uuid,
+                            "turnId":turno_atual,"itemId":"retomada","delta":delta}})
                 emitir({"method":"turn/completed", "params":{"threadId":uuid,"turn":{"id":turno_atual,"status":"completed"}}})
             else:
                 comandos = ["printf MED05_PERMITIR", "printf MED05_NEGAR"] if politica == "on-request" else [
@@ -978,7 +1130,9 @@ for linha in sys.stdin:
     elif obj.get("id") in (91,92,93):
         if obj["id"] == 91:
             assert obj["result"]["decision"] == "accept"
-            emitir({"method":"item/commandExecution/outputDelta", "params":{"delta":"MED05_PERMITIR"}})
+            emitir({"method":"item/completed", "params":{"threadId":uuid,"turnId":turno_atual,
+                    "item":{"id":"comando","type":"commandExecution","status":"completed",
+                            "aggregatedOutput":"MED05_PERMITIR\nsegredo-sintetico-123","exitCode":0}}})
         elif obj["id"] == 92:
             assert obj["result"]["decision"] == "decline"
         aprovacao = obj["id"]
@@ -986,23 +1140,47 @@ for linha in sys.stdin:
         if aprovacoes == {91,92,93}:
             emitir({"method":"turn/completed", "params":{"threadId":uuid,"turn":{"id":turno_atual,"status":"completed"}}})
     elif metodo in ("session/new", "session/load"):
-        rpc(obj["id"], {"sessionId":uuid, "models":{"currentModelId":"gemini-4-neon-high"}})
+        rpc(obj["id"], {"sessionId":uuid, "models":{"currentModelId":"gemini-4-neon-high"},
+                        "modes":{"currentModeId":"default","availableModes":[{"id":"accept-edits"},{"id":"auto"},{"id":"plan"}]},
+                        "configOptions":[{"id":"model"},{"id":"thought_level"},{"id":"mode"}]})
+    elif metodo == "session/set_mode":
+        assert obj["params"] == {"sessionId":uuid,"modeId":"accept-edits"}
+        if os.environ.get("MED05_RECUSAR_MODO"):
+            emitir({"id":obj["id"],"error":{"code":-32602,"message":"mode accept-edits not supported yet token segredo-sintetico-123"}})
+        else:
+            rpc(obj["id"], {})
     elif metodo == "session/prompt":
         pendente = obj["id"]
+        texto = obj["params"]["prompt"][0]["text"]
+        if texto.startswith("Qual marca"):
+            emitir({"method":"session/update","params":{"sessionId":uuid,"update":{
+                    "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"MED05_RETOMADA MED05_INICIO"}}}})
+            rpc(pendente, {"stopReason":"end_turn"})
+            pendente = None
+            continue
+        if texto.startswith("Conte lentamente"):
+            emitir({"method":"session/update","params":{"sessionId":uuid,"update":{
+                    "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"um"}}}})
+            continue
         emitir({"method":"session/update", "params":{"update":{"sessionUpdate":"tool_call"}}})
         emitir({"method":"session/request_permission", "id":71,
-                "params":{"toolCall":{"rawInput":{"command":"printf MED05_PERMITIR"}},
+                "params":{"toolCall":{"rawInput":{"CommandLine":"python3 -c 'print(\"MED05_PERMITIR\")'"}},
                           "options":[{"kind":"allow_once","optionId":"a"}]}})
     elif obj.get("id") == 71:
         assert obj["result"]["outcome"]["optionId"] == "a"
         emitir({"method":"session/request_permission", "id":72,
-                "params":{"toolCall":{"rawInput":{"command":"printf MED05_NEGAR"}},
+                "params":{"toolCall":{"rawInput":{"CommandLine":"python3 -c 'print(\"MED05_NEGAR\")'"}},
                           "options":[{"kind":"reject_once","optionId":"n"}]}})
     elif obj.get("id") == 72:
         assert obj["result"]["outcome"]["optionId"] == "n"
         rpc(pendente, {"stopReason":"end_turn"})
         pendente = None
+    elif metodo == "session/cancel":
+        assert pendente is not None and "id" not in obj
+        rpc(pendente, {"stopReason":"cancelled"})
+        pendente = None
     elif obj.get("type") == "user":
+        assert p == "claude", "agy não aceita o formato do Claude"
         contador += 1
         Path("prova.txt").write_text("MED05_INICIO")
         emitir({"type":"control_request", "request_id":uuid,
@@ -1056,12 +1234,22 @@ for linha in sys.stdin:
                 assert {d.get("decision") for d in decisoes} >= {"accept", "decline"}
                 assert r["chamadas"][2]["interrupcao"] == "interrupted"
                 assert "thread/resume" in {e.get("method") for e in r["chamadas"][3]["enviados"]}
+                assert "MED05_RETOMADA" in r["chamadas"][3]["marcas"]
+                assert r["chamadas"][2]["marcas_ferramenta"] == ["MED05_PERMITIR"]
                 print("ok: codex, eventos antes da resposta, início posterior e fim antes do recibo de interrupção")
+                print("ok: codex, marcas partidas por item e saída somente em item/completed")
             if p == "claude":
                 assert r["capacidades"]["arquivo_sintetico"]
                 assert "--resume" in r["chamadas"][3]["argumentos"]
             if p == "agy":
+                assert r["chamadas"][3]["argumentos"] == ["acp"]
+                assert r["chamadas"][3]["modo_solicitado"] == "accept-edits"
+                assert r["chamadas"][3]["interrupcao"] == "cancelled"
+                assert {(i["comando_sintetico"], i["decisao"]) for i in r["chamadas"][3]["aprovacoes_itens"]} == {
+                    ("permitir","allow_once"),("negar","reject_once")}
+                assert r["chamadas"][2]["marcas"] == ["MED05_INICIO","MED05_SEGUNDO"]
                 print("ok: agy, estado original sem sessão; quatro chamadas no mesmo trabalhador")
+                print("ok: agy stream com event; ACP sem opções, modo, aceitar, negar, retomar e cancelar")
             else:
                 print("ok: " + p + ", estado temporário e sessão própria preservados")
             print("ok: " + p + ", quatro chamadas falsas, eventos, retomada e limpeza")
@@ -1083,6 +1271,26 @@ for linha in sys.stdin:
         assert segredo not in json.dumps(r)
         assert chamada["grupo_encerrado"] and chamada["codigo"] == 0
         print("ok: codex --etapa aprovacao, uma chamada, aceitar, negar, interromper e retomar no mesmo processo")
+        for args, entrada, codigo in ((["--input-format","stream-json","--output-format","stream-json"],
+                                      {"type":"user","message":{"content":"teste"}},1),
+                                     (["--input-format","stream-json","--output-format","stream-json"],
+                                      {"event":"control_request"},2),
+                                     (["acp","--model",MODELOS["agy"]], {},1)):
+            r = subprocess.run([str(pasta_bin / "agy"), *args], input=json.dumps(entrada)+"\n",
+                               capture_output=True, text=True, timeout=5)
+            assert r.returncode == codigo
+        print("ok: agy falso recusa formato antigo, control_request e opções em acp")
+        registro = {}
+        with patch.dict(os.environ, MED05_RECUSAR_MODO="1"):
+            c = Canal([str(pasta_bin / "agy"), "acp"], registro)
+            try:
+                acp(c)
+            finally:
+                c.fechar()
+        assert "servidor recusou" in registro["modo_solicitado"]
+        assert "mode accept-edits not supported yet" in registro["erros_protocolo"][0]["message"]
+        assert segredo not in json.dumps(registro)
+        print("ok: recusa de modo preserva erro curto filtrado; não inventa lista de permissões")
         # Recusa sem a marca montada, mesmo com a variável alegando isolamento.
         with patch.object(Path, "read_text", return_value="1 2 3 4 /tmp/outro rw\n"):
             try:
