@@ -36,9 +36,11 @@
 # tarefa e tem o maior saldo conhecido do grupo gemini (a medida mais recente
 # entre cotas.json e delegacoes.jsonl, mesmo vencida: ela só ordena as contas,
 # e quem autoriza chamar o modelo continua sendo o jangada-delegar). Conta sem
-# medida fica atrás; empate mantém a ordem do catálogo. A conta escolhida vai
-# para o registro protegido da sessão e para o jangada-isolar --conta. Sem
-# catálogo, nada muda.
+# medida fica atrás; empate mantém a ordem do catálogo. No autor agy com escolha
+# automática, se o modelo pedido faltar no catálogo da conta de maior saldo,
+# tenta a seguinte na ordem de saldo entre as que confiam na pasta, sem trocar
+# de modelo. A conta escolhida vai para o registro protegido da sessão e para o
+# jangada-isolar --conta. Sem catálogo, nada muda.
 #
 # O agente principal é o Claude, o Codex ou o agy. O agy abre com modelo
 # explícito (sem pedido, gemini-4-neon-high), revisor de outro provedor e a
@@ -58,6 +60,48 @@
 # O agente roda no bubblewrap pelo jangada-isolar: grava só na pasta da
 # tarefa e no que o jangada-isolar libera.
 set -euo pipefail
+esperar_na_janela=0
+[[ "${JANGADA_AGENTE_JANELA:-}" != 1 ]] || esperar_na_janela=1
+unset JANGADA_AGENTE_JANELA
+
+trava_abertura_fd=0
+trava_abertura_dir_fb=""
+pasta_criada=""
+sessao=""
+liberar_trava_abertura() {
+  if ((trava_abertura_fd)); then
+    exec 8>&-
+    trava_abertura_fd=0
+  fi
+  if [[ -n "$trava_abertura_dir_fb" ]]; then
+    rmdir "$trava_abertura_dir_fb" 2>/dev/null || true
+    trava_abertura_dir_fb=""
+  fi
+}
+# Pasta de registros criada por esta abertura (dispositivo:inode), até a sessão
+# existir. Sair no meio, inclusive por sinal, a desfaz; a de sessão que chegou a
+# abrir fica.
+desfazer_pasta_sessao() {
+  [[ -n "$pasta_criada" ]] || return 0
+  local criada="$pasta_criada"
+  pasta_criada=""
+  python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --desfazer "$JANGADA_ESTADO" "$sessao" "$criada" 8<&- \
+    || echo "aviso: a pasta $JANGADA_ESTADO/sessoes/$sessao ficou no disco; encerre-a com jangada-agente-fim $sessao" >&2
+}
+# Com --janela, um erro antes do exec para o tmux fecha o terminal na hora e
+# esconde o motivo: espera Enter depois de desfazer a abertura e soltar a trava.
+sair_da_abertura() {
+  local rc=$?
+  if [[ -n "$pasta_criada" ]] && ! "${JANGADA_TMUX[@]}" has-session -t "=$sessao" 2>/dev/null 8<&-; then
+    desfazer_pasta_sessao
+  fi
+  liberar_trava_abertura
+  if ((esperar_na_janela && rc != 0)) && [[ -t 0 ]]; then
+    printf '\nAbertura falhou (código %d). Pressione Enter para fechar. ' "$rc" >&2 || true
+    read -r _ || true
+  fi
+}
+trap 'sair_da_abertura' EXIT
 # shellcheck source=bin/jangada-config
 source "$(dirname "${BASH_SOURCE[0]}")/jangada-config"
 
@@ -314,7 +358,7 @@ while (($#)); do
       [[ -r "$2" ]] || { echo "arquivo não encontrado: $2" >&2; exit 1; }
       prompt="$(<"$2")"; shift 2 ;;
     --) shift; extras=("$@"); break ;;
-    -h|--ajuda) sed -n '2,41s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h|--ajuda) sed -n '2,43s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) echo "argumento desconhecido: $1" >&2; exit 1 ;;
   esac
 done
@@ -344,7 +388,7 @@ if ((janela)); then
   [[ -z "$revisor_modelo" ]] || args+=(--revisor-modelo "$revisor_modelo")
   [[ -z "$revisor_esforco" ]] || args+=(--revisor-esforco "$revisor_esforco")
   ((${#extras[@]})) && args+=(-- "${extras[@]}")
-  jangada_abrir_terminal --exec org.jangada.agente "$0" "${args[@]}"
+  JANGADA_AGENTE_JANELA=1 jangada_abrir_terminal --exec org.jangada.agente "$0" "${args[@]}"
 fi
 
 # Escolha do agente. Só com terminal e sem escolha feita na linha de comando:
@@ -827,37 +871,6 @@ criar_clone() {
   worktree_criado=1
 }
 
-trava_abertura_fd=0
-trava_abertura_dir_fb=""
-liberar_trava_abertura() {
-  if ((trava_abertura_fd)); then
-    exec 8>&-
-    trava_abertura_fd=0
-  fi
-  if [[ -n "$trava_abertura_dir_fb" ]]; then
-    rmdir "$trava_abertura_dir_fb" 2>/dev/null || true
-    trava_abertura_dir_fb=""
-  fi
-}
-# Pasta de registros criada por esta abertura (dispositivo:inode), até a sessão
-# existir. Sair no meio, inclusive por sinal, a desfaz; a de sessão que chegou a
-# abrir fica.
-pasta_criada=""
-desfazer_pasta_sessao() {
-  [[ -n "$pasta_criada" ]] || return 0
-  local criada="$pasta_criada"
-  pasta_criada=""
-  python3 -I -B "$JANGADA_CORE_PATH/nucleo/pasta_sessao.py" --desfazer "$JANGADA_ESTADO" "$sessao" "$criada" 8<&- \
-    || echo "aviso: a pasta $JANGADA_ESTADO/sessoes/$sessao ficou no disco; encerre-a com jangada-agente-fim $sessao" >&2
-}
-sair_da_abertura() {
-  if [[ -n "$pasta_criada" ]] && ! "${JANGADA_TMUX[@]}" has-session -t "=$sessao" 2>/dev/null 8<&-; then
-    desfazer_pasta_sessao
-  fi
-  liberar_trava_abertura
-}
-trap 'sair_da_abertura' EXIT
-
 adquirir_trava_abertura() {
   local s_trava="$1" trava_base trava_arq umask_ant
   liberar_trava_abertura
@@ -1151,38 +1164,88 @@ if ((sessao_nova)); then
   # A conta do agy sai da medida já gravada, depois da conferência de confiança
   # acima: não consulta o agy nem a rede. A linha mostra a conta e a medida
   # que a decidiu.
+  conta_auto=0
+  CONTA_AGY_ORDEM=()
   if ((catalogo_agy)); then
     if [[ -n "$conta_agy" ]]; then
       jangada_conta_agy_escolher "$dir" "$conta_agy" || true
     elif jangada_conta_agy_escolher "$dir"; then
       conta_agy="$CONTA_AGY_ESCOLHIDA"
+      conta_auto=1
     else
       # Nenhuma conta confia na pasta (ou o catálogo falhou): vale a primeira,
       # como antes, e a delegação pelo agy já fica indisponível.
       conta_agy="$(jangada_contas_agy | head -n1 | cut -f1)"
       CONTA_AGY_SALDO=""
+      CONTA_AGY_MEDIDA_EM=""
     fi
     if [[ -z "$conta_agy" ]]; then
       echo "jangada-agente: catálogo de contas do agy sem conta; nenhuma sessão criada" >&2
       desfazer_abertura
       exit 1
     fi
-    if [[ -n "$CONTA_AGY_SALDO" ]]; then
-      echo "conta do agy: $conta_agy (gemini ${CONTA_AGY_SALDO}%, medido às $CONTA_AGY_MEDIDA_EM)"
-    else
-      echo "conta do agy: $conta_agy (sem medida)"
-    fi
   fi
   # Depende da conta escolhida acima, que depende da confiança da pasta. O
   # agy roda isolado: a pasta reaproveitada é gravável pelo agente. A cópia
   # protegida ainda não existe, e a raiz do clone é a desta abertura.
+  motivo_troca_conta=""
   if [[ "$base_agente" == agy ]]; then
     modelo_agy="$(jq -r .autor.modelo <<<"$modelos_tarefa")"
-    if ! JANGADA_ISOLAR_RAIZ="${worktree:+$raiz}" JANGADA_ISOLAR_UNICO="$modo_provedor" jangada_agy_no_catalogo "$dir" "$modelo_agy" \
+    if ((conta_auto && ${#CONTA_AGY_ORDEM[@]} > 0)); then
+      achou_conta=0
+      contas_puladas=()
+      pulou_ausente=0
+      pulou_indisp=0
+      for linha_conta in "${CONTA_AGY_ORDEM[@]}"; do
+        IFS=$'\t' read -r cand_conta cand_saldo cand_hora <<<"$linha_conta"
+        cat_rc=0
+        JANGADA_ISOLAR_RAIZ="${worktree:+$raiz}" JANGADA_ISOLAR_UNICO="$modo_provedor" \
+          jangada_agy_no_catalogo "$dir" "$modelo_agy" \
+          "$JANGADA_CORE_PATH/bin/jangada-isolar" --conta "$cand_conta" -- 8<&- || cat_rc=$?
+        if ((cat_rc == 0)); then
+          conta_agy="$cand_conta"
+          CONTA_AGY_SALDO="$cand_saldo"
+          CONTA_AGY_MEDIDA_EM="$cand_hora"
+          achou_conta=1
+          break
+        fi
+        contas_puladas+=("$cand_conta")
+        if ((cat_rc == 2)); then pulou_indisp=1; else pulou_ausente=1; fi
+      done
+      if ((!achou_conta)); then
+        printf -v tentadas '%s, ' "${contas_puladas[@]}"
+        tentadas="${tentadas%, }"
+        if ((${#contas_puladas[@]} == 1)); then
+          echo "jangada-agente: $modelo_agy ausente do catálogo do agy na conta $tentadas ou catálogo indisponível; nenhuma sessão criada, sem trocar de modelo nem de conta" >&2
+        else
+          echo "jangada-agente: $modelo_agy ausente do catálogo do agy ou catálogo indisponível nas contas tentadas ($tentadas); nenhuma sessão criada, sem trocar de modelo" >&2
+        fi
+        desfazer_abertura
+        exit 1
+      fi
+      if ((${#contas_puladas[@]} > 0)); then
+        printf -v puladas '%s, ' "${contas_puladas[@]}"
+        puladas="${puladas%, }"
+        if ((pulou_ausente && !pulou_indisp)); then
+          motivo_troca_conta="$modelo_agy ausente em $puladas"
+        elif ((pulou_indisp && !pulou_ausente)); then
+          motivo_troca_conta="catálogo indisponível em $puladas"
+        else
+          motivo_troca_conta="$modelo_agy ausente ou catálogo indisponível em $puladas"
+        fi
+      fi
+    elif ! JANGADA_ISOLAR_RAIZ="${worktree:+$raiz}" JANGADA_ISOLAR_UNICO="$modo_provedor" jangada_agy_no_catalogo "$dir" "$modelo_agy" \
         "$JANGADA_CORE_PATH/bin/jangada-isolar" ${conta_agy:+--conta "$conta_agy"} -- 8<&-; then
       echo "jangada-agente: $modelo_agy ausente do catálogo do agy${conta_agy:+ na conta $conta_agy} ou catálogo indisponível; nenhuma sessão criada, sem trocar de modelo nem de conta" >&2
       desfazer_abertura
       exit 1
+    fi
+  fi
+  if ((catalogo_agy)); then
+    if [[ -n "$CONTA_AGY_SALDO" ]]; then
+      echo "conta do agy: $conta_agy (gemini ${CONTA_AGY_SALDO}%, medido às $CONTA_AGY_MEDIDA_EM${motivo_troca_conta:+; $motivo_troca_conta})"
+    else
+      echo "conta do agy: $conta_agy (sem medida${motivo_troca_conta:+; $motivo_troca_conta})"
     fi
   fi
 

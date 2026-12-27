@@ -443,7 +443,12 @@ arquivos do estado: não chama o agy nem a rede, e não roda
 `jangada-router cotas --atualizar`. Nome inexistente, em opção ou ambiente,
 recusa antes de criar o worktree. A abertura imprime
 `conta do agy: NOME (gemini NN%, medido às HH:MM)` ou
-`conta do agy: NOME (sem medida)`.
+`conta do agy: NOME (sem medida)`. No autor agy com escolha automática, se o
+modelo pedido faltar no catálogo da conta de maior saldo (ou o catálogo
+falhar), tenta a seguinte na ordem de saldo entre as que confiam na pasta,
+sem trocar de modelo, dizendo qual conta ficou e por quê; se nenhuma tiver o
+modelo, o erro nomeia as contas tentadas. Com `--conta-agy` ou
+`JANGADA_AGY_CONTA`, o erro não troca de conta.
 
 A conta escolhida vai ao `jangada-isolar --conta` e ao campo `conta_agy` do
 registro protegido da sessão (`revisoes/SESSAO.json`). Reabrir uma sessão

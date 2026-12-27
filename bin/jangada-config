@@ -409,16 +409,16 @@ jangada_conta_agy() {
 }
 
 # Diz se MODELO está no catálogo do agy, consultado em PASTA. O PREFIXO é o
-# comando que roda o agy, como o jangada-isolar com a conta. Catálogo
-# indisponível conta como ausência. O id vem antes da tabulação e do nome
-# legível, e só o id inteiro vale.
+# comando que roda o agy, como o jangada-isolar com a conta. Devolve 0 se o
+# modelo está no catálogo, 1 se está ausente e 2 se a consulta ao catálogo
+# falhou. O id vem antes da tabulação e do nome legível, e só o id inteiro vale.
 # Uso: jangada_agy_no_catalogo PASTA MODELO [PREFIXO...]
 jangada_agy_no_catalogo() {
   local pasta="$1" modelo="$2" catalogo
   shift 2
   catalogo="$(cd "$pasta" && timeout 65 env -u JANGADA_SESSAO -u JANGADA_COORDENADOR \
-    JANGADA_HOOK_DESLIGADO=1 "$@" agy models 2>/dev/null </dev/null)" \
-    && grep -E "^${modelo}("$'\t'"|\$)" <<<"$catalogo" >/dev/null
+    JANGADA_HOOK_DESLIGADO=1 "$@" agy models 2>/dev/null </dev/null)" || return 2
+  grep -E "^${modelo}("$'\t'"|\$)" <<<"$catalogo" >/dev/null
 }
 
 # Escolhe a conta do agy para abrir uma sessão: entre as que confiam em PASTA, a
@@ -428,14 +428,16 @@ jangada_agy_no_catalogo() {
 # vencida: ela só ordena as contas e nunca autoriza chamar modelo. Só lê
 # arquivos do estado; não chama o agy nem a rede.
 # Com NOME, mede só essa conta, sem conferir a confiança.
-# Preenche CONTA_AGY_ESCOLHIDA, CONTA_AGY_SALDO (ex.: 94,6) e CONTA_AGY_MEDIDA_EM
-# (HH:MM); os dois últimos ficam vazios sem medida.
+# Preenche CONTA_AGY_ESCOLHIDA, CONTA_AGY_SALDO (ex.: 94,6), CONTA_AGY_MEDIDA_EM
+# (HH:MM) e CONTA_AGY_ORDEM (todas as candidatas na ordem de saldo, como
+# "CONTA<TAB>SALDO<TAB>HORA"); saldo e hora ficam vazios sem medida.
 # Devolve 1 quando nenhuma conta confia e 2 com o catálogo inválido.
 # shellcheck disable=SC2034  # CONTA_AGY_* são lidas por quem carrega este arquivo
 jangada_conta_agy_escolher() {
-  local pasta="$1" fixa="${2:-}" contas n _p _a linha saldo epoch
+  local pasta="$1" fixa="${2:-}" contas n _p _a saida saldo epoch hora
   local -a candidatas=()
   CONTA_AGY_ESCOLHIDA=""; CONTA_AGY_SALDO=""; CONTA_AGY_MEDIDA_EM=""
+  CONTA_AGY_ORDEM=()
   contas="$(jangada_contas_agy)" || return 2
   while IFS=$'\t' read -r n _p _a; do
     if [[ -n "$fixa" ]]; then
@@ -445,7 +447,7 @@ jangada_conta_agy_escolher() {
     fi
   done <<<"$contas"
   ((${#candidatas[@]})) || return 1
-  linha="$(python3 -I -B - "$JANGADA_CORE_PY/nucleo" "$JANGADA_ESTADO" "${candidatas[@]}" <<'PY' 2>/dev/null
+  saida="$(python3 -I -B - "$JANGADA_CORE_PY/nucleo" "$JANGADA_ESTADO" "${candidatas[@]}" <<'PY' 2>/dev/null
 import datetime, json, math, os, stat, sys
 sys.path.insert(0, sys.argv[1])
 import pasta_sessao
@@ -508,21 +510,26 @@ for registro in pasta_sessao.ler_historico(estado, "delegacoes.jsonl"):
             continue
     anotar(registro.get("conta"), registro.get("data"), registro.get("cota_depois"))
 
-melhor = candidatas[0]
-for conta in candidatas[1:]:
-    if conta in medidas and (melhor not in medidas or medidas[conta][1] > medidas[melhor][1]):
-        melhor = conta
-if melhor in medidas:
-    data, valor = medidas[melhor]
-    print(melhor, f"{valor:.2f}".rstrip("0").rstrip(".").replace(".", ","), int(data.timestamp()), sep="\t")
-else:
-    print(melhor, "-", "-", sep="\t")
+for conta in sorted(candidatas, key=lambda c: (0, -medidas[c][1]) if c in medidas else (1, 0.0)):
+    if conta in medidas:
+        data, valor = medidas[conta]
+        print(conta, f"{valor:.2f}".rstrip("0").rstrip(".").replace(".", ","), int(data.timestamp()), sep="\t")
+    else:
+        print(conta, "-", "-", sep="\t")
 PY
-)" || linha="${candidatas[0]}"$'\t-\t-'
-  IFS=$'\t' read -r CONTA_AGY_ESCOLHIDA saldo epoch <<<"$linha"
-  [[ "$saldo" != - && "$epoch" =~ ^[0-9]+$ ]] || return 0
-  CONTA_AGY_MEDIDA_EM="$(date -d "@$epoch" +%H:%M 2>/dev/null)" || return 0
-  CONTA_AGY_SALDO="$saldo"
+)" || saida="$(printf '%s\t-\t-\n' "${candidatas[@]}")"
+  while IFS=$'\t' read -r n saldo epoch; do
+    [[ -n "$n" ]] || continue
+    hora=""
+    if [[ "$saldo" != - && "$epoch" =~ ^[0-9]+$ ]] && hora="$(date -d "@$epoch" +%H:%M 2>/dev/null)"; then
+      :
+    else
+      saldo=""; hora=""
+    fi
+    CONTA_AGY_ORDEM+=("$n"$'\t'"$saldo"$'\t'"$hora")
+  done <<<"$saida"
+  ((${#CONTA_AGY_ORDEM[@]})) || return 1
+  IFS=$'\t' read -r CONTA_AGY_ESCOLHIDA CONTA_AGY_SALDO CONTA_AGY_MEDIDA_EM <<<"${CONTA_AGY_ORDEM[0]}"
 }
 
 # Nomes dos provedores válidos do registro; com FUNCAO, só os que a declaram.

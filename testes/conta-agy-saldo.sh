@@ -88,14 +88,23 @@ escolher() {
 }
 resultado() { escolher "$@"; cat "$tmp/saida"; }
 escolhida() { resultado "$@" | cut -d'|' -f1; }
+ordem() {
+  rodar bash -c 'source "$JANGADA_CORE_PATH/bin/jangada-config"
+    jangada_conta_agy_escolher "$@" || exit
+    printf "%s\n" "${CONTA_AGY_ORDEM[@]}"' _ "$@"
+  cat "$tmp/saida"
+}
 
 catalogo; confia conta1; confia conta2
 
 limpar_medidas
 conferir "sem medida nenhuma: fica a primeira do catálogo" test "$(resultado "$raiz")" = 'conta1||'
+conferir "ordem sem medida mantém a ordem do catálogo" test "$(ordem "$raiz" | cut -f1 | tr '\n' ',')" = 'conta1,conta2,'
 
 cotas 95.13 98
 conferir "saldo maior no cotas.json escolhe a conta2" test "$(resultado "$raiz")" = 'conta2|98|11:50'
+conferir "ordem traz todas as contas confiáveis por saldo decrescente" \
+  test "$(ordem "$raiz")" = $'conta2\t98\t11:50\nconta1\t95,13\t11:50'
 cotas 94.6 90.59
 conferir "saldo maior da conta1 e formato com vírgula" test "$(resultado "$raiz")" = 'conta1|94,6|11:50'
 

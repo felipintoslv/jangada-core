@@ -211,7 +211,10 @@ def preparar_isolamento(estado):
         if pasta.absolute() != pasta.resolve():
             raise ValueError('estado protegido não pode atravessar ligação simbólica')
         for caminho in pasta.rglob('*'):
-            info = caminho.lstat()
+            try:
+                info = caminho.lstat()
+            except FileNotFoundError:
+                continue
             if stat.S_ISLNK(info.st_mode) or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
                 raise ValueError('estado protegido contém ligação ou canal de comunicação')
             if stat.S_ISREG(info.st_mode) and info.st_nlink != 1:
