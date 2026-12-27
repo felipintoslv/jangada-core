@@ -552,9 +552,9 @@ para a raiz. A mensagem diz o que não foi possível ler e qual pasta foi mantid
 
 ### Prazo do Git de fora
 
-Nos fluxos de revisão, integração e encerramento, o Git que lê a pasta do
-agente passa por `jangada_git_seguro`, inclusive quando grava num espelho
-protegido. Só `rev-parse`, `symbolic-ref`, `show-ref`, `config`,
+O Git dos comandos do Core que lê a pasta do agente passa por
+`jangada_git_seguro` no Shell ou por `nucleo/git_seguro.py` no Python,
+inclusive quando grava num espelho protegido. Só `rev-parse`, `symbolic-ref`, `show-ref`, `config`,
 `check-ref-format`, `version` e `var` têm 60 segundos. Todo outro comando,
 inclusive desconhecido, usa 600 segundos. Isso inclui leitura de histórico e
 árvore, atualização do índice e gravação dos arquivos do clone. O campo
@@ -574,6 +574,15 @@ A recusa identifica a pasta; prazo vencido não conta como ref ausente ou
 O `jangada_git_seguro` mantém os erros e os avisos do Git. Só as consultas que
 antes descartavam esses erros usam `jangada_git_consulta`: ela chama o mesmo
 executor e publica o erro guardado quando há prazo vencido ou interrupção.
+No Python, `consulta=True` preserva esse comportamento. Os executores têm
+um teste de paridade das opções, da lista de consultas e dos prazos.
+
+A conferência da pasta acontece uma vez por comando e por pasta, antes do
+primeiro Git. O Python chama `conferir_pasta`; o Shell usa
+`jangada_git_conferir`. Dentro do isolamento, a raiz e a cópia protegida
+ficam ocultas, e a conferência usa a cadeia local de objetos. O espelho
+protegido dispensa essa conferência. O executor Python não abre Shell por
+chamada: aplica os limites ao filho e encerra seu grupo de processos.
 
 Em `jangada-agente-fim`, `jangada-agentes` e `jangada-validar`, toda leitura
 da raiz usa `jangada_raiz_ler`, com prazo, memória limitada, mensagem que cita
@@ -581,19 +590,30 @@ o worktree e `--no-optional-locks`, nos dois modos; `jangada_git_do_dono` fica
 para escritas na raiz ou no espelho e leituras do espelho protegido.
 
 `jangada_git_do_dono` aplica as mesmas restrições de configuração, sem prazo
-nem limite de memória. Os prazos existentes no Git de
-`nucleo/entrega_unica.py` permanecem, e seu tratamento fica para a ISO-06b. O fetch de
+nem limite de memória, nas gravações do dono. `jangada-versao` usa esse
+executor para `add`, `commit` e a criação da tag anotada; as leituras têm prazo.
+Em `nucleo/entrega_unica.py`, o prazo restante da conferência também limita
+o executor Python. A conferência da pasta de objetos da raiz usa
+`jangada_git_consulta` e identifica a raiz se a leitura for interrompida.
+O fetch de
 encerramento leva primeiro o commit do clone ao espelho, com prazo e
 conferência do hash, e depois do espelho à raiz, sem prazo. O avanço rápido
 na raiz também não tem prazo. Um rebase no clone tem prazo; se interrompido,
 o encerramento tenta `rebase --abort`, também com prazo, e recusa a integração
 dizendo o resultado e a pasta. A raiz não muda.
 
+Registros antigos e planos usam o leitor por descritor já existente em
+`nucleo/`: abre sem bloqueio e sem seguir o último link, confere que o
+descritor é regular e limita a leitura a 64 MiB. Os registros em
+`sessoes/SESSAO` mantêm o limite de 1 MiB. O hook compila os bytes já
+conferidos e usa a mesma leitura para reconhecer o interpretador.
+Na medição local da ISO-06b, o hook passou de 31 para 59 ms por gravação e de 12 para 79 ms no início da sessão.
+
 Em raiz rasa ou parcial, o encerramento mantém o fetch direto com prazo, `transfer.fsckObjects=true`,
 `JANGADA_GIT_ENVIO`, conferência da ref e confirmação antes de preservar a pasta.
 
-A cobertura de outros comandos, leitores diretos de arquivos e a busca
-estática de Git em toda a árvore ficam para a ISO-06b.
+A ISO-06b estende a cobertura aos demais comandos, aos leitores diretos de
+arquivos e à busca estática de Git em toda a árvore.
 
 Todo comando do git abre a cadeia inteira de `alternates`, até o `rev-parse`, e
 um FIFO em qualquer elo o prende. Por isso a conferência não usa git e vem antes

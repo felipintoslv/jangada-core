@@ -2,6 +2,7 @@
 
 import ambiente
 import isolamento
+import ast
 import json
 import os
 import re
@@ -626,6 +627,58 @@ class Prazos(unittest.TestCase):
                             falhas.append(f'bin/{nome}:{numero}: {comando or "executor indireto"}')
                     except (ValueError, StopIteration):
                         falhas.append(f'bin/{nome}:{numero}: chamada não reconhecida')
+        self.assertEqual(falhas, [], '\n'.join(falhas))
+
+    def test_demais_git_passam_pelos_executores(self):
+        # Cada exceção tem origem protegida, escrita sem leitura hostil, ou roda
+        # dentro do isolamento. O restante deve usar um dos executores comuns.
+        excecoes = {
+            'bin/jangada-config': (
+                r'git "\$\{args\[@\]\}"',  # corpos dos dois executores únicos
+                r'git -C / config -f "\$JANGADA_CORE_PATH/',  # instalação do dono
+                r'git -C / init -q --bare',  # espelho protegido novo
+                r'git -C / config --file "\$destino/',  # gravação do clone novo
+                r'git -C / check-ref-format',  # não abre repositório
+            ),
+            'bin/jangada-agente-fim': (
+                r'git -C / config -f "\$JANGADA_CORE_PATH/',  # instalação do dono
+                r'git -C / check-ref-format',  # não abre repositório
+            ),
+            'bin/jangada-validar': (
+                r'git -C "\$pasta_pedido"',  # cliente dentro do isolamento
+                r'git -C / (?:check-ref-format|init)',  # sem repo ou foto nova
+                r'git -C "\$(?:foto|foto_exec|dir)"',  # foto protegida ou isolamento
+            ),
+            'bin/jangada-assinar': (r'--exec ',),  # rebase da cópia do dono
+        }
+        falhas = []
+        for arquivo in sorted((CORE / 'bin').glob('jangada*')):
+            if not arquivo.is_file():
+                continue
+            nome = str(arquivo.relative_to(CORE))
+            for linha, texto in enumerate(arquivo.read_text().splitlines(), 1):
+                if texto.lstrip().startswith(('#', 'echo ', 'printf ', '|| erro ')):
+                    continue
+                if texto.lstrip().startswith('for c in "git status"'):
+                    continue  # permissões de comandos, não execução
+                if re.search(r'(?<![\w.-])git\s+(?:-|["\']?\$)', texto):
+                    if texto.strip() == '((rc == 0)) || negar "o rebase de $ramo parou em $worktree; resolva (git -C $worktree rebase --continue) ou desfaça (git -C $worktree rebase --abort) e peça nova revisão"':
+                        continue  # mensagem literal com instruções ao dono, sem execução
+                    if not any(re.search(p, texto) for p in excecoes.get(nome, ())):
+                        falhas.append(f'{nome}:{linha}: Git fora do executor comum')
+                if re.search(r'\[\s*["\']git["\']\s*,', texto):
+                    falhas.append(f'{nome}:{linha}: Git direto em Python embutido')
+        for pasta in ('nucleo', 'orquestracao', 'delegacao', 'validacao', 'provedores'):
+            for arquivo in sorted((CORE / pasta).glob('*.py')):
+                if arquivo == CORE / 'nucleo/git_seguro.py':
+                    continue  # executor único do Python
+                for no in ast.walk(ast.parse(arquivo.read_text())):
+                    if (isinstance(no, ast.Call) and isinstance(no.func, ast.Attribute)
+                            and no.func.attr in {'run', 'Popen', 'check_output', 'call', 'check_call'}
+                            and no.args and isinstance(no.args[0], (ast.List, ast.Tuple))
+                            and no.args[0].elts and isinstance(no.args[0].elts[0], ast.Constant)
+                            and no.args[0].elts[0].value == 'git'):
+                        falhas.append(f'{arquivo.relative_to(CORE)}:{no.lineno}: Git direto em Python')
         self.assertEqual(falhas, [], '\n'.join(falhas))
 
     def test_r2_status_da_raiz_nao_grava_indice(self):

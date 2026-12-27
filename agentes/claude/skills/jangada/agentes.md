@@ -1326,3 +1326,8 @@ Contrato: [implementador](../../../../docs/coordenacao-central/10-executor-agy.m
 - Em Arch com systemd-resolved, `/etc/resolv.conf` pode apontar para `/run`.
   Ocultar `/run` também oculta o DNS. A implementação devolve somente leitura
   o arquivo resolvido, preservando o ocultamento dos soquetes.
+
+- O seletor de `subprocess.Popen.communicate()` consome `InterruptedError`.
+  Um tratador de sinal que levanta essa exceção pode deixar o Git esperando.
+  Use uma exceção própria durante a espera, encerre o grupo e só então
+  converta para o erro público de interrupção.
