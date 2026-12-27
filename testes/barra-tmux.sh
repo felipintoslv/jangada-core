@@ -78,6 +78,46 @@ conferir "marca_papel igual no jangada-agentes" [ "$(funcao jangada-agentes)" = 
 conferir "marca_papel igual no jangada-coordenador" [ "$(funcao jangada-coordenador)" = "$f_agente" ]
 eval "$f_agente"
 
+echo "== prazo fixo da situação na barra"
+prazo_rc=0
+python3 - "$repo_jangada" "$tmp/prazo" <<'PYTEST' || prazo_rc=$?
+from datetime import datetime, timedelta, timezone
+import json, os
+from pathlib import Path
+import subprocess, sys
+
+repo, raiz = map(Path, sys.argv[1:])
+estado = raiz / 'state/jangada'
+env = {k: v for k, v in os.environ.items() if not k.startswith('JANGADA_') and k != 'TMUX'}
+env.update(XDG_CONFIG_HOME=str(raiz / 'config'), XDG_STATE_HOME=str(raiz / 'state'))
+casos = [('concluido-2h', 'concluido', 7200, 'terminou'),
+         ('trabalhando-recente', 'trabalhando', 10, 'trabalhando'),
+         ('concluido-recente', 'concluido', 10, 'terminou'),
+         ('trabalhando-velho', 'trabalhando', 25 * 3600, ''),
+         ('concluido-velho', 'concluido', 25 * 3600, ''),
+         ('interrompido', 'interrompido', 25 * 3600, 'interrompido'),
+         ('interrompido-velho', 'interrompido', 169 * 3600, '')]
+agora = datetime.now(timezone.utc)
+for papel, area in (('autor', 'sessoes'), ('coordenador', 'coordenadores')):
+    for nome, situacao, segundos, esperado in casos:
+        pasta = estado / area / nome if papel == 'autor' else estado / area
+        pasta.mkdir(parents=True, exist_ok=True)
+        dados = dict(sessao=nome, estado=situacao, atualizado=(agora - timedelta(seconds=segundos)).isoformat())
+        (pasta / (nome + '.json')).write_text(json.dumps(dados))
+for valor in (None, '', '0', '1', 'inválido', '-1'):
+    env.pop('JANGADA_AGENTES_GUARDAR', None)
+    if valor is not None:
+        env['JANGADA_AGENTES_GUARDAR'] = valor
+    for papel in ('autor', 'coordenador'):
+        for nome, situacao, segundos, esperado in casos:
+            barra = subprocess.run([str(repo / 'bin/jangada-barra-tmux'), '--papel', papel, '--', nome],
+                                   env=env, capture_output=True, text=True, check=True, timeout=2)
+            assert barra.stdout == (esperado + '\n' if esperado else ''), (valor, papel, nome, barra.stdout, esperado)
+    rotulo = 'ausente' if valor is None else 'vazio' if valor == '' else valor
+    print(f'ok    guarda {rotulo}: prazo fixo para autor e coordenador')
+PYTEST
+conferir "situação da barra independe da retenção da lista" [ "$prazo_rc" -eq 0 ]
+
 echo "== barra no tmux real"
 # nova SERVIDOR SESSAO [PAPEL PROVEDOR]: cria a sessão com as opções da marca_papel.
 nova() {

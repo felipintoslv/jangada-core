@@ -314,14 +314,15 @@ flowchart TD
   e o nome, o `jangada-barra-tmux` mostra a situação do registro
   (`trabalhando`, `esperando você`, `terminou` ou `interrompido`), atualizada
   a cada 5 segundos, e nada quando o estado está ausente, velho ou
-  desconhecido. Um estado conta como velho após 24 horas (ou
-  `JANGADA_AGENTES_GUARDAR`), ou 168 horas para `interrompido`, inclusive com
-  a sessão viva. `terminou` indica só que o agente encerrou a vez dele, não o
-  aceite da tarefa. `esperando você` aparece com pedido na janela, com
-  pergunta aberta ao coordenador (`pergunta_coordenador`, cuja resposta pode
-  vir do coordenador) e com permissão pendente fora da lista após 5 segundos,
-  o que no agy pode ocorrer durante um comando longo já aprovado. O título da
-  janela continua sendo o nome da sessão.
+  desconhecido. Um estado conta como velho após 24 horas, ou 168 horas para
+  `interrompido`, inclusive com a sessão viva. `JANGADA_AGENTES_GUARDAR` vale
+  só para as sessões encerradas na lista. `terminou` indica só que o agente
+  encerrou a vez dele, não o aceite da tarefa. `esperando você` aparece com
+  pedido na janela, com pergunta aberta ao coordenador
+  (`pergunta_coordenador`, cuja resposta pode vir do coordenador) e com
+  permissão pendente fora da lista após 5 segundos, o que no agy pode ocorrer
+  durante um comando longo já aprovado. O título da janela continua sendo o
+  nome da sessão.
 
 ### Autor agy
 

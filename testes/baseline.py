@@ -260,7 +260,8 @@ class Baseline(unittest.TestCase):
         trava.mkdir()
         comando = ['bash', '-c',
                    'source "$1/bin/jangada-config"; '
-                   'segurar() { echo pronta; sleep 30; }; '
+                   # O filho precisa existir antes de o teste sinalizar o grupo.
+                   'segurar() { sleep 30 & echo pronta; wait; }; '
                    'jangada_com_trava_dir "$2" segurar', '_', str(REPO), str(trava)]
         processo = subprocess.Popen(comando, env=self.env, stdout=subprocess.PIPE,
                                     text=True, start_new_session=True)
@@ -268,8 +269,8 @@ class Baseline(unittest.TestCase):
             self.assertEqual(processo.stdout.readline().strip(), 'pronta')
         finally:
             os.killpg(processo.pid, signal.SIGTERM)
-            processo.wait(timeout=5)
-            processo.stdout.close()
+            # Descendentes herdam a trava e a saída; esperar só o pai não basta.
+            processo.communicate(timeout=5)
         resultado = subprocess.run(['bash', '-c', 'source "$1/bin/jangada-config"; '
                                     'jangada_com_trava_dir "$2" true', '_', str(REPO), str(trava)],
                                    env=self.env, capture_output=True, timeout=10)
