@@ -76,6 +76,18 @@ class Ambiente:
             f'JANGADA_PROJETOS={self.raiz.parent}\nJANGADA_WORKTREES={self.clones}\n'
             f'JANGADA_REPO={self.raiz}\nJANGADA_GIT_PRAZO={prazo}\n')
 
+    def aprovar(self, s, pasta):
+        cabeca = self.git(pasta, 'rev-parse', 'HEAD')
+        marca = dict(cabeca=cabeca, num=1, limpo=True, base='main',
+                     base_sha=self.git(self.raiz, 'rev-parse', 'main'), candidate_sha=cabeca,
+                     candidate_tree=self.git(pasta, 'rev-parse', 'HEAD^{tree}'),
+                     reviewer='codex', author='claude', local_verified=True, independent=True)
+        nome = self.estado / 'revisoes' / ('validacao-' + s)
+        nome.with_suffix('.aprovado').write_text(json.dumps(marca))
+        Path(str(nome) + '-r1.contexto.json').write_text(json.dumps(marca))
+        Path(str(nome) + '-r1.md').write_text('STATUS: APROVADO\nParecer fictício deste teste.\n')
+        return marca
+
     def prazo_curto(self):
         self.configurar('1')
         real_timeout = shutil.which('timeout')
@@ -448,7 +460,7 @@ class Prazos(unittest.TestCase):
                        'pid = os.fork()\n'
                        'if pid == 0:\n'
                        ' signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
-                       ' open(os.environ["HOME"] + "/filho", "w").write(str(os.getpid()))\n'
+                       ' open(os.environ["HOME"] + "/filho", "w").write(str(os.getpid()) + " " + str(os.getpgrp()))\n'
                        ' time.sleep(300)\n'
                        'else:\n'
                        ' time.sleep(300)\n')
@@ -463,12 +475,17 @@ class Prazos(unittest.TestCase):
                                       '_', str(CORE), str(self.a.raiz)], env=self.a.env,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      start_new_session=True)
+                filho = grupo = None
                 try:
                     fim = time.monotonic() + 3
-                    while not marcador.exists() and time.monotonic() < fim:
+                    while time.monotonic() < fim:
+                        try:
+                            filho, grupo = map(int, marcador.read_text().split())
+                            break
+                        except (FileNotFoundError, ValueError):
+                            pass
                         time.sleep(.01)
-                    self.assertTrue(marcador.exists())
-                    filho = int(marcador.read_text())
+                    self.assertIsNotNone(filho, 'o filho não terminou de gravar sua identidade')
                     if sinal:
                         os.killpg(p.pid, sinal)
                     out, err = p.communicate(timeout=5)
@@ -485,9 +502,14 @@ class Prazos(unittest.TestCase):
                     else:
                         self.fail('filho do git continuou vivo')
                 finally:
+                    if grupo is not None:
+                        try:
+                            os.killpg(grupo, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
                     if p.poll() is None:
                         os.killpg(p.pid, signal.SIGKILL)
-                        p.communicate()
+                    p.communicate(timeout=5)
                     for cano in (p.stdin, p.stdout, p.stderr):
                         if cano is not None:
                             cano.close()
@@ -522,6 +544,177 @@ class Prazos(unittest.TestCase):
             funcoes.append(texto[inicio:fim])
         texto = '\n'.join(funcoes)
         return texto + ('\nraiz="$2"; fonte="$3"; worktree="$3"; ramo="$4"; s="$5"; modo_clone=1; guardar_ramo' if chamar else '')
+
+    def test_r2_comando_inteiro_commit_da_base_fifo(self):
+        s, pasta = self.a.sessao('basefifo', antiga=True)
+        base = self.a.git(self.a.raiz, 'rev-parse', 'HEAD')
+        (pasta / 'entrega').write_text('entrega')
+        self.a.git(pasta, 'add', '-A')
+        self.a.git(pasta, 'commit', '-qm', 'entrega')
+        objeto = self.a.raiz / '.git/objects' / base[:2] / base[2:]
+        objeto.unlink()
+        os.mkfifo(objeto)
+        self.prazo_curto()
+        p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), s], entrada=b'n\n', prazo=5)
+        self.assertNotEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertIn(b'prazo', p.stderr)
+        self.assertIn(str(pasta).encode(), p.stderr)
+        self.assertTrue((self.a.estado / 'revisoes' / (s + '.json')).exists())
+        self.assertFalse((self.a.pasta / 'casa/mortas').exists())
+
+    def test_r2_regra_estatica_de_leitura_da_raiz(self):
+        escritas = {'fetch', 'merge', 'update-ref', 'branch', 'worktree', 'init', 'checkout'}
+        falhas = []
+        for nome in ('jangada-agente-fim', 'jangada-agentes', 'jangada-validar'):
+            texto = (CORE / 'bin' / nome).read_text().replace('\\\n', ' ')
+            for numero, linha in enumerate(texto.splitlines(), 1):
+                if linha.lstrip().startswith('#'):
+                    continue
+                if re.search(r'\bgit\s+-C\s+"?\$(?:\{)?raiz(?:_[a-z]+)*\b', linha) and not linha.lstrip().startswith(('echo ', 'printf ')):
+                    falhas.append(f'bin/{nome}:{numero}: git direto na raiz')
+                for chamada in re.finditer(r'\bjangada_git_do_dono\b', linha):
+                    args = shlex.shlex(linha[chamada.end():], posix=True, punctuation_chars=';&|()<>{}')
+                    args.whitespace_split = True
+                    espelho = False
+                    comando = ''
+                    try:
+                        for palavra in args:
+                            if palavra in ('-C', '-c', '--git-dir', '--work-tree'):
+                                next(args)
+                            elif palavra.startswith('--git-dir='):
+                                espelho = palavra == '--git-dir=$espelho'
+                            elif not palavra.startswith('-'):
+                                comando = palavra
+                                break
+                        if comando == '$@' and espelho:
+                            continue
+                        if comando not in escritas or (comando == 'worktree' and next(args) != 'remove'):
+                            falhas.append(f'bin/{nome}:{numero}: {comando or "executor indireto"}')
+                    except (ValueError, StopIteration):
+                        falhas.append(f'bin/{nome}:{numero}: chamada não reconhecida')
+        self.assertEqual(falhas, [], '\n'.join(falhas))
+
+    def test_r2_status_da_raiz_nao_grava_indice(self):
+        indice = self.a.raiz / '.git/index'
+        antes = indice.read_bytes()
+        dado = self.a.raiz / 'dado'
+        instante = dado.stat().st_mtime + 2
+        os.utime(dado, (instante, instante))
+        p = self.a.shell('jangada_raiz_ler "$2" "$2" status --porcelain', self.a.raiz)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout, b'')
+        self.assertEqual(indice.read_bytes(), antes)
+
+    def test_r2_integracao_blob_fifo_depois_da_revisao(self):
+        s, pasta = self.a.sessao('blobfifo', antiga=True)
+        (pasta / 'entrega').write_text('entrega')
+        self.a.git(pasta, 'add', '-A')
+        self.a.git(pasta, 'commit', '-qm', 'entrega')
+        marca = self.a.aprovar(s, pasta)
+        texto = self.funcoes_do_fim(('dir_comum', 'alternates_da_raiz', 'espelho_git', 'levar_ao_espelho'), False)
+        p = self.a.shell(texto + '\nraiz="$2"; fonte="$2"; worktree="$3"; modo_clone=0; '
+                         's="$4"; ponta_base="$5"; cabeca="$6"; levar_ao_espelho',
+                         self.a.raiz, pasta, s, marca['base_sha'], marca['candidate_sha'])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        sha = self.a.git(pasta, 'rev-parse', 'HEAD:entrega')
+        objeto = self.a.raiz / '.git/objects' / sha[:2] / sha[2:]
+        objeto.unlink()
+        os.mkfifo(objeto)
+        self.prazo_curto()
+        p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), '--integrar', s], entrada=b's\n', prazo=8)
+        self.assertNotEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertIn(b'prazo', p.stderr)
+        self.assertIn(str(pasta).encode(), p.stderr)
+        self.assertEqual(self.a.git(self.a.raiz, 'rev-parse', 'main'), marca['base_sha'])
+        self.assertTrue(pasta.is_dir())
+
+    def test_r2_previas_com_ref_fifo(self):
+        s, pasta = self.a.sessao('previafifo', antiga=True)
+        self.a.aprovar(s, pasta)
+        ref = self.a.raiz / '.git/refs/heads/agente/previafifo'
+        ref.unlink()
+        os.mkfifo(ref)
+        self.prazo_curto()
+        for opcao in ('--previa', '--integracao-json'):
+            with self.subTest(opcao=opcao):
+                p = self.a.rodar([str(CORE / 'bin/jangada-agentes'), opcao, s], prazo=5)
+                self.assertIn('leitura não concluída'.encode(), p.stdout + p.stderr)
+                self.assertIn(str(pasta).encode(), p.stdout + p.stderr)
+                self.assertNotIn('não é do commit atual'.encode(), p.stdout)
+                if opcao == '--integracao-json':
+                    self.assertNotEqual(p.returncode, 0, (p.stdout, p.stderr))
+
+    def test_r2_previas_com_commit_da_base_e_blob_fifo(self):
+        for lugar, opcao in (('base', '--previa'), ('blob', '--integracao-json')):
+            with self.subTest(lugar=lugar):
+                s, pasta = self.a.sessao('previa' + lugar, antiga=True)
+                (pasta / 'entrega').write_text('entrega')
+                self.a.git(pasta, 'add', '-A')
+                self.a.git(pasta, 'commit', '-qm', 'entrega')
+                marca = self.a.aprovar(s, pasta)
+                sha = marca['base_sha'] if lugar == 'base' else self.a.git(pasta, 'rev-parse', 'HEAD:entrega')
+                objeto = self.a.raiz / '.git/objects' / sha[:2] / sha[2:]
+                dados = objeto.read_bytes()
+                objeto.unlink()
+                os.mkfifo(objeto)
+                try:
+                    self.prazo_curto()
+                    p = self.a.rodar([str(CORE / 'bin/jangada-agentes'), opcao, s], prazo=5)
+                    self.assertIn('leitura não concluída'.encode(), p.stdout + p.stderr)
+                    self.assertIn(str(pasta).encode(), p.stdout + p.stderr)
+                    self.assertNotIn('aprovação vale para'.encode(), p.stdout)
+                    self.assertNotIn('não é do commit atual'.encode(), p.stdout)
+                    if opcao == '--integracao-json':
+                        self.assertNotEqual(p.returncode, 0, (p.stdout, p.stderr))
+                finally:
+                    objeto.unlink()
+                    objeto.write_bytes(dados)
+
+    def test_r2_worktree_trocado_depois_do_kill(self):
+        for alteracao in ('fifo', 'arquivo'):
+            with self.subTest(alteracao=alteracao):
+                s, pasta = self.a.sessao('aposkill' + alteracao, antiga=True)
+                alvo = pasta / ('.gitignore' if alteracao == 'fifo' else 'novo')
+                acao = ('mkfifo ' + shlex.quote(str(alvo)) if alteracao == 'fifo'
+                        else 'echo novo >' + shlex.quote(str(alvo)))
+                (self.a.pasta / 'bin/tmux').write_text('#!/bin/bash\ncase " $* " in\n'
+                                                     ' *" has-session "*) exit 1 ;;\n'
+                                                     ' *" list-sessions "*) exit 0 ;;\n'
+                                                     ' *" kill-session "*) ' + acao + ' ;;\nesac\n')
+                self.prazo_curto()
+                p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), s], entrada=b'n\n', prazo=6)
+                self.assertNotEqual(p.returncode, 0, (p.stdout, p.stderr))
+                self.assertIn(str(pasta).encode(), p.stderr)
+                self.assertIn(b'prazo' if alteracao == 'fifo' else b'depois de parar', p.stderr)
+                self.assertTrue(pasta.is_dir())
+                self.assertTrue((self.a.estado / 'revisoes' / (s + '.json')).exists())
+                self.assertFalse(list((self.a.estado / 'revisoes/arquivo').glob('*.json')))
+
+    def test_r2_raiz_parcial_com_espelho_vazio(self):
+        origem = self.a.pasta / 'origem-parcial'
+        self.a.git(self.a.raiz, 'clone', '-q', str(self.a.raiz), str(origem))
+        self.a.git(origem, 'config', 'uploadpack.allowFilter', 'true')
+        antigo = self.a.git(origem, 'rev-parse', 'HEAD:dado')
+        (origem / 'dado').write_text('base atual\n')
+        self.a.git(origem, 'commit', '-am', 'base atual')
+        shutil.rmtree(self.a.raiz)
+        self.a.raiz.mkdir()
+        self.a.git(origem, 'clone', '-q', '--filter=blob:none', origem.as_uri(), str(self.a.raiz))
+        self.a.git(self.a.raiz, 'config', 'maintenance.auto', 'false')
+        p = self.a.rodar(['git', '-C', str(self.a.raiz), '--no-lazy-fetch', 'cat-file', '-e', antigo])
+        self.assertNotEqual(p.returncode, 0, 'o blob antigo precisa faltar na raiz parcial')
+        s, pasta = self.a.sessao('parcial')
+        (pasta / 'entrega').write_text('entrega')
+        self.a.git(pasta, 'add', '-A')
+        self.a.git(pasta, 'commit', '-qm', 'entrega')
+        cabeca = self.a.git(pasta, 'rev-parse', 'HEAD')
+        p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), s], prazo=8)
+        self.assertNotIn('não foi possível levar'.encode(), p.stderr)
+        self.assertEqual(self.a.git(self.a.raiz, 'rev-parse', 'agente/parcial'), cabeca)
+        if isolamento.sem_autoridade() and b'AUTORIZACAO_RECUSADA' in p.stderr:
+            self.skipTest('arquivamento da raiz parcial exige o controlador de fora')
+        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertFalse(pasta.exists())
 
     def test_r1_classes_pesadas_por_padrao(self):
         self.prazo_curto()
