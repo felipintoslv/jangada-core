@@ -583,6 +583,7 @@ primeiro Git. O Python chama `conferir_pasta`; o Shell usa
 ficam ocultas, e a conferência usa a cadeia local de objetos. O espelho
 protegido dispensa essa conferência. O executor Python não abre Shell por
 chamada: aplica os limites ao filho e encerra seu grupo de processos.
+Na abertura, `--clone-novo` dispensa somente a cópia protegida do clone recém-criado pela própria abertura e mantém a conferência da cadeia local.
 
 Em `jangada-agente-fim`, `jangada-agentes` e `jangada-validar`, toda leitura
 da raiz usa `jangada_raiz_ler`, com prazo, memória limitada, mensagem que cita

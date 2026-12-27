@@ -195,20 +195,7 @@ registro_ferramentas=""; cotas_modelos='[]'
 artefato=""; cortado=false
 tentativas="${JANGADA_DELEGAR_TENTATIVAS:-[]}"
 roteamento_id="${JANGADA_DELEGAR_ROTEAMENTO_ID:-$delegacao_id}"
-jangada_git_conferir "$PWD" || exit "$?"
-rc_git=0
-pasta="$(jangada_git_consulta rev-parse --show-toplevel)" || rc_git=$?
-jangada_git_interrompido "$rc_git" && exit "$rc_git"
-[[ -n "$pasta" ]] || pasta="$PWD"
-rc_git=0
-projeto="$(jangada_git_consulta rev-parse --path-format=absolute --git-common-dir)" || rc_git=$?
-jangada_git_interrompido "$rc_git" && exit "$rc_git"
-projeto="$(basename "$(dirname "${projeto:-$pasta/.}")")"
-# No clone da sessão o nome é o da raiz gravada no config dele.
-rc_git=0
-raiz_clone="$(jangada_git_consulta config --local --get jangada.raiz)" || rc_git=$?
-jangada_git_interrompido "$rc_git" && exit "$rc_git"
-[[ "$raiz_clone" != /* ]] || projeto="$(basename "$raiz_clone")"
+pasta="$PWD"; projeto="${PWD##*/}"; raiz_clone=""
 
 if [[ "$destino" == local ]]; then
   modelo="${JANGADA_LOCAL_MODELO:-qwen3:4b}"
@@ -290,6 +277,22 @@ recusar() {
   registrar 4 "$1"
   exit 4
 }
+
+jangada_git_conferir "$PWD" || recusar "pasta recusada pela conferência do Git" git_recusado
+rc_git=0
+pasta_git="$(jangada_git_consulta rev-parse --show-toplevel)" || rc_git=$?
+jangada_git_interrompido "$rc_git" && recusar "consulta do Git não concluída (código $rc_git)" git_interrompido
+[[ -z "$pasta_git" ]] || pasta="$pasta_git"
+rc_git=0
+comum_git="$(jangada_git_consulta rev-parse --path-format=absolute --git-common-dir)" || rc_git=$?
+jangada_git_interrompido "$rc_git" && recusar "consulta do Git não concluída (código $rc_git)" git_interrompido
+projeto="$(basename "$(dirname "${comum_git:-$pasta/.}")")"
+# No clone da sessão o nome é o da raiz gravada no config dele.
+rc_git=0
+raiz_clone="$(jangada_git_consulta config --local --get jangada.raiz)" || rc_git=$?
+jangada_git_interrompido "$rc_git" && recusar "consulta do Git não concluída (código $rc_git)" git_interrompido
+[[ "$raiz_clone" != /* ]] || projeto="$(basename "$raiz_clone")"
+
 
 verificar_saida() {
   [[ -n "$capacidade" ]] || return 0
@@ -1091,7 +1094,7 @@ conferir_conta() {
     [[ "$principal" == /* ]] \
       || { rc_git=0
          principal="$(jangada_git_consulta -C "$pasta" worktree list --porcelain | sed -n '1s/^worktree //p')" || rc_git=$?
-         jangada_git_interrompido "$rc_git" && exit "$rc_git"
+         jangada_git_interrompido "$rc_git" && recusar "consulta do Git não concluída (código $rc_git)" git_interrompido
          :
        }
     retomar="fora da sessão isolada, rode jangada-agentes --confianca ${JANGADA_SESSAO:-SESSAO}"

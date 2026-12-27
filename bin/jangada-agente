@@ -1037,7 +1037,7 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
   # que o agente mudou ali não pode ser sobrescrito. A confiança do agy fica
   # para a conferência adiante, que conhece os provedores da tarefa.
   if ((worktree_criado)); then
-    JANGADA_ISOLAR_UNICO="$modo_provedor" "$JANGADA_CORE_PATH/bin/jangada-worktree-preparar" --sem-confianca "$raiz" "$worktree" 8<&- \
+    JANGADA_ISOLAR_UNICO="$modo_provedor" "$JANGADA_CORE_PATH/bin/jangada-worktree-preparar" --clone-novo --sem-confianca "$raiz" "$worktree" 8<&- \
       || { desfazer_worktree; exit 1; }
   fi
   dir="$worktree"

@@ -14,6 +14,7 @@ import math
 import os
 import pathlib
 import re
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -40,6 +41,7 @@ LIMITE_LEITURA = 1024 * 1024
 LIMITE_BANCO = 64 * 1024 * 1024
 CACHE_PADRAO = 5
 CACHE_TETO = 365 * 24 * 60
+PRAZO_CONTAS = 30
 GRUPO = re.compile(r'[a-z0-9-]+')
 BALDE = re.compile(r'(.+)-(5h|weekly)')
 NOME_CONTA = re.compile(r'[A-Za-z0-9_-]+')
@@ -356,8 +358,37 @@ def ler_regular(caminho):
 
 
 def contas_agy(core):
-    resposta = subprocess.run(['bash', '-c', LISTAR_CONTAS, 'jangada-cotas', str(core / 'bin/jangada-config')],
-                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30, check=False)
+    comando = ['bash', '-c', 'set -o pipefail\n' + LISTAR_CONTAS,
+               'jangada-cotas', str(core / 'bin/jangada-config')]
+    processo = subprocess.Popen(comando, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        saida, erro = processo.communicate(timeout=PRAZO_CONTAS)
+    except BaseException as falha:
+        try:
+            os.killpg(processo.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            saida, erro = processo.communicate(timeout=3)
+        except subprocess.TimeoutExpired:
+            os.killpg(processo.pid, signal.SIGKILL)
+            saida, erro = processo.communicate()
+        if erro:
+            sys.stderr.write(erro)
+        if isinstance(falha, subprocess.TimeoutExpired):
+            motivo = f'prazo da consulta de contas vencido em {os.getcwd()}; operação recusada'
+            print('jangada-router: ' + motivo, file=sys.stderr)
+            raise TimeoutError(motivo) from falha
+        raise
+    finally:
+        try:
+            os.killpg(processo.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    resposta = subprocess.CompletedProcess(comando, processo.returncode, saida, erro)
+    if resposta.stderr:
+        sys.stderr.write(resposta.stderr)
     if resposta.returncode != 0:
         raise ValueError('catálogo de contas do agy inválido')
     contas = []

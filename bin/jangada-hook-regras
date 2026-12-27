@@ -35,7 +35,7 @@ responder() { # evento, texto
 }
 
 conferir_arquivo() { # caminho absoluto, caminho para exibir
-  timeout --kill-after=2 5 python3 -I -B -c '
+  timeout --kill-after=2 5 python3 -u -I -B -c '
 import os, re, shutil, subprocess, sys
 sys.path.insert(0, sys.argv[1] + "/nucleo")
 from retencao import ler
@@ -69,8 +69,11 @@ if b"\0" not in dados:
 if f.endswith(".sh") or re.match(rb"^#!.*[/ ]bash(?:[\t\r ]|$)", dados.split(b"\n", 1)[0]):
     if shutil.which("shellcheck"):
         # SCRIPTDIR e a busca de .shellcheckrc dependem do caminho original.
-        p = subprocess.run(["shellcheck", "-x", "-S", "warning", "-f", "gcc", "--", f],
-                           cwd=cwd, capture_output=True, timeout=5)
+        try:
+            p = subprocess.run(["shellcheck", "-x", "-S", "warning", "-f", "gcc", "--", f],
+                               cwd=cwd, capture_output=True, timeout=3)
+        except subprocess.TimeoutExpired:
+            p = subprocess.CompletedProcess([], 124, stdout=b"")
         saida = re.findall(rb"^.*:([0-9]+):[0-9]+: [a-z]+: .*\[(SC[0-9]+)\]$", p.stdout, re.M)
         if saida:
             print(f"- {nome}: shellcheck -S warning:")

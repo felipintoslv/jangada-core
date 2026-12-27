@@ -1846,7 +1846,14 @@ jangada_alterar_estado() {
   local rc=0
   _aplicar_jq() {
     local texto
-    texto="$(jangada_ler_regular "$arq")" && jq "$@" <<<"$texto" >"$tmp" 2>/dev/null && mv "$tmp" "$arq"
+    if command -v python3 >/dev/null 2>&1; then
+      texto="$(jangada_ler_regular "$arq")" && jq "$@" <<<"$texto" >"$tmp" 2>/dev/null || return 1
+    else
+      # Sem Python, ficam a conferência pelo nome e a leitura antiga do jq.
+      [[ -f "$arq" && ! -L "$arq" && -r "$arq" ]] || return 1
+      jq "$@" "$arq" >"$tmp" 2>/dev/null || return 1
+    fi
+    mv "$tmp" "$arq"
   }
   jangada_com_trava_dir "$(dirname "$arq")" _aplicar_jq "$@" || rc=$?
   if ((rc == 0)); then

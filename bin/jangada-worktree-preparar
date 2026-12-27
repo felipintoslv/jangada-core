@@ -11,6 +11,7 @@
 #                    Sai com 0 (worktree confiável), 2 (o agy não confia na
 #                    raiz), 3 (o worktree não é da raiz), 4 (gravação não
 #                    confirmada) ou 5 (sessão isolada)
+# --clone-novo é exclusivo do clone recém-criado pela abertura: dispensa somente a cópia protegida e mantém a conferência da cadeia local.
 #
 # Lê três arquivos na raiz do repositório, todos opcionais:
 #   .worktreeinclude       padrões no formato do .gitignore; o que casar e for
@@ -28,12 +29,13 @@ set -euo pipefail
 # shellcheck source=bin/jangada-config
 source "$(dirname "${BASH_SOURCE[0]}")/jangada-config"
 
-simular=0; so_confianca=0; sem_confianca=0
+simular=0; so_confianca=0; sem_confianca=0; clone_novo=0
 while (($#)); do
   case "$1" in
     --simular) simular=1; shift ;;
     --so-confianca) so_confianca=1; shift ;;
     --sem-confianca) sem_confianca=1; shift ;;
+    --clone-novo) clone_novo=1; shift ;;
     -h|--ajuda) sed -n '2,27s/^# \{0,1\}//p' "$0"; exit 0 ;;
     --) shift; break ;;
     -*) echo "opção desconhecida: $1" >&2; exit 1 ;;
@@ -129,7 +131,12 @@ reflink_provavel() {
 }
 
 jangada_git_conferir "$raiz" || exit "$?"
-jangada_git_conferir "$worktree" "$raiz" || exit "$?"
+if ((clone_novo)); then
+  # A abertura ainda não publicou a cópia protegida do clone que acabou de criar.
+  jangada_alternates_regular "$worktree" || { avisar "$JANGADA_ALTERNATES_MOTIVO"; exit 1; }
+else
+  jangada_git_conferir "$worktree" "$raiz" || exit "$?"
+fi
 copiados=0; ligados=0
 
 # 1. Cópia do que o .worktreeinclude pede.
