@@ -505,6 +505,296 @@ especificacoes(sys.argv[2], Path(sys.argv[3]))
                         a.fechar()
 
 
+    def test_estado_sem_python_preserva_gravacao_e_recusa_fontes_especiais(self):
+        minimo = self.a.pasta / 'minimo'
+        minimo.mkdir()
+        for nome in ('bash', 'jq', 'dirname', 'mkdir', 'rmdir', 'mv', 'sleep', 'date'):
+            (minimo / nome).symlink_to(shutil.which(nome))
+        self.a.env['PATH'] = str(minimo)
+        arquivo = self.a.estado / 'agentes/estado.json'
+        arquivo.write_text('{"estado":"iniciado"}')
+        comando = 'jangada_alterar_estado "$2" "$2.tmp" \'.estado = "concluido"\''
+        p = self.a.shell(comando, arquivo)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(json.loads(arquivo.read_text())['estado'], 'concluido')
+        for tipo in ('fifo', 'link'):
+            arquivo.unlink()
+            if tipo == 'fifo':
+                os.mkfifo(arquivo)
+            else:
+                arquivo.symlink_to(self.a.raiz / 'dado')
+            p = self.a.shell(comando, arquivo, prazo=2)
+            self.assertNotEqual(p.returncode, 0)
+
+    def test_preparar_clone_novo_dispensa_so_copia_protegida(self):
+        sessao, clone = self.a.sessao('novo')
+        copia = self.a.estado / 'revisoes' / (sessao + '.json')
+        copia.unlink()
+        copia.symlink_to(self.a.raiz / 'dado')
+        comando = [str(CORE / 'bin/jangada-worktree-preparar'), '--sem-confianca', '--simular',
+                   str(self.a.raiz), str(clone)]
+        p = self.a.rodar(comando)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(b'protegida', p.stderr)
+        comando.insert(1, '--clone-novo')
+        p = self.a.rodar(comando)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        alternates = clone / '.git/objects/info/alternates'
+        alternates.unlink()
+        os.mkfifo(alternates)
+        p = self.a.rodar(comando, prazo=3)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(b'regular', p.stderr)
+
+    def test_core_sem_config_continua_recusado(self):
+        incompleto = self.a.pasta / 'core-incompleto'
+        incompleto.mkdir()
+        with mock.patch.object(seguro, 'CORE', incompleto), self.assertRaisesRegex(ValueError, 'jangada-config'):
+            seguro.conferir_pasta(self.a.raiz, env=self.a.env)
+
+    def test_core_reduzido_do_executor_copia_config(self):
+        spec = importlib.util.spec_from_file_location('fixture_executor_config', CORE / 'testes/executor.py')
+        fixture = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fixture)
+        teste = fixture.Execucao('test_principais_entregam_sem_aprovar_ou_chamar_outro_modelo')
+        try:
+            with mock.patch.object(fixture, 'Estado'):
+                teste.setUp()
+            self.assertEqual((teste.raiz / 'bin/jangada-config').read_bytes(),
+                             (CORE / 'bin/jangada-config').read_bytes())
+        finally:
+            teste.doCleanups()
+
+    def test_regra_estatica_recusa_git_antigo_em_shell_e_python(self):
+        raiz = self.a.pasta / 'fontes-estaticas'
+        (raiz / 'bin').mkdir(parents=True)
+        (raiz / 'orquestracao').mkdir()
+        shell = raiz / 'bin/jangada-delegar'
+        python = raiz / 'orquestracao/cotas.py'
+        antigas = [
+            'pasta="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"',
+            'projeto="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"',
+            'raiz_clone="$(git config --local --get jangada.raiz 2>/dev/null || true)"',
+            'repo="$(git rev-parse --show-toplevel 2>/dev/null || echo "$JANGADA_CORE_PATH")"',
+            'pasta="$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null rev-parse --show-toplevel 2>/dev/null || pwd)"',
+            'git status', 'echo x | git diff', 'true && git log', 'true; git show',
+            'timeout 5 git status', 'printf "%s" "$(git version)"',
+            'while read -r x; do :; done < <(git ls-files)',
+            'case x in x) git status;; esac',
+        ]
+        regra = git_prazo.Prazos('test_demais_git_passam_pelos_executores')
+        for linha in antigas:
+            for linguagem in ('shell', 'python'):
+                with self.subTest(linha=linha, linguagem=linguagem):
+                    shell.write_text(linha if linguagem == 'shell' else '# sem Git\n')
+                    python.write_text('LISTAR_CONTAS = ' + repr(linha) if linguagem == 'python' else '')
+                    with mock.patch.object(git_prazo, 'CORE', raiz), self.assertRaises(AssertionError):
+                        regra.test_demais_git_passam_pelos_executores()
+        for linha in ('echo "git status"', 'printf "%s" \'git rev-parse HEAD\'', 'find . -name .git -prune', 'command -v git'):
+            self.assertEqual(git_prazo.git_em_shell(linha), [], linha)
+
+    def test_config_link_e_ilegivel_mantem_paridade(self):
+        arquivo = self.a.config / 'jangada.conf'
+        externo = self.a.pasta / 'dotfiles.conf'
+        externo.write_text('JANGADA_GIT_PRAZO=17\n')
+        arquivo.unlink()
+        arquivo.symlink_to(externo)
+        self.assertEqual(seguro.prazo_pesado(self.a.env), 17)
+        p = self.a.shell('printf "%s" "$JANGADA_GIT_PRAZO"')
+        self.assertEqual(p.stdout, b'17')
+        for tipo in ('ausente', 'fifo', 'pasta'):
+            with self.subTest(tipo=tipo):
+                arquivo.unlink(missing_ok=True)
+                if tipo == 'fifo':
+                    os.mkfifo(arquivo)
+                elif tipo == 'pasta':
+                    arquivo.mkdir()
+                self.assertEqual(seguro.prazo_pesado(self.a.env), 600)
+                p = self.a.shell('printf "%s" "$JANGADA_GIT_PRAZO"')
+                self.assertEqual(p.stdout, b'600')
+                if tipo == 'pasta':
+                    arquivo.rmdir()
+        with mock.patch.object(seguro, 'ler_regular', side_effect=PermissionError('ilegível')):
+            self.assertEqual(seguro.prazo_pesado(self.a.env), 600)
+
+    def test_mapa_recusa_sinal_nas_duas_consultas(self):
+        real = shutil.which('git')
+        for comando in ('rev-parse', 'ls-files'):
+            for codigo in (128, 124, 137, 143):
+                with self.subTest(comando=comando, codigo=codigo):
+                    self.git_falso('import os, sys\n'
+                                   f'if {comando!r} in sys.argv: sys.exit({codigo})\n'
+                                   f'os.execv({real!r}, [{real!r}]+sys.argv[1:])\n')
+                    p = self.a.rodar([str(CORE / 'bin/jangada-mapa'), str(self.a.raiz)])
+                    if codigo == 128:
+                        self.assertEqual(p.returncode, 0, p.stderr)
+                        self.assertEqual(p.stderr, b'')
+                    else:
+                        self.assertNotEqual(p.returncode, 0)
+                        self.assertEqual(p.stdout, b'')
+                        self.assertIn(str(self.a.raiz).encode(), p.stderr)
+
+    def test_versao_sem_commits_igual_a_base(self):
+        vazio = self.a.pasta / 'vazio'
+        self.a.git(self.a.raiz, 'init', '-q', str(vazio))
+        resultados = []
+        for core in (self.base(), CORE):
+            p = self.a.rodar([str(core / 'bin/jangada-versao'), '-C', str(vazio)])
+            resultados.append((p.returncode, p.stdout, p.stderr))
+        self.assertEqual(resultados[0], resultados[1])
+        self.assertEqual(resultados[1][0], 0)
+        self.assertIn(b'sem vers', resultados[1][1])
+
+    def test_versao_toda_leitura_recusa_sinal_e_preserva_falha_comum(self):
+        casos = [
+            (('describe',), ()),
+            (('rev-parse', '--short'), ()),
+            (('tag',), ('--novidades',)),
+            (('tag',), ('--registro',)),
+            (('log',), ('--novidades',)),
+            (('log',), ('--registro',)),
+            (('for-each-ref',), ('--registro',)),
+            (('status',), ('--lancar', '0.2.0')),
+            (('log',), ('--lancar', '0.2.0')),
+            (('for-each-ref',), ('--lancar', '0.2.0')),
+            (('rev-parse', '--short'), ('--lancar', '0.2.0')),
+        ]
+        real = shutil.which('git')
+        base = self.base()
+        for alvo, args in casos:
+            for codigo in (128, 124, 143):
+                with self.subTest(alvo=alvo, args=args, codigo=codigo):
+                    resultados = []
+                    for core in ((base, CORE) if codigo == 128 else (CORE,)):
+                        a = git_prazo.Ambiente()
+                        try:
+                            (a.raiz / 'CHANGELOG.md').write_text('registro anterior\n')
+                            a.git(a.raiz, 'add', '-A')
+                            a.git(a.raiz, 'commit', '-qm', 'registro anterior')
+                            if alvo != ('describe',) and not (alvo == ('rev-parse', '--short') and not args):
+                                a.git(a.raiz, 'tag', 'v0.1.0')
+                            (a.raiz / 'novo').write_text('novo\n')
+                            a.git(a.raiz, 'add', '-A')
+                            a.git(a.raiz, 'commit', '-qm', 'feat: novo')
+                            antes = a.git(a.raiz, 'rev-parse', 'HEAD')
+                            script = a.pasta / 'bin/git'
+                            script.write_text('#!/usr/bin/python3\nimport os, sys\n'
+                                              f'if all(x in sys.argv for x in {alvo!r}): sys.exit({codigo})\n'
+                                              f'os.execv({real!r}, [{real!r}]+sys.argv[1:])\n')
+                            script.chmod(0o700)
+                            p = a.rodar([str(core / 'bin/jangada-versao'), '-C', str(a.raiz), *args])
+                            if codigo == 128:
+                                saida = re.sub(rb'commit [0-9a-f]+', b'commit HASH', p.stdout).replace(str(a.raiz).encode(), b'REPO')
+                                saida = re.sub(rb'\([0-9a-f]{7,}\)', b'(HASH)', saida)
+                                erros = p.stderr.replace(str(a.raiz).encode(), b'REPO')
+                                resultados.append((p.returncode, saida, erros))
+                            else:
+                                self.assertEqual(p.returncode, codigo, p.stderr)
+                                self.assertIn(str(a.raiz).encode(), p.stderr)
+                                if args and args[0] == '--lancar' and alvo != ('rev-parse', '--short'):
+                                    self.assertEqual((a.raiz / 'CHANGELOG.md').read_text(), 'registro anterior\n')
+                                    self.assertEqual(a.git(a.raiz, 'rev-parse', 'HEAD'), antes)
+                                    self.assertEqual(a.git(a.raiz, 'tag', '-l', 'v0.2.0'), '')
+                        finally:
+                            a.fechar()
+                    if codigo == 128:
+                        self.assertEqual(resultados[0], resultados[1])
+
+    def test_hook_shellcheck_lento_preserva_avisos(self):
+        arquivo = self.a.raiz / 'teste.md'
+        arquivo.write_text('#!/bin/bash\n# ' + self.a.env['HOME'] + ' e travessão —\necho teste\n')
+        script = self.a.pasta / 'bin/shellcheck'
+        script.write_text('#!/usr/bin/python3\nimport os, time\n'
+                          'open(os.environ["HOME"]+"/shellcheck.pid", "w").write(str(os.getpid()))\n'
+                          'time.sleep(300)\n')
+        script.chmod(0o700)
+        self.a.env['JANGADA_SESSAO'] = 'teste'
+        entrada = json.dumps(dict(cwd=str(self.a.raiz), tool_input=dict(file_path=str(arquivo)))).encode()
+        p = self.a.rodar([str(CORE / 'bin/jangada-hook-regras'), 'gravacao'], entrada=entrada, prazo=7)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        contexto = json.loads(p.stdout)['hookSpecificOutput']['additionalContext']
+        self.assertIn('caminho pessoal', contexto)
+        self.assertIn('travessão', contexto)
+        pid = int((self.a.pasta / 'casa/shellcheck.pid').read_text())
+        self.assertFalse(vivo(pid))
+
+    def test_delegar_registra_recusas_do_git_sem_caminhos_no_motivo(self):
+        real = shutil.which('git')
+        for alvo in (('rev-parse', '--show-toplevel'), ('rev-parse', '--git-common-dir'), ('config', '--local'), ()):
+            for codigo in ((124, 143) if alvo else (1,)):
+                with self.subTest(alvo=alvo, codigo=codigo):
+                    a = git_prazo.Ambiente()
+                    try:
+                        if alvo:
+                            script = a.pasta / 'bin/git'
+                            script.write_text('#!/usr/bin/python3\nimport os, sys\n'
+                                              f'if all(x in sys.argv for x in {alvo!r}): sys.exit({codigo})\n'
+                                              f'os.execv({real!r}, [{real!r}]+sys.argv[1:])\n')
+                            script.chmod(0o700)
+                        else:
+                            (a.raiz / '.git/objects/info').mkdir(exist_ok=True)
+                            os.mkfifo(a.raiz / '.git/objects/info/alternates')
+                        p = a.rodar([str(CORE / 'bin/jangada-delegar'), 'leitor', 'ler', '--destino', 'local', '--arquivos', 'dado'])
+                        self.assertEqual(p.returncode, 4, p.stderr)
+                        registros = (a.estado / 'delegacoes.jsonl').read_text().splitlines()
+                        self.assertEqual(len(registros), 1)
+                        registro = json.loads(registros[0])
+                        self.assertEqual(registro['codigo_saida'], 4)
+                        self.assertTrue(registro['recusa'])
+                        self.assertEqual(registro['pasta'], str(a.raiz))
+                        self.assertIn(registro['motivo_codigo'], ('git_interrompido', 'git_recusado'))
+                        self.assertTrue(registro['motivo'])
+                        self.assertNotIn(str(a.raiz), registro['motivo'])
+                        self.assertNotIn(a.env['HOME'], registro['motivo'])
+                        self.assertFalse((a.pasta / 'casa/provedor-chamado').exists())
+                    finally:
+                        a.fechar()
+
+    def test_contas_agy_prazo_externo_limpa_grupo_e_publica_motivo(self):
+        self.git_falso('import os, time\n'
+                       'os.fork()\n'
+                       'with open(os.environ["HOME"]+"/pids", "a") as f: f.write(str(os.getpid())+"\\n")\n'
+                       'time.sleep(300)\n')
+        codigo = '''import os, sys
+sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, sys.argv[1]+"/orquestracao")
+import cotas
+from pathlib import Path
+cotas.PRAZO_CONTAS=.2
+os.chdir(sys.argv[2])
+try:
+    cotas.contas_agy(Path(sys.argv[1]))
+except TimeoutError:
+    sys.exit(4)
+'''
+        try:
+            p = self.a.rodar([sys.executable, '-I', '-B', '-c', codigo, str(CORE), str(self.a.raiz)], prazo=6)
+            self.assertEqual(p.returncode, 4, p.stderr)
+            self.assertIn(str(self.a.raiz).encode(), p.stderr)
+            self.assertIn(b'prazo', p.stderr)
+            pids = (self.a.pasta / 'casa/pids').read_text().splitlines()
+            self.assertGreaterEqual(len(pids), 2)
+            for pid in pids:
+                self.assertFalse(vivo(int(pid)), pid)
+        finally:
+            arquivo = self.a.pasta / 'casa/pids'
+            if arquivo.exists():
+                for pid in arquivo.read_text().splitlines():
+                    if vivo(int(pid)):
+                        try:
+                            os.killpg(os.getpgid(int(pid)), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+
+    def test_contas_agy_repassa_erro_interrompido(self):
+        self.git_falso('import sys\nsys.exit(143)\n')
+        p = self.codigo('sys.path.insert(0,sys.argv[1]+"/orquestracao"); from cotas import contas_agy; '
+                        'from pathlib import Path; contas_agy(Path(sys.argv[1]))', CORE)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(str(self.a.raiz).encode(), p.stderr)
+        self.assertIn(b'interrompido', p.stderr)
+
+
 def medir():
     teste = Demais()
     teste.setUp()

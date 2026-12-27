@@ -91,6 +91,7 @@ class Execucao(unittest.TestCase):
         self.fonte.write_text('regra de teste', encoding='utf-8')
         self.raiz = self.pasta / 'jangada'
         (self.raiz / 'bin').mkdir(parents=True)
+        shutil.copyfile(RAIZ / 'bin/jangada-config', self.raiz / 'bin/jangada-config')
         (self.raiz / 'delegacao').mkdir(parents=True)
         shutil.copyfile(RAIZ / 'delegacao/validar.py', self.raiz / 'delegacao/validar.py')
         simulador = self.raiz / 'bin/jangada-delegar'

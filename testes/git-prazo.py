@@ -24,6 +24,93 @@ if REAL:
     sys.argv.remove('--tmux-real')
 
 
+def git_em_shell(texto):
+    """Linhas com Git em posição de comando, respeitando aspas e substituições."""
+    encontrados = []
+    palavra = ''
+    linha, linha_palavra = 1, 1
+    inicio, aspas, prefixo = True, '', ''
+    pilha = []
+    i = 0
+
+    def concluir():
+        nonlocal palavra, inicio, prefixo
+        if not palavra:
+            return
+        if inicio:
+            if palavra == 'git':
+                encontrados.append(linha_palavra)
+                inicio, prefixo = False, ''
+            elif palavra in {'if', 'then', 'else', 'do', 'while', 'until', '!', 'exec'}:
+                pass
+            elif palavra in {'timeout', 'env', 'command'}:
+                prefixo = palavra
+            elif prefixo and (palavra.startswith(('-', '$')) or re.fullmatch(r'[0-9.]+[smhd]?', palavra)):
+                if prefixo == 'command' and palavra in {'-v', '-V'}:
+                    inicio, prefixo = False, ''
+            elif not re.match(r'[A-Za-z_][A-Za-z_0-9]*=', palavra):
+                inicio, prefixo = False, ''
+        palavra = ''
+
+    while i < len(texto):
+        c = texto[i]
+        if c == '\\' and aspas != "'" and i + 1 < len(texto):
+            seguinte = texto[i + 1]
+            if seguinte == '\n':
+                linha += 1
+            else:
+                if not palavra:
+                    linha_palavra = linha
+                palavra += seguinte
+            i += 2
+            continue
+        if c == '#' and not aspas and not palavra:
+            fim = texto.find('\n', i)
+            i = len(texto) if fim < 0 else fim
+            continue
+        substituicao = aspas != "'" and texto[i:i + 2] == '$('
+        abre_grupo = not aspas and c == '('
+        abre_crase = aspas != "'" and c == '`' and (not pilha or pilha[-1][0] != '`')
+        if substituicao or abre_grupo or abre_crase:
+            if abre_grupo:
+                concluir()
+            pilha.append(('`' if abre_crase else ')', inicio, aspas, prefixo, palavra, linha_palavra))
+            inicio, aspas, prefixo, palavra = True, '', '', ''
+            i += 2 if substituicao else 1
+            continue
+        if pilha and not aspas and c == pilha[-1][0]:
+            concluir()
+            _, inicio, aspas, prefixo, palavra, linha_palavra = pilha.pop()
+            palavra += 'substituicao'
+        elif not aspas and c == ')':
+            concluir()
+            inicio, prefixo = True, ''
+        elif c in ('"', "'"):
+            if aspas == c:
+                aspas = ''
+            elif not aspas:
+                if not palavra:
+                    linha_palavra = linha
+                aspas = c
+            else:
+                palavra += c
+        elif not aspas and c in ' \t\r\n;&|{}':
+            concluir()
+            if c in '\n;&|{':
+                inicio, prefixo = True, ''
+            if c == '\n':
+                linha += 1
+        else:
+            if not palavra:
+                linha_palavra = linha
+            palavra += c
+            if c == '\n':
+                linha += 1
+        i += 1
+    concluir()
+    return sorted(set(encontrados))
+
+
 class Ambiente:
     def __init__(self, real=False):
         self.tmp = tempfile.TemporaryDirectory(prefix='jangada-git-prazo-')
@@ -656,29 +743,32 @@ class Prazos(unittest.TestCase):
             if not arquivo.is_file():
                 continue
             nome = str(arquivo.relative_to(CORE))
-            for linha, texto in enumerate(arquivo.read_text().splitlines(), 1):
-                if texto.lstrip().startswith(('#', 'echo ', 'printf ', '|| erro ')):
-                    continue
-                if texto.lstrip().startswith('for c in "git status"'):
-                    continue  # permissões de comandos, não execução
-                if re.search(r'(?<![\w.-])git\s+(?:-|["\']?\$)', texto):
-                    if texto.strip() == '((rc == 0)) || negar "o rebase de $ramo parou em $worktree; resolva (git -C $worktree rebase --continue) ou desfaça (git -C $worktree rebase --abort) e peça nova revisão"':
-                        continue  # mensagem literal com instruções ao dono, sem execução
-                    if not any(re.search(p, texto) for p in excecoes.get(nome, ())):
-                        falhas.append(f'{nome}:{linha}: Git fora do executor comum')
-                if re.search(r'\[\s*["\']git["\']\s*,', texto):
+            texto = arquivo.read_text()
+            linhas = texto.splitlines()
+            for linha in git_em_shell(texto):
+                if not any(re.search(p, linhas[linha - 1]) for p in excecoes.get(nome, ())):
+                    falhas.append(f'{nome}:{linha}: Git fora do executor comum')
+            for linha, conteudo in enumerate(linhas, 1):
+                if re.search(r'\[\s*["\']git["\']\s*,', conteudo):
                     falhas.append(f'{nome}:{linha}: Git direto em Python embutido')
         for pasta in ('nucleo', 'orquestracao', 'delegacao', 'validacao', 'provedores'):
             for arquivo in sorted((CORE / pasta).glob('*.py')):
                 if arquivo == CORE / 'nucleo/git_seguro.py':
                     continue  # executor único do Python
-                for no in ast.walk(ast.parse(arquivo.read_text())):
+                arvore = ast.parse(arquivo.read_text())
+                docstrings = {id(no.value) for no in ast.walk(arvore)
+                              if isinstance(no, ast.Expr) and isinstance(no.value, ast.Constant)}
+                for no in ast.walk(arvore):
                     if (isinstance(no, ast.Call) and isinstance(no.func, ast.Attribute)
                             and no.func.attr in {'run', 'Popen', 'check_output', 'call', 'check_call'}
                             and no.args and isinstance(no.args[0], (ast.List, ast.Tuple))
                             and no.args[0].elts and isinstance(no.args[0].elts[0], ast.Constant)
                             and no.args[0].elts[0].value == 'git'):
                         falhas.append(f'{arquivo.relative_to(CORE)}:{no.lineno}: Git direto em Python')
+                    if (isinstance(no, ast.Constant) and isinstance(no.value, str)
+                            and id(no) not in docstrings and re.search(r'\s|\$\(', no.value)):
+                        for linha in git_em_shell(no.value):
+                            falhas.append(f'{arquivo.relative_to(CORE)}:{no.lineno + linha - 1}: Git em texto Shell')
         self.assertEqual(falhas, [], '\n'.join(falhas))
 
     def test_r2_status_da_raiz_nao_grava_indice(self):
