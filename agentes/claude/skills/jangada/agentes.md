@@ -528,7 +528,8 @@ O agente aberto pelo `jangada-agente` roda no bubblewrap, com
   `verificacao-rede` rodando dentro de uma sessão) falha ao remontar sobre esse
   destino com `Can't bind mount tmpfile ...: No such file or directory`. Para
   arquivos vazios efêmeros que sobrevivam a isolamento aninhado, crie arquivos
-  reais numa pasta temporária `0700` apagada na saída e monte com `--bind-fd`.
+  reais em `$JANGADA_ESTADO/provedores/historicos/efemera-PID` (0700, apagada
+  na saída) e monte com `--bind-fd`.
 - Em bash, `exec {fd}<"$arq" 2>/dev/null` redireciona o `stderr` do script
   inteiro dali em diante. Para silenciar só o erro de abertura do descritor,
   agrupe: `{ exec {fd}<"$arq"; } 2>/dev/null`.

@@ -432,6 +432,39 @@ class HistoricosSessaoTeste(unittest.TestCase):
             self.assertNotIn('a-antiga', rotulos3)
             self.assertIn('limite somado', err3.getvalue())
 
+            # 5. Arquivo abaixo de limite_sessao e acima do orçamento restante: lê a cauda e mantém a última linha.
+            est_corte = Path(tmp) / 'corte' / 'jangada'
+            est_corte.mkdir(parents=True)
+            criar_copia_aberta(est_corte, 'c1', 'p', 'e1')
+            criar_copia_aberta(est_corte, 'c2', 'p', 'e1')
+            gravar_jsonl(est_corte / 'sessoes' / 'c1' / 'validar.jsonl', [
+                {'rotulo': 'c1', 'execucao': 'e1', 'projeto': 'p', 'rodada': 1,
+                 'etapa': 'revisor', 'resultado': 'aprovado', 'revisor': 'codex', 'modelo': 'm',
+                 'pad': 'a' * 250},
+            ])
+            gravar_jsonl(est_corte / 'sessoes' / 'c2' / 'validar.jsonl', [
+                {'rotulo': 'c2', 'execucao': 'e1', 'projeto': 'p', 'rodada': i,
+                 'etapa': 'revisor', 'resultado': 'aprovado', 'revisor': 'codex', 'modelo': 'm',
+                 'pad': 'b' * 60}
+                for i in range(1, 9)
+            ])
+            tam_c2 = (est_corte / 'sessoes' / 'c2' / 'validar.jsonl').stat().st_size
+            tam_c1 = (est_corte / 'sessoes' / 'c1' / 'validar.jsonl').stat().st_size
+            # c2 cabe inteira em limite_sessao (tam_c2 + 500), mas excede o orçamento que resta após c1 (600 bytes).
+            self.assertGreater(tam_c2, 600)
+            err4 = io.StringIO()
+            with redirect_stderr(err4):
+                lidas4 = pasta_sessao.ler_historico(est_corte, 'validar.jsonl',
+                                                    limite_sessao=tam_c2 + 500,
+                                                    limite_total=tam_c1 + 600)
+            rodadas_c2 = [x['rodada'] for x in lidas4 if x['rotulo'] == 'c2']
+            self.assertTrue(len(rodadas_c2) > 0, 'arquivo cortado pelo teto somado deve devolver a cauda')
+            self.assertEqual(rodadas_c2[-1], 8)
+            self.assertGreater(rodadas_c2[0], 1)
+            self.assertIn('sessoes/c2/validar.jsonl', err4.getvalue())
+            self.assertIn('lendo apenas a cauda', err4.getvalue())
+            self.assertIn('limite somado', err4.getvalue())
+
     def test_consumo_revisor_ignora_sessoes_e_encerradas(self):
         with tempfile.TemporaryDirectory() as tmp:
             estado = Path(tmp) / 'estado'
@@ -693,6 +726,177 @@ class HistoricosSessaoTeste(unittest.TestCase):
             self.assertEqual(len(ind['tarefas']), 1)
             self.assertEqual(ind['tarefas'][0]['rodadas_sessao'], 1)
             self.assertEqual(len(ind['tarefas'][0]['delegacoes']), 1)
+
+    def test_campos_hostis_gigantes_nao_finitos_bool_lista_objeto(self):
+        """10**400, NaN, 1e999, bool, lista e objeto em qualquer campo não derrubam nenhum consumidor."""
+        with tempfile.TemporaryDirectory() as tmp:
+            estado = Path(tmp) / 'jangada'
+            estado.mkdir()
+            criar_copia_aberta(estado, 's1', 'proj', 'e1')
+            gravar_jsonl(estado / 'consumo-tarefas.jsonl', [{
+                'sessao': 's1', 'projeto': 'proj', 'execucao': 'e1', 'autor': 'claude',
+                'tokens': {'entrada': 10, 'saida': 5, 'cache_lido': 0}, 'motivo': None,
+                'inicio': '2026-12-10T09:00:00-03:00', 'fim': '2026-12-10T10:00:00-03:00',
+                'contexto_inicial': 10, 'motivo_contexto': None,
+            }])
+            gigante = '1' + '0' * 400
+            valores_crus = [gigante, 'NaN', '1e999', '-1e999', 'true', 'false', '[]', '{}', '-5']
+
+            # Monta linhas cruas em validar.jsonl e delegacoes.jsonl com cada valor hostil em cada campo.
+            val_linhas = [
+                json.dumps({'rotulo': 's1', 'execucao': 'e1', 'projeto': 'proj', 'rodada': 1,
+                            'etapa': 'revisor', 'resultado': 'aprovado', 'revisor': 'codex', 'modelo': 'm',
+                            'data': '2026-12-10T09:10:00-03:00', 'segundos': 10, 'itens': 0}),
+            ]
+            for v in valores_crus:
+                for campo in ('segundos', 'itens', 'rodada', 'revisor', 'modelo'):
+                    base_obj = ('{"rotulo":"s1","execucao":"e1","projeto":"proj","rodada":1,'
+                                '"etapa":"revisor","resultado":"aprovado","revisor":"codex","modelo":"m",'
+                                '"data":"2026-12-10T09:11:00-03:00","segundos":5,"itens":1}')
+                    # Substitui o campo alvo pelo literal JSON bruto v.
+                    if campo in ('revisor', 'modelo'):
+                        alvo = f'"{campo}":"{"codex" if campo == "revisor" else "m"}"'
+                    elif campo == 'segundos':
+                        alvo = '"segundos":5'
+                    elif campo == 'itens':
+                        alvo = '"itens":1'
+                    else:
+                        alvo = '"rodada":1'
+                    val_linhas.append(base_obj.replace(alvo, f'"{campo}":{v}', 1))
+                # Também resposta/responde_a com campos hostis.
+                val_linhas.append(
+                    '{"rotulo":"s1","execucao":"e1","projeto":"proj","rodada":2,'
+                    '"etapa":"revisor","resultado":"aprovado","revisor":"codex","modelo":"m",'
+                    '"data":"2026-12-10T09:12:00-03:00","segundos":4,"itens":0,'
+                    f'"responde_a":{{"rodada":1,"revisor":{v},"modelo":{v}}},'
+                    f'"resposta":{{"corrigidos":{v},"rejeitados":{v},"sem_classificar":{v}}}}}')
+            gravar_jsonl(estado / 'sessoes' / 's1' / 'validar.jsonl', val_linhas)
+
+            del_linhas = [
+                json.dumps({'sessao': 's1', 'execucao': 'e1', 'projeto': 'proj', 'papel': 'leitor',
+                            'destino': 'agy', 'modelo': 'gemini-4-neon-high', 'conta': 'c1',
+                            'data': '2026-12-10T09:20:00-03:00', 'cota_depois': 70,
+                            'segundos': 6, 'codigo_saida': 0, 'recusa': False, 'tokens_agy': 100}),
+                json.dumps({'sessao': 's1', 'execucao': 'e1', 'projeto': 'proj', 'papel': 'leitor',
+                            'destino': 'local', 'modelo': 'qwen3:4b',
+                            'data': '2026-12-10T09:21:00-03:00',
+                            'segundos': 4, 'codigo_saida': 0, 'recusa': False,
+                            'tokens_local_entrada': 20, 'tokens_local_saida': 10}),
+            ]
+            for v in valores_crus:
+                for destino in ('agy', 'local'):
+                    for campo in ('segundos', 'tokens_agy', 'tokens_local_entrada', 'tokens_local_saida',
+                                  'papel', 'destino', 'modelo', 'cota_depois', 'codigo_saida'):
+                        obj = (f'{{"sessao":"s1","execucao":"e1","projeto":"proj","papel":"leitor",'
+                               f'"destino":"{destino}","modelo":"gemini-4-neon-high","conta":"c2",'
+                               f'"data":"2026-12-10T09:30:00-03:00","cota_depois":50,'
+                               f'"segundos":2,"codigo_saida":0,"recusa":false,'
+                               f'"tokens_agy":10,"tokens_local_entrada":5,"tokens_local_saida":5}}')
+                        trocas = {
+                            'segundos': '"segundos":2',
+                            'tokens_agy': '"tokens_agy":10',
+                            'tokens_local_entrada': '"tokens_local_entrada":5',
+                            'tokens_local_saida': '"tokens_local_saida":5',
+                            'papel': '"papel":"leitor"',
+                            'destino': f'"destino":"{destino}"',
+                            'modelo': '"modelo":"gemini-4-neon-high"',
+                            'cota_depois': '"cota_depois":50',
+                            'codigo_saida': '"codigo_saida":0',
+                        }
+                        del_linhas.append(obj.replace(trocas[campo], f'"{campo}":{v}', 1))
+            gravar_jsonl(estado / 'sessoes' / 's1' / 'delegacoes.jsonl', del_linhas)
+
+            # 1. indicadores --json (UTF-8 real, sem allow_nan=True) e texto: sem traceback.
+            env = env_isolado(estado)
+            ind_json = subprocess.run([str(RAIZ / 'bin/jangada-indicadores'), '--json', '--estado', str(estado)],
+                                      env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(ind_json.returncode, 0, ind_json.stderr)
+            dados = json.loads(ind_json.stdout)
+            # Nenhuma mediana ou soma pode ficar fora do teto ou não finita.
+            for g in dados['local_vs_agy']:
+                if g['segundos_medianos'] is not None:
+                    self.assertLessEqual(g['segundos_medianos'], indicadores.NUMERO_MAX)
+                if g['tokens_entrada'] is not None:
+                    self.assertLessEqual(g['tokens_entrada'], indicadores.NUMERO_MAX)
+            ind_txt = subprocess.run([str(RAIZ / 'bin/jangada-indicadores'), '--estado', str(estado)],
+                                     env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(ind_txt.returncode, 0, ind_txt.stderr)
+
+            # 2. rodadas.py: sem traceback nem valor gigante/NaN.
+            rod = rodadas.rodadas_sessao(estado, 's1')
+            for r in rod['rodadas']:
+                if r['segundos'] is not None:
+                    self.assertLessEqual(r['segundos'], 2 ** 53)
+                if r['apontamentos'] is not None:
+                    self.assertLessEqual(r['apontamentos'], 2 ** 53)
+
+            # 3. jangada-validar --metricas: não quebra nem deixa 1e308 contaminar a média.
+            met = rodar_metricas(estado)
+            self.assertEqual(met.returncode, 0, met.stderr)
+            self.assertIn('proj:', met.stdout)
+            self.assertNotIn('e+308', met.stdout)
+
+            # 4. jangada_conta_agy_escolher: 10**400/NaN/bool em cota_depois não derrubam; c1=70 vence c2=50.
+            escolhida, saldo = escolher_conta_agy(estado)
+            self.assertEqual((escolhida, saldo), ('c1', '70'))
+
+    def test_execucao_nula_ou_ausente_antes_e_depois_do_encerramento(self):
+        """Delegação sem execução (ex.: sessão restaurada) segue valendo após encerrar quando há projeto único."""
+        with tempfile.TemporaryDirectory() as tmp:
+            estado = Path(tmp) / 'jangada'
+            estado.mkdir()
+            # Sessão com projeto único: consumo tem exe-1, delegações têm execucao=null e ausente.
+            criar_copia_aberta(estado, 'rest', 'alpha', 'exe-0000000000000001')
+            pasta = estado / 'sessoes' / 'rest'
+            pasta.mkdir(parents=True)
+            ident = pasta_sessao.identidade(os.stat(pasta))
+            gravar_jsonl(pasta / 'delegacoes.jsonl', [
+                {'sessao': 'rest', 'execucao': None, 'projeto': 'alpha', 'papel': 'leitor',
+                 'destino': 'agy', 'modelo': 'gemini-4-neon-high', 'conta': 'c2',
+                 'data': '2026-12-10T10:00:00-03:00', 'cota_depois': 88,
+                 'segundos': 4, 'codigo_saida': 0, 'recusa': False, 'tokens_agy': 20},
+                {'sessao': 'rest', 'projeto': 'alpha', 'papel': 'explorador',
+                 'destino': 'local', 'modelo': 'qwen3:4b',
+                 'data': '2026-12-10T10:05:00-03:00',
+                 'segundos': 2, 'codigo_saida': 0, 'recusa': False,
+                 'tokens_local_entrada': 15, 'tokens_local_saida': 5},
+            ])
+
+            antes_del = pasta_sessao.ler_historico(estado, 'delegacoes.jsonl')
+            antes_ind = normalizar_indicadores(indicadores.montar(estado))['local_vs_agy']
+            antes_conta = escolher_conta_agy(estado)
+            self.assertEqual(len(antes_del), 2)
+            self.assertEqual(antes_conta, ['c2', '88'])
+
+            # Encerramento: consumo gravado com execucao, pasta movida, revisoes/rest.json removida.
+            gravar_jsonl(estado / 'consumo-tarefas.jsonl', [
+                {'sessao': 'rest', 'projeto': 'alpha', 'execucao': 'exe-0000000000000001', 'autor': 'claude',
+                 'tokens': {'entrada': 10, 'saida': 5, 'cache_lido': 0}, 'fim': '2026-12-10T11:00:00-03:00'},
+                # Sessão divergente: dois consumos de projetos diferentes -> execucao=None deve ser ignorada.
+                {'sessao': 'div', 'projeto': 'alpha', 'execucao': 'exe-0000000000000002', 'autor': 'claude',
+                 'tokens': {'entrada': 1, 'saida': 1, 'cache_lido': 0}, 'fim': '2026-12-10T11:00:00-03:00'},
+                {'sessao': 'div', 'projeto': 'beta', 'execucao': 'exe-0000000000000003', 'autor': 'claude',
+                 'tokens': {'entrada': 1, 'saida': 1, 'cache_lido': 0}, 'fim': '2026-12-10T11:05:00-03:00'},
+            ])
+            gravar_jsonl(estado / 'encerradas' / 'div.20261210-110500-9' / 'delegacoes.jsonl', [
+                {'sessao': 'div', 'execucao': None, 'projeto': 'alpha', 'papel': 'leitor',
+                 'destino': 'agy', 'modelo': 'gemini-4-neon-high', 'conta': 'c1',
+                 'data': '2026-12-10T12:00:00-03:00', 'cota_depois': 99,
+                 'segundos': 1, 'codigo_saida': 0, 'recusa': False},
+            ])
+            isolado_antes = os.environ.pop('JANGADA_ISOLADO', None)
+            try:
+                pasta_sessao.encerrar(estado, 'rest', 5, ident, '', ['false'])
+            finally:
+                if isolado_antes is not None:
+                    os.environ['JANGADA_ISOLADO'] = isolado_antes
+            (estado / 'revisoes' / 'rest.json').unlink()
+
+            # Depois do encerramento: linhas sem execução de rest continuam valendo; as de div são ignoradas.
+            depois_del = pasta_sessao.ler_historico(estado, 'delegacoes.jsonl')
+            self.assertEqual(depois_del, antes_del)
+            self.assertEqual(normalizar_indicadores(indicadores.montar(estado))['local_vs_agy'], antes_ind)
+            self.assertEqual(escolher_conta_agy(estado), ['c2', '88'])
 
 
 if __name__ == '__main__':

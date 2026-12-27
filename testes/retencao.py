@@ -2098,6 +2098,18 @@ class Encerradas(Base):
                 self.assertTrue(self.existe(f'codex/{nome}/b.jsonl'))
                 self.assertFalse(self.existe('codex/antiga'))
 
+    def test_sobra_de_historicos_efemeros_nao_e_confundida_com_provedor(self):
+        self.encerrada('antiga')
+        self.gravar('provedores/historicos/efemera-999999/validar.jsonl', '{}\n')
+        self.envelhecer()
+        estado = self.abrir()
+        self.assertNotIn('historicos', estado.provedores_presentes())
+        unidades = retencao.medir_todas(estado)
+        self.assertFalse(any(u.get('provedor') == 'historicos' or 'historicos' in u['partes'] for u in unidades))
+        self.assertEqual(estado.impedimentos, set())
+        self.assertEqual(self.aplicar()[1], '')
+        self.assertFalse(self.existe('codex/antiga'))
+
 
 if __name__ == '__main__':
     isolamento.instalar()

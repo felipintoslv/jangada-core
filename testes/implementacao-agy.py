@@ -614,7 +614,7 @@ pasta=Path(next(c["pasta"] for c in contas if c["nome"]=="conta2"))
         p = subprocess.run(["bash", str(arvore / "bin/jangada-isolar"), "--mostrar", "--", "agy"],
                            cwd=self.raiz, env=ambiente, capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
-        return p.stdout.replace(str(self.tmp), "${TMP}")
+        return re.sub(r"efemera-\d+", "efemera-PID", p.stdout.replace(str(self.tmp), "${TMP}"))
 
     def esperado_0f82006(self, run, run_user):
         # Os padrões novos (casa mínima, ambiente mínimo, keyring por item e
@@ -659,7 +659,7 @@ pasta=Path(next(c["pasta"] for c in contas if c["nome"]=="conta2"))
             trocas.append((f"--bind\n{estado}/{nome}\n{estado}/{nome}\n", ""))
         marca = "--ro-bind\n/dev/null\n/tmp/.jangada-sem-autoridade\n"
         trocas.append((marca, f"--tmpfs\n{agentes}\n"
-                       + "".join(f"--bind\n/tmp/jangada-historicos-efemeros/{nome}\n{estado}/{nome}\n" for nome in historicos)
+                       + "".join(f"--bind\n{estado}/provedores/historicos/efemera-PID/{nome}\n{estado}/{nome}\n" for nome in historicos)
                        + f"--ro-bind\n{estado}/local.lock\n{estado}/local.lock\n" + marca))
         # O jangada-isolar só cobre /run/user e os sockets do laço de /run onde
         # eles existem: o esperado depende da máquina que roda o teste.

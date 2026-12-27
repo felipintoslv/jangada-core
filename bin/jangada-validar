@@ -272,7 +272,7 @@ if ((metricas)); then
   # A rodada do APROVADO é quantas rodadas a entrega levou. Linha que não é
   # objeto JSON fica de fora, e campo que não é número não entra na média.
   jq -Rrn '
-    def media: map(numbers) | if length > 0 then (add / length * 10 | round / 10) else "-" end;
+    def media: map(numbers | select(isfinite and . >= 0 and . <= 9007199254740992)) | if length > 0 then (add / length * 10 | round / 10) else "-" end;
     def pct(n; t): if t > 0 then "\(n * 100 / t | round)%" else "-" end;
     def unica: .provedor_unico == true or .resultado == "aprovado_provedor_unico";
     [inputs as $l | $l | fromjson? | objects

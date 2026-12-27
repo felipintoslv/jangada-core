@@ -464,8 +464,13 @@ def anotar(conta, quando, valor):
         return
     if data.tzinfo is None or data > agora:
         return
-    if isinstance(valor, bool) or not isinstance(valor, (int, float)) \
-            or not math.isfinite(valor) or not 0 <= valor <= 100:
+    if type(valor) is int:
+        if not 0 <= valor <= 100:
+            return
+    elif type(valor) is float:
+        if not math.isfinite(valor) or not 0 <= valor <= 100:
+            return
+    else:
         return
     if conta not in medidas or data > medidas[conta][0]:
         medidas[conta] = (data, float(valor))

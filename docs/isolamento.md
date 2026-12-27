@@ -133,10 +133,12 @@ hooks de dentro, e nada das outras sessões, dos históricos comuns, de
   `agentes/` e os três históricos comuns graváveis até ser encerrada.
 - **Sem sessão:** sem `JANGADA_SESSAO`, ou com um nome sem registro (o revisor
   Codex usa `revisao-codex-SESSAO`), `agentes/` é uma pasta vazia, gravável só
-  em memória, e os três históricos vêm de arquivos vazios numa pasta temporária
-  `0700` apagada na saída. Vale para revisores, cota, catálogo e confiança do
-  agy. As duas travas comuns de `agentes/` não entram: quem as toma é o
-  `jangada-delegar`, fora desse isolamento, antes de chamar o agy.
+  em memória, e os três históricos vêm de arquivos vazios em
+  `$JANGADA_ESTADO/provedores/historicos/efemera-PID` (0700, oculta a todo
+  isolamento, apagada na saída e recolhida na próxima abertura após `SIGKILL`).
+  Vale para revisores, cota, catálogo e confiança do agy. As duas travas comuns
+  de `agentes/` não entram: quem as toma é o `jangada-delegar`, fora desse
+  isolamento, antes de chamar o agy.
 - **Pastas da chamada:** a pesquisa e a leitura pelo agy gravam
   `pesquisa-*` e `apoio-runtime-*`. O `jangada-delegar` cria as duas antes, na
   pasta da sessão que chamou ou em `agentes/`, e passa os caminhos em

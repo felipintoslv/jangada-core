@@ -89,9 +89,11 @@ confere que as duas dão a mesma resposta.
     em `revisoes/X.json`, junto com `execucao`; sem cópia protegida válida, as
     linhas são ignoradas;
   - sessão encerrada (`encerradas/X.AAAAMMDD-HHMMSS-PID/`): o projeto vem de
-    `consumo-tarefas.jsonl`, casado por `(sessao, execucao)`; sem linha
-    correspondente, ou se duas linhas de consumo casarem com projetos
-    diferentes, trata como sem origem e ignora as linhas;
+    `consumo-tarefas.jsonl`, casado por `(sessao, execucao)`; com `execucao`
+    ausente ou nula (por exemplo, delegação em sessão restaurada), usa o projeto
+    da sessão quando todos os consumos dela apontam para um só projeto; sem
+    linha correspondente, ou se houver divergência de projeto, trata como sem
+    origem e ignora as linhas;
   - linha vinda de pasta de sessão vale só para a sessão da pasta e o projeto
     da origem protegida; divergência em `sessao` (ou `rotulo`), `projeto` ou
     `execucao`, ou arquivo que seja link, FIFO, pasta ou tenha outra ligação

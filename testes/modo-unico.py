@@ -651,10 +651,24 @@ class SemModo(Teste):
                 copia = {'sessao': 'app--t', 'raiz': str(m.raiz), 'worktree': '', 'agente': 'claude'} if sessao else None
                 saidas.append(self.mostrar(nucleo, m, args, copia, {**extra, **({'JANGADA_SESSAO': 'app--t'} if sessao else {})}))
             return saidas
+        def retirar_um(linhas, bloco):
+            onde = [i for i in range(len(linhas)) if linhas[i:i + len(bloco)] == bloco]
+            self.assertEqual(len(onde), 1, f'esperado 1 vez, achado {len(onde)}: {bloco}')
+            del linhas[onde[0]:onde[0] + len(bloco)]
+
         for (args, sessao, extra), (antes, depois) in em_paralelo(caso, casos):
             with self.subTest(args=args, sessao=sessao, extra=extra):
                 self.assertEqual(antes[0], 0, antes[2])
-                self.assertEqual(antes, depois)
+                self.assertEqual(antes[0], depois[0])
+                self.assertEqual(antes[2], depois[2])
+                estado = 'MUNDO/state/jangada'
+                velho, novo = antes[1].splitlines(), depois[1].splitlines()
+                for nome in ('validar.jsonl', 'eventos-agentes.jsonl', 'delegacoes.jsonl'):
+                    retirar_um(velho, ['--bind', f'{estado}/{nome}', f'{estado}/{nome}'])
+                    retirar_um(novo, ['--bind', f'{estado}/provedores/historicos/EFEMERA/{nome}', f'{estado}/{nome}'])
+                retirar_um(velho, ['--bind', f'{estado}/local.lock', f'{estado}/local.lock'])
+                retirar_um(novo, ['--ro-bind', f'{estado}/local.lock', f'{estado}/local.lock'])
+                self.assertEqual(velho, novo)
 
 
     def test_core_incompleto_so_recusa_a_sessao_do_modo(self):

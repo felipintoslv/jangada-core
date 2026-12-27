@@ -54,7 +54,6 @@ HISTORICOS = ('validar.jsonl', 'eventos-agentes.jsonl', 'delegacoes.jsonl')
 LIMITE_COMUM = 64 * 1024 * 1024
 LIMITE_SESSAO = 2 * 1024 * 1024
 LIMITE_TOTAL_SESSOES = 16 * 1024 * 1024
-LIMITE_HISTORICO = LIMITE_COMUM
 LINHA_HISTORICO_MAX = 1024 * 1024
 ENCERRADA = re.compile(r'(.+)\.([0-9]{8}-[0-9]{6})-[0-9]+')
 
@@ -570,9 +569,9 @@ def ler_jsonl_seguro(fd, nome, *, limite=LIMITE_COMUM, linha_max=LINHA_HISTORICO
 
     Com cauda_max e linhas_max, lê apenas a janela final. Sem cauda_max, arquivo
     acima de limite é ignorado ou, com cauda_se_exceder=True, lido pela cauda
-    dentro do limite com aviso no stderr. Link, FIFO, ligação física, NaN/Infinity
-    ou linha estragada são ignorados; só com falhar=True erro de abertura ou tipo
-    sobe ao chamador.
+    dentro do limite com aviso no stderr. Link, FIFO, ligação física ou linha
+    estragada são ignorados; só com falhar=True erro de abertura ou tipo sobe ao
+    chamador.
     """
     if fd is None or limite <= 0 or (teto_leitura is not None and teto_leitura <= 0):
         return []
@@ -596,10 +595,10 @@ def ler_jsonl_seguro(fd, nome, *, limite=LIMITE_COMUM, linha_max=LINHA_HISTORICO
             if not cauda_se_exceder and info.st_size > limite:
                 return []
             teto = limite if teto_leitura is None else min(limite, teto_leitura)
-            if cauda_se_exceder and info.st_size > limite:
-                tamanho = (f'{limite // (1024 * 1024)} MiB'
-                           if limite >= 1024 * 1024 and limite % (1024 * 1024) == 0
-                           else f'{limite} bytes')
+            if cauda_se_exceder and info.st_size > teto:
+                tamanho = (f'{teto // (1024 * 1024)} MiB'
+                           if teto >= 1024 * 1024 and teto % (1024 * 1024) == 0
+                           else f'{teto} bytes')
                 sys.stderr.write(f'aviso: {rotulo or nome} excedeu {tamanho}; lendo apenas a cauda.\n')
             if cauda_max is not None:
                 janela = min(cauda_max, teto)
@@ -628,7 +627,7 @@ def ler_jsonl_seguro(fd, nome, *, limite=LIMITE_COMUM, linha_max=LINHA_HISTORICO
                 brutas = [x for x in ultimas if x]
             else:
                 cauda = False
-                if cauda_se_exceder and info.st_size > limite:
+                if cauda_se_exceder and info.st_size > teto:
                     arquivo.seek(info.st_size - teto)
                     cauda = True
                 while lidos < teto:
@@ -681,6 +680,7 @@ class OrigensProtegidas:
         self.estado_fd = estado_fd
         self._abertas = {}
         self._encerradas = None
+        self._encerradas_por_sessao = None
         self._sessoes_encerradas = None
         self._consumos = consumos
         self.restante = limite_total
@@ -724,6 +724,7 @@ class OrigensProtegidas:
         if self._encerradas is not None:
             return
         por_chave = {}
+        por_sessao = {}
         registros = self._consumos
         if registros is None:
             registros = ler_jsonl_seguro(self.estado_fd, 'consumo-tarefas.jsonl', cauda_se_exceder=True)
@@ -737,7 +738,9 @@ class OrigensProtegidas:
             p = d.get('projeto')
             proj = p if isinstance(p, str) and p else None
             por_chave.setdefault((s, e or None), set()).add(proj)
+            por_sessao.setdefault(s, set()).add(proj)
         self._encerradas = {}
+        self._encerradas_por_sessao = {}
         self._sessoes_encerradas = set()
         for chave, projetos in por_chave.items():
             if len(projetos) == 1:
@@ -745,6 +748,12 @@ class OrigensProtegidas:
                 if proj is not None:
                     self._encerradas[chave] = proj
                     self._sessoes_encerradas.add(chave[0])
+        for s, projetos in por_sessao.items():
+            if len(projetos) == 1:
+                proj = next(iter(projetos))
+                if proj is not None:
+                    self._encerradas_por_sessao[s] = proj
+                    self._sessoes_encerradas.add(s)
 
     def tem_encerrada(self, sessao):
         self._carregar_encerradas()
@@ -754,7 +763,9 @@ class OrigensProtegidas:
         if execucao is not None and not isinstance(execucao, str):
             return None
         self._carregar_encerradas()
-        return self._encerradas.get((sessao, execucao or None))
+        if not execucao:
+            return self._encerradas_por_sessao.get(sessao)
+        return self._encerradas.get((sessao, execucao))
 
 
 def _validar_linha_sessao(registro, campo_sessao, sessao, projeto, execucao_aberta=None):
@@ -856,11 +867,10 @@ def ler_historico(raiz, nome, *, sessao=None, origens=None, limite=LIMITE_COMUM,
                     entradas_enc = []
                     with os.scandir(fd_enc) as itens:
                         for item in itens:
-                            achado = ENCERRADA.fullmatch(item.name)
-                            if achado and nome_valido(achado[1]):
-                                dona = achado[1]
-                                if sessao is None or dona == sessao:
-                                    entradas_enc.append((achado[2], item.name, dona))
+                            dona = sessao_encerrada(item.name)
+                            if dona is not None and (sessao is None or dona == sessao):
+                                data = item.name[len(dona) + 1:len(dona) + 16]
+                                entradas_enc.append((data, item.name, dona))
                     entradas_enc.sort(key=lambda t: (t[0], t[1]), reverse=True)
                     for _, entrada_nome, dona in entradas_enc:
                         if cache.restante <= 0:

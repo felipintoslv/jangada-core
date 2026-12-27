@@ -1521,14 +1521,28 @@ elif ((registros_vazios)); then
     registros_indices+=("${#args[@]}")
     args+=(--bind "$p" "$JANGADA_ESTADO/agentes/${p##*/}")
   done
-  if ((mostrar)); then
-    historicos_efemeros="/tmp/jangada-historicos-efemeros"
-  else
-    # Arquivos reais num diretório temporário (não --bind-data): o --bind-data
-    # desvincula o tmpfile e faz um bwrap aninhado falhar com ENOENT no destino.
-    historicos_efemeros="$(umask 077; mktemp -d "${TMPDIR:-/tmp}/jangada-historicos.XXXXXX")" \
-      || recusar_registros "não foi possível criar pasta temporária para históricos vazios"
-    trap '[[ -z "${historicos_efemeros:-}" ]] || rm -rf -- "$historicos_efemeros"' EXIT
+  historicos_efemeros="$dados_raiz/historicos/efemera-$$"
+  tem_historico_efemero=0
+  for p in "${registros_historicos[@]}"; do
+    if ((mostrar)) || [[ -e "$JANGADA_ESTADO/$p" ]]; then
+      tem_historico_efemero=1
+      break
+    fi
+  done
+  if ((!mostrar && tem_historico_efemero)); then
+    ((aninhado)) || dados_limpar_mortos
+    # Arquivos reais numa pasta 0700 dentro de provedores/ (oculta a todo
+    # isolamento e fora de /tmp): --bind-data desvincula o tmpfile e faz um
+    # bwrap aninhado falhar com ENOENT no destino.
+    [[ ! -L "$dados_raiz" && ! -L "$dados_raiz/historicos" ]] \
+      && (umask 077; mkdir -p -- "$dados_raiz/historicos") \
+      && [[ "$(realpath -e -- "$dados_raiz/historicos" 2>/dev/null)" == "$(realpath -e -- "$dados_raiz" 2>/dev/null)/historicos" ]] \
+      || recusar_registros "pasta de históricos efêmeros inválida em $dados_raiz/historicos"
+    [[ ! -e "$historicos_efemeros" && ! -L "$historicos_efemeros" ]] \
+      && (umask 077; mkdir -- "$historicos_efemeros") \
+      || recusar_registros "não foi possível criar pasta de históricos vazios em $historicos_efemeros"
+    dados_efemeros+=("$historicos_efemeros")
+    trap '((!${#dados_efemeros[@]})) || rm -rf -- "${dados_efemeros[@]}"' EXIT
     for p in "${registros_historicos[@]}"; do
       (umask 077; set -o noclobber; : >"$historicos_efemeros/$p") \
         || recusar_registros "não foi possível criar histórico vazio $p"
@@ -1821,10 +1835,6 @@ limpar_monitor() {
   fi
   [[ -z "$atendente_pasta" ]] || rm -rf "$atendente_pasta"
   # Dados efêmeros dos provedores e históricos vazios: só depois que o bwrap saiu.
-  if [[ -n "$historicos_efemeros" ]] && { [[ -z "$bwrap_pid" ]] || ! kill -0 "$bwrap_pid" 2>/dev/null; }; then
-    rm -rf -- "$historicos_efemeros"
-    historicos_efemeros=""
-  fi
   if ((${#dados_efemeros[@]})) && { [[ -z "$bwrap_pid" ]] || ! kill -0 "$bwrap_pid" 2>/dev/null; }; then
     rm -rf -- "${dados_efemeros[@]}"
     dados_efemeros=()

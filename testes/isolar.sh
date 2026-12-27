@@ -123,12 +123,19 @@ for p in fotos integracoes; do
 done
 conferir "caso 1: termina com o comando" [ "$(tail -n1 "$tmp/args")" = true ]
 conferir "caso 1: sem sessão, agentes/ só em memória" seguidos --tmpfs "$casa/.local/state/jangada/agentes" ""
+sed -E 's/efemera-[0-9]+/efemera-PID/g' "$tmp/args" >"$tmp/args.norm"
+seguidos_norm() {
+  awk -v a="$1" -v b="$2" -v c="$3" '
+    $0 == a { if (getline x > 0 && x == b) { if (c == "" || (getline y > 0 && y == c)) { ok=1; exit } } }
+    END { exit !ok }
+  ' "$tmp/args.norm"
+}
 conferir "caso 1: sem sessão, métricas do validar em arquivo vazio efêmero" \
-  seguidos --bind /tmp/jangada-historicos-efemeros/validar.jsonl "$casa/.local/state/jangada/validar.jsonl"
+  seguidos_norm --bind "$casa/.local/state/jangada/provedores/historicos/efemera-PID/validar.jsonl" "$casa/.local/state/jangada/validar.jsonl"
 conferir "caso 1: sem sessão, histórico de estados em arquivo vazio efêmero" \
-  seguidos --bind /tmp/jangada-historicos-efemeros/eventos-agentes.jsonl "$casa/.local/state/jangada/eventos-agentes.jsonl"
+  seguidos_norm --bind "$casa/.local/state/jangada/provedores/historicos/efemera-PID/eventos-agentes.jsonl" "$casa/.local/state/jangada/eventos-agentes.jsonl"
 conferir "caso 1: sem sessão, registro de delegações em arquivo vazio efêmero" \
-  seguidos --bind /tmp/jangada-historicos-efemeros/delegacoes.jsonl "$casa/.local/state/jangada/delegacoes.jsonl"
+  seguidos_norm --bind "$casa/.local/state/jangada/provedores/historicos/efemera-PID/delegacoes.jsonl" "$casa/.local/state/jangada/delegacoes.jsonl"
 conferir "caso 1: trava local somente leitura" \
   seguidos --ro-bind "$casa/.local/state/jangada/local.lock" "$casa/.local/state/jangada/local.lock"
 conferir "caso 1: dispositivos de GPU não expostos" \

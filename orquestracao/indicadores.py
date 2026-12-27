@@ -15,18 +15,44 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'nucleo'))
 import pasta_sessao  # noqa: E402
 
 
+NUMERO_MAX = 2 ** 53
+
+
+def inteiro_opcional(valor):
+    return valor if type(valor) is int and 0 <= valor <= NUMERO_MAX else None
+
+
+def inteiro(valor):
+    n = inteiro_opcional(valor)
+    return 0 if n is None else n
+
+
+def numero(valor):
+    """Número não negativo e finito dentro do teto; recusa bool e inteiro gigante."""
+    if type(valor) is int:
+        return valor if 0 <= valor <= NUMERO_MAX else None
+    if type(valor) is float and math.isfinite(valor) and 0 <= valor <= NUMERO_MAX:
+        return valor
+    return None
+
+
+def texto_opcional(valor, padrao=None):
+    return re.sub(r'[\ud800-\udfff]', '', valor) if isinstance(valor, str) else padrao
+
+
 def tokens(d, autor):
     dados = d.get('tokens') if isinstance(d.get('tokens'), dict) else d
-    return {campo: dados.get(campo, d.get(campo)) for campo in
-            ('entrada', 'saida', 'cache_lido', 'modelo', 'motivo')}
+    return {
+        'entrada': inteiro_opcional(dados.get('entrada', d.get('entrada'))),
+        'saida': inteiro_opcional(dados.get('saida', d.get('saida'))),
+        'cache_lido': inteiro_opcional(dados.get('cache_lido', d.get('cache_lido'))),
+        'modelo': texto_opcional(dados.get('modelo', d.get('modelo'))),
+        'motivo': texto_opcional(dados.get('motivo', d.get('motivo'))),
+    }
 
 
 def texto_terminal(valor):
     return re.sub(r'[\x00-\x1f\x7f\ud800-\udfff]', '', str(valor))
-
-
-def inteiro(valor):
-    return valor if type(valor) is int and valor >= 0 else 0
 
 
 # O último é a aprovação do modelo do próprio provedor (docs/provedor-unico.md):
@@ -124,11 +150,11 @@ def montar_com_datas(estado, projeto='', desde=''):
         ds = [x for x in delegacoes if x.get('sessao') == sessao and x.get('execucao') == execucao]
         ultima = protegidas[-1] if protegidas else {}
         t = tokens(c, c.get('autor'))
-        contexto = c.get('contexto_inicial') if type(c.get('contexto_inicial')) is int and c['contexto_inicial'] >= 0 else None
+        contexto = inteiro_opcional(c.get('contexto_inicial'))
         if contexto is not None:
             motivo_contexto = None
         elif isinstance(c.get('motivo_contexto'), str):
-            motivo_contexto = c['motivo_contexto']
+            motivo_contexto = texto_opcional(c['motivo_contexto'])
         elif 'contexto_inicial' not in c:
             motivo_contexto = 'registro anterior à medição do contexto inicial'
         else:
@@ -136,15 +162,19 @@ def montar_com_datas(estado, projeto='', desde=''):
         datas[f'{sessao}:{execucao or ""}'] = max(
             [x for x in [c.get('fim')] + [v.get('data') for v in relacionadas if v.get('origem') == 'protegida'] if isinstance(x, str)],
             default='')
-        tarefas[f'{sessao}:{execucao or ""}'] = dict(sessao=sessao, autor=c.get('autor'), tokens=t,
+        tarefas[f'{sessao}:{execucao or ""}'] = dict(sessao=texto_opcional(sessao), autor=texto_opcional(c.get('autor')), tokens=t,
             contexto_inicial=contexto, motivo_contexto=motivo_contexto,
-            rodadas=len(protegidas), rodadas_sessao=len(sessao_v), ultimo_resultado=ultima.get('resultado'),
-            delegacoes=[dict(papel=x.get('papel'), destino=x.get('destino'), modelo=x.get('modelo'), origem='sessao',
-                tokens_entrada=x.get('tokens_local_entrada') if x.get('destino') == 'local' else None,
-                tokens_saida=x.get('tokens_local_saida') if x.get('destino') == 'local' else None,
-                tokens_agy=x.get('tokens_agy'))
-                for x in ds], segundos_revisao=sum(x.get('segundos', 0) for x in protegidas
-                    if type(x.get('segundos')) in (int, float) and math.isfinite(x.get('segundos'))))
+            rodadas=len(protegidas), rodadas_sessao=len(sessao_v), ultimo_resultado=texto_opcional(ultima.get('resultado')),
+            delegacoes=[dict(
+                papel=texto_opcional(x.get('papel')),
+                destino=texto_opcional(x.get('destino')),
+                modelo=texto_opcional(x.get('modelo')),
+                origem='sessao',
+                tokens_entrada=inteiro_opcional(x.get('tokens_local_entrada')) if x.get('destino') == 'local' else None,
+                tokens_saida=inteiro_opcional(x.get('tokens_local_saida')) if x.get('destino') == 'local' else None,
+                tokens_agy=inteiro_opcional(x.get('tokens_agy')))
+                for x in ds],
+            segundos_revisao=sum(s for x in protegidas if (s := numero(x.get('segundos'))) is not None))
         # Qualquer linha protegida serve, também a de erro, limite ou verificação local.
         if any(x.get('origem') == 'protegida' and rodada_unica(x) for x in relacionadas):
             tarefas[f'{sessao}:{execucao or ""}']['provedor_unico'] = True
@@ -157,8 +187,8 @@ def montar_com_datas(estado, projeto='', desde=''):
             procedentes=0, rejeitados=0, sem_classificacao=0, casos=0, **({'provedor_unico': True} if unico else {})))
     for v in validacoes:
         if not rodada_valida(v): continue
-        revisor = v.get('revisor') if isinstance(v.get('revisor'), str) else '?'
-        modelo = v.get('modelo') if isinstance(v.get('modelo'), str) else '?'
+        revisor = texto_opcional(v.get('revisor'), '?')
+        modelo = texto_opcional(v.get('modelo'), '?')
         origem = v.get('origem')
         unico = rodada_unica(v)
         g = grupo(revisor, modelo, origem, unico)
@@ -166,8 +196,8 @@ def montar_com_datas(estado, projeto='', desde=''):
         r = v.get('resposta')
         responde_a = v.get('responde_a')
         if isinstance(r, dict) and isinstance(responde_a, dict):
-            revisor_alvo = responde_a.get('revisor') if isinstance(responde_a.get('revisor'), str) else '?'
-            modelo_alvo = responde_a.get('modelo') if isinstance(responde_a.get('modelo'), str) else '?'
+            revisor_alvo = texto_opcional(responde_a.get('revisor'), '?')
+            modelo_alvo = texto_opcional(responde_a.get('modelo'), '?')
             classificado = grupo(revisor_alvo, modelo_alvo, origem, unico)
             classificado['procedentes'] += inteiro(r.get('corrigidos'))
             classificado['rejeitados'] += inteiro(r.get('rejeitados'))
@@ -181,8 +211,8 @@ def montar_com_datas(estado, projeto='', desde=''):
         revisores.append(g)
     destinos = {}
     for d in delegacoes:
-        destino = d.get('destino') if isinstance(d.get('destino'), str) else '?'
-        papel = d.get('papel') if isinstance(d.get('papel'), str) else '?'
+        destino = texto_opcional(d.get('destino'), '?')
+        papel = texto_opcional(d.get('papel'), '?')
         tent = d.get('tentativas') if isinstance(d.get('tentativas'), list) else []
         if destino != 'local' and any(x.get('destino') == 'local' for x in tent if isinstance(x, dict)):
             local = destinos.setdefault((papel or '?', 'local'), dict(papel=papel or '?', destino='local', origem='sessao',
@@ -195,14 +225,17 @@ def montar_com_datas(estado, projeto='', desde=''):
         g = destinos.setdefault(k, dict(papel=papel, destino=destino, origem='sessao', chamadas=0, sucesso=0, recusas=0,
             segundos=[], tokens_entrada=None, tokens_saida=None, mudancas_local=0))
         g['chamadas'] += 1
-        g['sucesso'] += int(d.get('codigo_saida') == 0 and not d.get('recusa'))
+        g['sucesso'] += int(type(d.get('codigo_saida')) is int and d.get('codigo_saida') == 0 and not d.get('recusa'))
         g['recusas'] += int(bool(d.get('recusa')))
-        if type(d.get('segundos')) in (int, float) and math.isfinite(d.get('segundos')):
-            g['segundos'].append(d['segundos'])
-        ti = d.get('tokens_local_entrada') if destino == 'local' else None
-        ts = d.get('tokens_local_saida') if destino == 'local' else None
-        if isinstance(ti, int): g['tokens_entrada'] = (g['tokens_entrada'] or 0) + ti
-        if isinstance(ts, int): g['tokens_saida'] = (g['tokens_saida'] or 0) + ts
+        seg = numero(d.get('segundos'))
+        if seg is not None:
+            g['segundos'].append(seg)
+        ti = inteiro_opcional(d.get('tokens_local_entrada')) if destino == 'local' else None
+        ts = inteiro_opcional(d.get('tokens_local_saida')) if destino == 'local' else None
+        if ti is not None:
+            g['tokens_entrada'] = (g['tokens_entrada'] or 0) + ti
+        if ts is not None:
+            g['tokens_saida'] = (g['tokens_saida'] or 0) + ts
     for g in destinos.values():
         segundos = g.pop('segundos')
         g['segundos_medianos'] = statistics.median(segundos) if segundos else None
@@ -287,7 +320,7 @@ def main():
     a = p.parse_args()
     dados, datas = montar_com_datas(a.estado, a.projeto, a.desde)
     if a.json:
-        print(json.dumps(dados, ensure_ascii=True, allow_nan=False))
+        print(json.dumps(dados, ensure_ascii=False, allow_nan=False))
     else:
         print(texto(dados, datas, a.todas))
 

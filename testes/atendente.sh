@@ -272,9 +272,16 @@ conferir "caso 7: terceira rodada para no limite de fora" \
   bash -c '[ "$1" = 4 ] && grep -q "limite de 2 rodadas" "$2"' _ "$(rc l2)" "$F/l2.err"
 conferir "caso 7: o limite não chamou o revisor" [ "$(chamadas)" = 4 ]
 
-# Caso 8: linha forjada pelo agente no validar.jsonl do estado fica fora da soma.
-isolar t bash -c 'printf "%s\n" "{\"data\":\"2026-10-17T12:00:00-03:00\",\"rotulo\":\"t\",\"rodada\":1,\"resultado\":\"aprovado\",\"etapa\":\"revisor\",\"execucao\":\"exe-1\",\"tokens_revisor\":{\"entrada\":null,\"saida\":null,\"cache_lido\":null,\"total\":999999}}" >>"$1/validar.jsonl"' _ "$estado"
-conferir "caso 8: a linha forjada foi gravada" grep -q 999999 "$estado/validar.jsonl"
+# Caso 8: linha forjada pelo agente não alcança o validar.jsonl comum (sem pasta
+# própria cai em arquivo vazio efêmero) e, mesmo gravada no comum, fica fora da soma.
+linha_forjada='{"data":"2026-10-17T12:00:00-03:00","rotulo":"t","rodada":1,"resultado":"aprovado","etapa":"revisor","execucao":"exe-1","tokens_revisor":{"entrada":null,"saida":null,"cache_lido":null,"total":999999}}'
+isolar t bash -c 'printf "%s\n" "$2" >>"$1/validar.jsonl"' _ "$estado" "$linha_forjada"
+if ((real)); then
+  conferir "caso 8: a linha forjada dentro da sessão não chega ao validar.jsonl comum" \
+    bash -c '! grep -q 999999 "$1/validar.jsonl" 2>/dev/null' _ "$estado"
+  printf '%s\n' "$linha_forjada" >>"$estado/validar.jsonl"
+fi
+conferir "caso 8: a linha forjada está no validar.jsonl comum" grep -q 999999 "$estado/validar.jsonl"
 conferir "caso 8: a soma do revisor não conta a linha forjada" \
   bash -c 'python3 "$1/orquestracao/consumo_tarefa.py" soma-revisor "$2" t --execucao exe-1 \
     | jq -e ".total == null and .rodadas == 4"' _ "$repo_jangada" "$estado"

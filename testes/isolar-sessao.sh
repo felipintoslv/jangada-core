@@ -133,7 +133,7 @@ historicos = ('validar.jsonl', 'eventos-agentes.jsonl', 'delegacoes.jsonl')
 for h in historicos:
     retirar(velho, ['--bind', estado + '/' + h, estado + '/' + h])
     if sys.argv[4] == '-':
-        retirar(novo, ['--bind', '/tmp/jangada-historicos-efemeros/' + h, estado + '/' + h])
+        retirar(novo, ['--bind', estado + '/provedores/historicos/efemera-PID/' + h, estado + '/' + h])
     else:
         retirar(novo, ['--bind', estado + '/' + h, estado + '/' + h])
 retirar(velho, ['--bind', estado + '/local.lock', estado + '/local.lock'])
