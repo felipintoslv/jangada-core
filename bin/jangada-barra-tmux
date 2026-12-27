@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Situação da sessão para a barra do tmux (agentes/tmux/agentes.conf).
+#
+# Uso:
+#   jangada-barra-tmux [--tmux] [--papel autor|coordenador] -- SESSAO
+#   jangada-barra-tmux [--tmux] SESSAO
+#
+# Lê o registro da sessão por nucleo/pasta_sessao.py (sem seguir link nem
+# travar em FIFO) e imprime só uma palavra da lista fechada (trabalhando,
+# esperando você, terminou, interrompido), ou nada quando o estado está
+# ausente, velho, inválido ou desconhecido. Com --tmux, inclui a cor da barra.
+# Nenhum texto do registro sai para a barra. Nunca falha: erro imprime nada.
+
+if [[ "${1:-}" == -h || "${1:-}" == --ajuda ]]; then
+  sed -n '2,12s/^# \{0,1\}//p' "$0"
+  exit 0
+fi
+
+# shellcheck source=bin/jangada-config
+source "$(dirname "${BASH_SOURCE[0]}")/jangada-config" >/dev/null 2>&1 || exit 0
+
+exec python3 -I -B - "$JANGADA_CORE_PY/nucleo" "$JANGADA_ESTADO" "${JANGADA_AGENTES_GUARDAR:-24}" "$@" <<'PY' 2>/dev/null
+from datetime import datetime
+import os
+import sys
+import time
+
+sys.dont_write_bytecode = True
+
+SITUACOES = {
+    'trabalhando': 'trabalhando',
+    'aguardando': 'esperando você',
+    'concluido': 'terminou',
+    'interrompido': 'interrompido',
+}
+
+# Texto e fundo fixos em cada situação, independentes do tema do terminal.
+ESTILOS_TMUX = {
+    'trabalhando': ' #[fg=colour252 bg=colour238] trabalhando #[default]',
+    'aguardando': ' #[fg=colour16 bg=colour208]#[bold] esperando você #[default]',
+    'concluido': ' #[fg=colour16 bg=colour114] terminou #[default]',
+    'interrompido': ' #[fg=colour231 bg=colour124]#[bold] interrompido #[default]',
+}
+
+GUARDAR_PADRAO_HORAS = 24
+GUARDAR_INTERROMPIDO_HORAS = 168
+
+
+def parsear_args(argv):
+    modo_tmux = False
+    papel = ''
+    sessao = None
+    i = 0
+    n = len(argv)
+    while i < n:
+        arg = argv[i]
+        if arg == '--':
+            if i + 2 != n:
+                return None
+            sessao = argv[i + 1]
+            break
+        if arg == '--tmux':
+            modo_tmux = True
+            i += 1
+        elif arg == '--papel':
+            if i + 1 >= n:
+                return None
+            papel = argv[i + 1]
+            i += 2
+        elif arg.startswith('-'):
+            return None
+        else:
+            if sessao is not None:
+                return None
+            sessao = arg
+            i += 1
+    if not sessao or papel not in ('', 'autor', 'coordenador'):
+        return None
+    return modo_tmux, papel, sessao
+
+
+def ler_registro(pasta_sessao, estado_dir, eh_coordenador, sessao):
+    if not pasta_sessao.nome_valido(sessao):
+        return None
+    if eh_coordenador:
+        with pasta_sessao.base(estado_dir, 'coordenadores') as fd:
+            if fd is None:
+                return None
+            dados = pasta_sessao.objeto(fd, sessao + '.json')
+        if dados.get('sessao') != sessao:
+            return None
+        if dados.get('ciclo') == 'encerrada' or dados.get('encerrado') not in (None, ''):
+            return None
+        return dados
+    with pasta_sessao.resolver(estado_dir, sessao) as pasta:
+        return pasta_sessao.registro(pasta, sessao)
+
+
+def estado_atual(sessoes_mod, dados, eh_coordenador, guardar_horas):
+    estado = dados.get('estado')
+    if not isinstance(estado, str) or estado not in SITUACOES:
+        return None
+    atualizado = dados.get('atualizado')
+    if not isinstance(atualizado, str) or not atualizado or len(atualizado) > 64:
+        return None
+    try:
+        instante = datetime.fromisoformat(atualizado)
+    except ValueError:
+        return None
+    if instante.tzinfo is None:
+        return None
+    limite = GUARDAR_INTERROMPIDO_HORAS if estado == 'interrompido' else guardar_horas
+    try:
+        idade = time.time() - instante.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+    if idade > limite * 3600:
+        return None
+    if not eh_coordenador:
+        espera = sessoes_mod.espera(dados)
+        if estado == 'trabalhando' and espera.get('alerta_permissao') is True:
+            return 'aguardando'
+    return estado
+
+
+def main():
+    if len(sys.argv) < 5:
+        return
+    nucleo_dir, estado_dir, guardar_bruto = sys.argv[1:4]
+    if not os.path.isabs(estado_dir):
+        return
+    try:
+        guardar_horas = int(guardar_bruto) if guardar_bruto else GUARDAR_PADRAO_HORAS
+        if guardar_horas <= 0:
+            guardar_horas = GUARDAR_PADRAO_HORAS
+    except ValueError:
+        guardar_horas = GUARDAR_PADRAO_HORAS
+    pedido = parsear_args(sys.argv[4:])
+    if pedido is None:
+        return
+    modo_tmux, papel, sessao = pedido
+    eh_coordenador = papel == 'coordenador' or (papel == '' and sessao.endswith('--coordenador'))
+    sys.path.insert(0, nucleo_dir)
+    import pasta_sessao
+    import sessoes
+    dados = ler_registro(pasta_sessao, estado_dir, eh_coordenador, sessao)
+    if not isinstance(dados, dict):
+        return
+    estado = estado_atual(sessoes, dados, eh_coordenador, guardar_horas)
+    if estado is None:
+        return
+    tabela = ESTILOS_TMUX if modo_tmux else SITUACOES
+    sys.stdout.write(tabela[estado] + '\n')
+
+
+try:
+    main()
+except BaseException:
+    pass
+PY

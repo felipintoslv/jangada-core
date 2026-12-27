@@ -8,6 +8,7 @@ jangada-agente-fim
 jangada-agentes
 jangada-assinar
 jangada-avaliar-ollama
+jangada-barra-tmux
 jangada-codex
 jangada-codex-hooks
 jangada-config
