@@ -124,14 +124,18 @@ git_sem_c() {
   python3 -I - "$@" <<'PY'
 import re, sys
 EXCECOES = (
-    'jangada_git_seguro() {',                 # a definição
+    'jangada_git_seguro() (',                 # a definição
+    'jangada_git_consulta() (',               # a definição
+    'jangada_git_do_dono() {',                # a definição
     'git "${args[@]}" "$@"',                  # o corpo dela: o -C vem de quem chama
+    'timeout --kill-after=2 "$prazo" git "${args[@]}" "$@" <&0 &',  # mesmo contrato, com prazo
+    'erro="$(jangada_git_seguro "$@" 2>&1 >&"$saida")" || rc=$?',  # consulta usa o mesmo executor
     'for c in "git status" "git diff" "git log" "git show" "git add" "git commit" ls cat jangada-rodar; do',  # permissões do agy
 )
 # Na prosa das mensagens, a palavra vem depois de uma destas.
 PROSA = re.compile(r"\b(o|do|repositório) $")
-GIT = re.compile(r"(?<![\w.-])(?<!\.config/)(jangada_git_seguro|git)(?![\w/-])")
-COM_C = re.compile(r"""(\s+-c\s+(\S*"[^"]*"\S*|\S+))*\s+-C\s+\S""")
+GIT = re.compile(r"(?<![\w.=-])(?<!\.config/)(jangada_git_seguro|jangada_git_consulta|jangada_git_do_dono|git)(?![\w/-])")
+COM_C = re.compile(r"""(\s+--pasta-mensagem\s+\S+)?(\s+-c\s+(\S*"[^"]*"\S*|\S+))*\s+-C\s+\S""")
 achou = 0
 for nome in sys.argv[1:]:
     texto = open(nome, encoding="utf-8").read()
@@ -277,8 +281,13 @@ for opcao in --integrar ""; do
   echo "$alheio/.git/objects" >"$alt"
   # shellcheck disable=SC2086
   resposta=s fim $opcao "$s"; rc=$?
-  conferir "jangada-agente-fim ${opcao:-sem opção} recusa ($rc)" bash -c '[ "$1" = 1 ] && grep -qF "$2" "$3"' _ "$rc" "$alt" "$tmp/saida"
-  conferir "jangada-agente-fim ${opcao:-sem opção}: clone e cópia mantidos" test -d "$c/.git" -a -e "$copia"
+  if [[ -n "$opcao" ]] || sem_autoridade; then
+    conferir "jangada-agente-fim ${opcao:-sem opção} recusa ($rc)" bash -c '[ "$1" = 1 ] && grep -qF "$2" "$3"' _ "$rc" "$alt" "$tmp/saida"
+    conferir "jangada-agente-fim ${opcao:-sem opção}: clone e cópia mantidos" test -d "$c/.git" -a -e "$copia"
+  else
+    conferir "jangada-agente-fim encerra mantendo o clone ($rc)" bash -c '[ "$1" = 0 ] && grep -q "pasta mantida" "$2"' _ "$rc" "$tmp/saida"
+    conferir "clone recusado mantido, registros retirados" bash -c '[ -d "$1/.git" ] && [ ! -e "$2" ]' _ "$c" "$copia"
+  fi
 done
 # O agente troca o arquivo depois da primeira conferência: vale a segunda, feita
 # com a sessão já parada.
@@ -286,8 +295,13 @@ clone_novo morto
 printf 'echo "%s" >"%s"\n' "$alheio/.git/objects" "$alt" >"$tmp/ao-matar"
 fim "$s"; rc=$?
 rm "$tmp/ao-matar"
-conferir "troca antes do kill-session: encerramento bloqueado ($rc)" bash -c '[ "$1" = 1 ] && grep -q "encerramento bloqueado: a sessão parou" "$2"' _ "$rc" "$tmp/saida"
-conferir "troca antes do kill-session: clone e cópia mantidos" test -d "$c/.git" -a -e "$copia"
+if sem_autoridade; then
+  conferir "troca antes do kill-session: preservação exige controlador ($rc)" bash -c '[ "$1" = 1 ] && grep -q "AUTORIZACAO_RECUSADA" "$2"' _ "$rc" "$tmp/saida"
+  conferir "troca antes do kill-session: clone e cópia mantidos" test -d "$c/.git" -a -e "$copia"
+else
+  conferir "troca antes do kill-session: encerra preservando clone ($rc)" bash -c '[ "$1" = 0 ] && grep -q "pasta mantida" "$2"' _ "$rc" "$tmp/saida"
+  conferir "troca antes do kill-session: clone mantido e cópia retirada" bash -c '[ -d "$1/.git" ] && [ ! -e "$2" ]' _ "$c" "$copia"
+fi
 
 echo "== FIFO adiante na cadeia"
 # O alternates é regular e leva, em um ou mais passos, a um FIFO: nenhum git pode
@@ -342,7 +356,13 @@ comandos_do_clone() { # rótulo, nome, comando que põe o FIFO
       validar) lancar "$d: jangada-validar PASTA" / 1 "$texto" "$b/jangada-validar" --base main "$c" ;;
       validar-aqui) lancar "$d: jangada-validar na pasta" "$c" 1 "$texto" "$b/jangada-validar" --base main ;;
       atendido) lancar "$d: jangada-validar do atendente" / 1 "$texto" env JANGADA_SESSAO="$s" "$b/jangada-validar" --atendido "$cabeca" ;;
-      fim) lancar "$d: jangada-agente-fim" "$c" 1 "$texto" "$b/jangada-agente-fim" "$s" ;;
+      fim)
+        if sem_autoridade; then
+          lancar "$d: jangada-agente-fim" "$c" 1 "$texto" "$b/jangada-agente-fim" "$s"
+        else
+          lancar "$d: jangada-agente-fim" "$c" 0 "pasta mantida" bash -c \
+            '"$1" "$2" && test -d "$3/.git"' _ "$b/jangada-agente-fim" "$s" "$c"
+        fi ;;
       integrar) lancar "$d: jangada-agente-fim --integrar" "$c" 1 "$texto" "$b/jangada-agente-fim" --integrar "$s" ;;
       restaurar) lancar "$d: jangada-agentes --restaurar" "$c" 1 "$texto" "$b/jangada-agentes" --restaurar "$s" ;;
       reaproveitar)

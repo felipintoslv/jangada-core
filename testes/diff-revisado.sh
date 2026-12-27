@@ -359,12 +359,12 @@ fim_ve_a_arvore_trocada() {
   entrega clone; echo x >"$pasta/so-no-indice.txt"; g add so-no-indice.txt; local certa falsa
   certa="$(objeto_solto "$(g rev-parse 'HEAD^{tree}')")"; falsa="$(objeto_solto "$(g write-tree)")"; rm -f "$certa"; cp "$falsa" "$certa"
   conferir "o git da pasta não vê o arquivo" test -z "$(g status --porcelain)"
-  fim; conferir "nada é feito ($rc)" bash -c '[ "$1" = 1 ] && grep -q "o git status falhou" "$2" && test -d "$3"' _ "$rc" "$FALSO_DIR/saida" "$pasta/.git"
+  fim; conferir "nada é feito ($rc)" bash -c '[ "$1" = 1 ] && grep -q "não foi possível ler o estado de" "$2" && test -d "$3"' _ "$rc" "$FALSO_DIR/saida" "$pasta/.git"
 }
 fim_com_indice_ilegivel() {
   entrega clone; echo x >>"$pasta/um.txt"; echo lixo >"$pasta/.git/index"; fim
-  conferir "nada é feito ($rc)" bash -c '[ "$1" = 1 ] && grep -q "o git status falhou" "$2" && test -d "$3"' _ "$rc" "$FALSO_DIR/saida" "$pasta/.git"
-  fim --integrar; conferir "o --integrar recusa ($rc)" bash -c '[ "$1" = 1 ] && grep -q "tem alterações sem commit" "$2"' _ "$rc" "$FALSO_DIR/saida"
+  conferir "nada é feito ($rc)" bash -c '[ "$1" = 1 ] && grep -q "não foi possível ler o estado de" "$2" && test -d "$3"' _ "$rc" "$FALSO_DIR/saida" "$pasta/.git"
+  fim --integrar; conferir "o --integrar recusa ($rc)" bash -c '[ "$1" = 1 ] && grep -q "não foi possível ler o estado de" "$2"' _ "$rc" "$FALSO_DIR/saida"
 }
 # Entrega limpa com o que pareceria mudado a quem só relê os arquivos: tempos
 # novos, CRLF anterior ao atributo, links, submódulo vazio e sparse-checkout.

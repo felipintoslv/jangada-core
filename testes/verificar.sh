@@ -134,6 +134,7 @@ testes/fim.sh || falha "testes/fim.sh"
 testes/git-separado.sh || falha "testes/git-separado.sh"
 testes/git-forjado.sh || falha "testes/git-forjado.sh"
 testes/git-alternates.sh || falha "testes/git-alternates.sh"
+python3 -B testes/git-prazo.py --tmux-real || falha "testes/git-prazo.py"
 testes/diff-revisado.sh || falha "testes/diff-revisado.sh"
 testes/dados-provedores.sh || falha "testes/dados-provedores.sh"
 

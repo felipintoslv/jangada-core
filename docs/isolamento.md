@@ -545,7 +545,46 @@ pasta citada ali.
 A mesma conferência do clone vem antes da restauração, do reaproveitamento pelo
 `jangada-agente`, do `jangada-validar` e do `jangada-agente-fim`, cujo git roda
 fora do isolamento. O encerramento confere de novo depois de parar a sessão. Se
-o clone for recusado, a mensagem traz a linha que o arquivo deve ter.
+o clone for recusado, a integração para. No encerramento, com a cópia protegida
+válida, o dono pode confirmar que a sessão pare e os registros sejam arquivados,
+mantendo a pasta inteira, com commits e alterações. Nada dessa pasta é levado
+para a raiz. A mensagem diz o que não foi possível ler e qual pasta foi mantida.
+
+### Prazo do Git de fora
+
+Nos fluxos de revisão, integração e encerramento, o Git que lê a pasta do
+agente passa por `jangada_git_seguro`, inclusive quando grava num espelho
+protegido. Cada consulta tem 60 segundos. `status`, `add`, `fetch`, operações
+de empacotamento, `rebase` e `read-tree` têm 600 segundos. O campo
+`JANGADA_GIT_PRAZO`, apenas no `jangada.conf` do dono, substitui o prazo das
+operações pesadas por um inteiro positivo em segundos. Valor inválido volta
+a 600; valor herdado do ambiente não conta.
+
+O limite de dados por processo é até 4 GiB (`RLIMIT_DATA`), herdado pelos filhos.
+Um limite menor já aplicado ao processo é mantido.
+Não há limite de espaço de endereçamento: o Git pode mapear pacotes maiores
+sem que esses mapeamentos consumam o teto de dados. Ao vencer o prazo, o
+grupo recebe TERM e, após dois segundos, KILL. Filhos que restarem também
+são encerrados quando o Git sai. Ctrl+C encerra esse grupo antes da saída.
+A recusa identifica a pasta; prazo vencido não conta como ref ausente ou
+árvore limpa.
+
+O `jangada_git_seguro` mantém os erros e os avisos do Git. Só as consultas que
+antes descartavam esses erros usam `jangada_git_consulta`: ela chama o mesmo
+executor e publica o erro guardado quando há prazo vencido ou interrupção.
+
+`jangada_git_do_dono` aplica as mesmas restrições de configuração, sem prazo
+nem limite de memória. Serve para a raiz do dono e para o espelho protegido,
+quando não leem a pasta do agente. Os prazos existentes no Git de
+`nucleo/entrega_unica.py` permanecem, e seu tratamento fica para a ISO-06b. O fetch de
+encerramento leva primeiro o commit do clone ao espelho, com prazo e
+conferência do hash, e depois do espelho à raiz, sem prazo. O avanço rápido
+na raiz também não tem prazo. Um rebase no clone tem prazo; se interrompido,
+o encerramento tenta `rebase --abort`, também com prazo, e recusa a integração
+dizendo o resultado e a pasta. A raiz não muda.
+
+A cobertura de outros comandos, leitores diretos de arquivos e a busca
+estática de Git em toda a árvore ficam para a ISO-06b.
 
 Todo comando do git abre a cadeia inteira de `alternates`, até o `rev-parse`, e
 um FIFO em qualquer elo o prende. Por isso a conferência não usa git e vem antes
@@ -954,6 +993,7 @@ e o processo de `inotifywait` são encerrados junto com o isolamento.
 | `testes/isolar.sh` | argumentos do bwrap (gravável, somente leitura, oculto, `/tmp`, marca), repositório direto, `JANGADA_AGENTE_ISOLAR=0` ignorado com aviso, variável sem marca não dispensa, recusa sem bwrap e um isolamento de verdade: gravação, commit, chave oculta, D-Bus restrito e PID próprio |
 | `testes/isolar-sessao.sh` | registros da sessão com bwrap real: a sessão com pasta própria não alcança as outras, hooks e delegação gravam na pasta dela, travas valem entre sessões, um caso por recusa, argumentos iguais aos de antes para a sessão antiga, `agentes/` vazia sem sessão, só as pastas da chamada ao agy, o ciclo completo da sessão nova e da antiga num tmux próprio, e o Codex aberto e restaurado com `JANGADA_AGENTE_ISOLAR=0`, com o protocolo legível lá dentro |
 | `testes/git-alternates.sh` | `alternates`, `objects/info` e `objects` trocados de dentro do bwrap não mostram pasta alheia na reabertura; cópia protegida inválida, FIFO e link recusados pelo `jangada-isolar` e pelos comandos de fora; troca antes do `kill-session`; usos legítimos no repositório direto |
+| `testes/git-prazo.py` | sete locais de FIFO, prazo e memória, filhos e interrupção, transferência pelo espelho e rebase interrompido; com `--tmux-real`, encerramento de pergunta, arquivamento e retirada de marcas, inclusive pela limpeza em processo separado |
 | `testes/diff-revisado.sh` | `replace`, `grafts`, `shallow`, `commit-graph`, objeto da base e índice trocados no clone não tiram arquivo da revisão nem da lista da integração; raiz com trocas do dono é revisada e integrada; o diff honesto é o do git na pasta, byte a byte, em clone, worktree e repositório direto |
 | `testes/git-forjado.sh` | `.git` forjado, link e `commondir` para fora recusados pelo `jangada-isolar`, pelo `jangada-agente` e pela restauração, sem mudança na vítima; repositório comum, clone, worktree, submódulo e repositório nu abrem no bwrap |
 | `testes/rodar.sh` | `--p3` com bwrap real e `jangada.conf` hostil, `.git` forjado, links em `--cwd` e no script, protocolo, `proibir_flags`, prazo, corte, registro e teto, sinais, encerramento com execução ativa e códigos do `jangada-rodar` |
