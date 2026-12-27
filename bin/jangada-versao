@@ -46,6 +46,14 @@ g() {
     *) jangada_git_seguro -C "$repo" "$@" ;;
   esac
 }
+
+# Nas substituições que a base tolerava, só prazo ou sinal interrompe o fluxo.
+g_opcional() {
+  local rc=0
+  g "$@" || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
+  return 0
+}
 rc=0
 jangada_git_consulta -C "$repo" rev-parse --git-dir >/dev/null || rc=$?
 jangada_git_interrompido "$rc" && exit "$rc"
@@ -57,7 +65,7 @@ ultima() { versoes | sed -n '1p'; }
 
 # Mudanças no intervalo, em grupos. Sem argumento DE, desde o início.
 mudancas() {
-  local intervalo="$2" assunto novas="" correcoes="" outras=""
+  local intervalo="$2" assunto novas="" correcoes="" outras="" rc=0
   [[ -n "$1" ]] && intervalo="$1..$2"
   while IFS= read -r assunto; do
     case "$assunto" in
@@ -73,7 +81,8 @@ mudancas() {
       outras+="- $assunto"$'\n'
     fi
   done < <(g log --no-merges --format=%s "$intervalo" | tr -d '\000-\010\013-\037\177')
-  wait "$!" || return "$?"
+  wait "$!" || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
   local sep=""
   [[ -n "$novas" ]] && { printf '### Novidades\n\n%s' "$novas"; sep=1; }
   [[ -n "$correcoes" ]] && { [[ -n "$sep" ]] && echo; printf '### Correções\n\n%s' "$correcoes"; sep=1; }
@@ -84,13 +93,14 @@ mudancas() {
 # Registro completo. Com VERSÃO, o que ainda não tem tag entra sob ela, com a
 # data de hoje; sem, entra sob "Não lançado".
 registro() {
-  local nova="${1:-}" tags=() i corpo topo
+  local nova="${1:-}" tags=() i corpo topo data_tag rc=0
   mapfile -t tags < <(versoes)
-  wait "$!" || return "$?"
+  wait "$!" || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
   printf '# Registro de mudanças\n\n'
   printf 'Gerado das mensagens de commit por `jangada-versao --lancar`; não edite\n'
   printf 'à mão. A versão instalada aparece em `jangada-versao`.\n'
-  corpo="$(mudancas "${tags[0]:-}" HEAD)"
+  corpo="$(mudancas "${tags[0]:-}" HEAD)" || return "$?"
   if [[ -n "$corpo" ]]; then
     if [[ -n "$nova" ]]; then
       topo="## $nova ($(date +%F))"
@@ -100,8 +110,9 @@ registro() {
     printf '\n%s\n\n%s\n' "$topo" "$corpo"
   fi
   for ((i = 0; i < ${#tags[@]}; i++)); do
-    printf '\n## %s (%s)\n' "${tags[i]#v}" "$(g for-each-ref --format='%(creatordate:short)' "refs/tags/${tags[i]}")"
-    corpo="$(mudancas "${tags[i+1]:-}" "${tags[i]}")"
+    data_tag="$(g_opcional for-each-ref --format='%(creatordate:short)' "refs/tags/${tags[i]}")" || return "$?"
+    printf '\n## %s (%s)\n' "${tags[i]#v}" "$data_tag"
+    corpo="$(mudancas "${tags[i+1]:-}" "${tags[i]}")" || return "$?"
     [[ -n "$corpo" ]] && printf '\n%s\n' "$corpo"
   done
   return 0
@@ -118,7 +129,7 @@ case "${1:-}" in
     else
       rc=$?
       jangada_git_interrompido "$rc" && exit "$rc"
-      cabeca="$(g rev-parse --short HEAD)" || exit "$?"
+      cabeca="$(g_opcional rev-parse --short HEAD)" || exit "$?"
       echo "sem versão ($cabeca)"
     fi
     ;;
@@ -132,7 +143,7 @@ case "${1:-}" in
   --lancar)
     nova="${2:-}"
     [[ "$nova" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "jangada-versao: versão inválida: '$nova' (use X.Y.Z)" >&2; exit 1; }
-    estado="$(g status --porcelain)" || exit "$?"
+    estado="$(g_opcional status --porcelain)" || exit "$?"
     [[ -z "$estado" ]] || { echo "jangada-versao: há mudanças sem commit em $repo" >&2; exit 1; }
     rc=0
     g rev-parse -q --verify "refs/tags/v$nova" >/dev/null || rc=$?
@@ -142,12 +153,15 @@ case "${1:-}" in
     if [[ -n "$anterior" ]] && ! maior "$nova" "${anterior#v}"; then
       echo "jangada-versao: $nova não é maior que ${anterior#v}" >&2; exit 1
     fi
-    [[ -n "$(mudancas "$anterior" HEAD)" ]] || { echo "jangada-versao: nada mudou desde ${anterior#v}" >&2; exit 1; }
-    registro "$nova" >"$repo/CHANGELOG.md"
+    novas="$(mudancas "$anterior" HEAD)" || exit "$?"
+    [[ -n "$novas" ]] || { echo "jangada-versao: nada mudou desde ${anterior#v}" >&2; exit 1; }
+    texto_registro="$(registro "$nova")" || exit "$?"
+    printf '%s\n' "$texto_registro" >"$repo/CHANGELOG.md"
     g add CHANGELOG.md
     g commit -q -m "chore(versao): $nova" -- CHANGELOG.md
     g tag -a "v$nova" -m "jangada $nova"
-    echo "versão $nova criada: commit $(g rev-parse --short HEAD), tag v$nova"
+    cabeca="$(g_opcional rev-parse --short HEAD)" || exit "$?"
+    echo "versão $nova criada: commit $cabeca, tag v$nova"
     echo "para publicar: git -C $(printf '%q' "$repo") push origin HEAD v$nova"
     ;;
   *)

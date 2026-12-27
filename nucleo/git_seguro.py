@@ -32,7 +32,7 @@ class SinalRecebido(Exception):
 
 def conferir_pasta(pasta, *, env=None, raiz=''):
     """Uma conferência por pasta, antes do primeiro Git; espelho protegido dispensa."""
-    resultado = subprocess.run(['bash', '-c', 'set -o pipefail; source "$1/bin/jangada-config"; '
+    resultado = subprocess.run(['bash', '-c', 'set -o pipefail; source "$1/bin/jangada-config" || exit "$?"; '
                                 'jangada_git_conferir "$2" "$3"',
                                 'jangada-conferir', str(CORE), str(pasta), str(raiz)],
                                env=env, stdin=subprocess.DEVNULL, capture_output=True)
@@ -46,8 +46,9 @@ def prazo_pesado(ambiente):
     config = Path(ambiente.get('XDG_CONFIG_HOME') or casa / '.config')
     valor = str(PRAZO_PESADO)
     try:
-        texto = ler_regular(None, config / 'jangada/jangada.conf').decode('utf-8', 'surrogateescape')
-    except FileNotFoundError:
+        caminho = os.path.realpath(config / 'jangada/jangada.conf')
+        texto = ler_regular(None, caminho).decode('utf-8', 'surrogateescape')
+    except (OSError, ValueError):
         return PRAZO_PESADO
     for linha in texto.splitlines():
         chave, _, conteudo = linha.rstrip().partition('=')
