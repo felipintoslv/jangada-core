@@ -455,6 +455,9 @@ conferir "estado com #() não executou comando" [ ! -e "$sock/estado_executou" ]
 conferir "nome hostil com papel válido: nada executou no shell" [ ! -e "$sock/shell_pwn" ]
 
 # Medição de custo por chamada com 5 sessões abertas (autor e coordenador).
+# O limite do requisito é 50 ms (medido sem carga: mediana de 37 ms); o teto
+# de 250 ms aqui dá folga só para máquina cheia durante a suíte.
+custo_rc=0
 custo_ms="$(python3 - "$repo_jangada/bin/jangada-barra-tmux" "$cfg_barra" "$state_barra" <<'PYTEST'
 import os, subprocess, sys, time
 cmd, cfg, state = sys.argv[1:]
@@ -475,10 +478,13 @@ for _ in range(3):
         subprocess.run([cmd, '--tmux', *args], env=env, stdout=subprocess.PIPE, check=True)
         tempos.append((time.perf_counter() - t0) * 1000)
 tempos.sort()
-print(f'min={tempos[0]:.1f}ms med={tempos[len(tempos)//2]:.1f}ms max={tempos[-1]:.1f}ms')
+med = tempos[len(tempos) // 2]
+print(f'min={tempos[0]:.1f}ms med={med:.1f}ms max={tempos[-1]:.1f}ms')
+sys.exit(0 if med <= 250.0 else 1)
 PYTEST
-)"
-printf 'info  custo por chamada (5 sessões, 15 medições): %s\n' "$custo_ms"
+)" || custo_rc=$?
+conferir "custo por chamada dentro do teto de 250 ms (${custo_ms:-sem saída})" \
+  bash -c '[[ "$1" -eq 0 && -n "$2" ]]' _ "$custo_rc" "$custo_ms"
 
 # Mudança automática da barra em até 10 s quando o registro muda.
 gravar_autor sit-muda "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-muda", estado:"trabalhando", atualizado:$a}')"
