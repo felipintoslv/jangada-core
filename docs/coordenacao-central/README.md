@@ -18,8 +18,9 @@ Atualização do dono em 13/10/2026, prevalecendo sobre o briefing original:
 - Múltiplos coordenadores no mesmo projeto, transferências e arbitragem entre eles são evolução futura, fora do primeiro aceite.
 - Conversa integrada e processo supervisionado são opções a avaliar, sem substituir as sessões atuais por presunção.
 
-Esta tarefa só produz seis documentos. Não altera nem instala a skill ativa,
-não implementa, integra, assina, publica ou aplica configurações.
+O recorte da entrega inicial foi de seis documentos, sem alterar ou instalar a skill ativa,
+implementar, integrar, assinar, publicar ou aplicar configurações.
+Estudos posteriores, como a MED-05 no documento 13, registram seu método e seus limites próprios.
 Autor e coordenador: Codex. Revisor independente exigido: Claude, pelo fluxo de `jangada-validar`.
 
 ## Base e método
@@ -47,6 +48,7 @@ Não houve consulta a históricos privados dos provedores nem operação real pa
 | Gas Town, limites e riscos | [04 Gas Town e riscos](04-gas-town-riscos.md) |
 | Marcos, dependências, aceite e complexidade | [05 Plano incremental](05-plano-incremental.md) |
 | Linha de base e extrato funcional Crepúsculo | [12 Frente funcional](12-crepusculo-frente-funcional.md) |
+| MED-05: protocolos estruturados, isolamento e critérios para a MED-06 | [13 Protocolos estruturados](13-protocolos-estruturados.md) |
 
 O diagnóstico confirma componentes reutilizáveis, mas não independência funcional completa ou identidade persistente de coordenador já implementada.
 A primeira entrega futura melhora o fluxo atual. As ampliações opcionais ficam separadas no plano.
