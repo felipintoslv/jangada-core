@@ -25,7 +25,7 @@ import time
 
 sys.dont_write_bytecode = True
 
-from pasta_sessao import abrir_liberada, pastas
+from pasta_sessao import HISTORICOS, abrir_liberada, pastas
 from sessoes import nome_valido
 
 MARCA = '/tmp/.jangada-sem-autoridade'
@@ -282,6 +282,12 @@ class Estado:
         brutos = self.ler_registros()
         self.fins = self.ler_consumo(brutos.get('consumo-tarefas.jsonl'))
         self.citados = self.citados_nos_registros(brutos)
+        if self.citados is not None:
+            citados_sessoes = self.citados_nos_historicos_sessoes()
+            if citados_sessoes is None:
+                self.citados = None
+            else:
+                self.citados |= citados_sessoes
         # A aprovação exige fontes íntegras; o caminho legado preserva suas decisões.
         if self.config is not None:
             self.aprovadas = ler_aprovadas(self.config)
@@ -424,6 +430,47 @@ class Estado:
                         textos.append(registro['sessao'].encode('utf-8', 'surrogatepass'))
             for texto in textos:
                 citados |= citacoes(texto) | citacoes(sem_escapes(texto))
+        return citados
+
+    def citados_nos_historicos_sessoes(self):
+        """Trechos com o prefixo do revisor nos históricos de sessoes/ e encerradas/.
+
+        Na dúvida (pasta ou arquivo ilegível, link, outra ligação ou acima do
+        limite), devolve None para preservar a pasta do revisor Codex.
+        """
+        citados = set()
+        for area in ('sessoes', 'encerradas'):
+            try:
+                fd_area = abrir_pasta(self.fd, (area,))
+            except OSError:
+                return None
+            if fd_area is None:
+                continue
+            try:
+                try:
+                    with os.scandir(fd_area) as entradas:
+                        nomes = sorted(e.name for e in entradas)
+                except OSError:
+                    return None
+                for nome_pasta in nomes:
+                    try:
+                        fd_pasta = abrir_pasta(fd_area, (nome_pasta,))
+                    except OSError:
+                        return None
+                    if fd_pasta is None:
+                        continue
+                    try:
+                        for nome_hist in HISTORICOS:
+                            bruto = ler_registro(fd_pasta, nome_hist)
+                            if bruto is None:
+                                continue
+                            if isinstance(bruto, Exception):
+                                return None
+                            citados |= citacoes(bruto) | citacoes(sem_escapes(bruto))
+                    finally:
+                        os.close(fd_pasta)
+            finally:
+                os.close(fd_area)
         return citados
 
     def ler_consumo(self, bruto):

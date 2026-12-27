@@ -2047,6 +2047,57 @@ class Encerradas(Base):
         self.aplicar()
         self.assertTrue(self.existe('codex/revisao-codex-antiga'))
 
+    def test_retencao_apaga_historicos_da_encerrada_e_preserva_comuns_e_aberta(self):
+        self.encerrada('antiga')
+        for nome in ('validar.jsonl', 'eventos-agentes.jsonl', 'delegacoes.jsonl'):
+            self.gravar(f'{self.PASTA}/{nome}', f'{{"sessao":"antiga","rotulo":"antiga"}}\n')
+            self.gravar(nome, f'{{"sessao":"comum","rotulo":"comum","origem":"{nome}"}}\n')
+            self.gravar(f'sessoes/aberta/{nome}', f'{{"sessao":"aberta","rotulo":"aberta"}}\n')
+        self.gravar('sessoes/aberta/aberta.json', '{"sessao":"aberta"}\n')
+        self.envelhecer()
+        comuns_antes = {n: (self.estado / n).read_bytes()
+                        for n in ('validar.jsonl', 'eventos-agentes.jsonl', 'delegacoes.jsonl')}
+        aberta_antes = retrato(self.estado / 'sessoes/aberta')
+        _, erro = self.aplicar()
+        self.assertEqual(erro, '')
+        self.assertFalse(self.existe(self.PASTA))
+        for nome, esperado in comuns_antes.items():
+            self.assertEqual((self.estado / nome).read_bytes(), esperado, nome)
+        self.assertEqual(retrato(self.estado / 'sessoes/aberta'), aberta_antes)
+
+    def test_rastro_nos_historicos_de_sessoes_e_encerradas_preserva_revisor(self):
+        nome = 'revisao-codex-antiga'
+        casos = {
+            'sessoes/validar.jsonl': lambda: self.gravar('sessoes/outra/validar.jsonl',
+                                                         json.dumps(dict(rotulo=nome)) + '\n'),
+            'sessoes/eventos-agentes.jsonl': lambda: self.gravar('sessoes/outra/eventos-agentes.jsonl',
+                                                                 json.dumps(dict(sessao=nome)) + '\n'),
+            'sessoes/delegacoes.jsonl': lambda: self.gravar('sessoes/outra/delegacoes.jsonl',
+                                                            json.dumps(dict(sessao=nome)).replace('r', '\\u0072', 1) + '\n'),
+            'encerradas/validar.jsonl': lambda: self.gravar('encerradas/outra.20260101-100000-2/validar.jsonl',
+                                                            json.dumps(dict(rotulo=nome)) + '\n'),
+            'encerradas/delegacoes.jsonl': lambda: self.gravar('encerradas/outra.20260101-100000-2/delegacoes.jsonl',
+                                                               '{"sessao": "' + nome + '"\n'),
+            'link em sessoes': lambda: ((self.estado / 'sessoes/outra').mkdir(parents=True, exist_ok=True),
+                                        (self.estado / 'sessoes/outra/validar.jsonl').symlink_to('/dev/null')),
+            'outra ligação em encerradas': lambda: os.link(
+                self.gravar('encerradas/outra.20260101-100000-2/delegacoes.jsonl', '{}\n'),
+                self.estado / 'copia-delegacoes'),
+        }
+        for caso, criar in casos.items():
+            with self.subTest(caso=caso):
+                shutil.rmtree(self.estado)
+                self.estado.mkdir()
+                self.encerrada('antiga')
+                criar()
+                self.envelhecer()
+                unidade = next(u for u in self.abrir().unidades()
+                               if u['partes'] == ('codex',) and u['nome'] == nome)
+                self.assertEqual((unidade['motivo'], unidade['tipo']), ('sem_prova', retencao.DUVIDA))
+                self.aplicar()
+                self.assertTrue(self.existe(f'codex/{nome}/b.jsonl'))
+                self.assertFalse(self.existe('codex/antiga'))
+
 
 if __name__ == '__main__':
     isolamento.instalar()

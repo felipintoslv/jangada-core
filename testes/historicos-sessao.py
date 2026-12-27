@@ -621,6 +621,79 @@ class HistoricosSessaoTeste(unittest.TestCase):
             self.assertEqual(escolher_conta_agy(unif), escolher_conta_agy(div))
             self.assertEqual(escolher_conta_agy(div), ['c2', '85'])
 
+    def test_encerramento_leva_tres_historicos_sem_perda_entre_fechar_e_ler(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            estado = Path(tmp) / 'jangada'
+            estado.mkdir()
+            sessao = 'ciclo'
+            execucao = 'exe-0123456789abcdef'
+            criar_copia_aberta(estado, sessao, 'alpha', execucao)
+            pasta = estado / 'sessoes' / sessao
+            pasta.mkdir(parents=True)
+            ident = pasta_sessao.identidade(os.stat(pasta))
+            (pasta / f'{sessao}.json').write_text(json.dumps({
+                'sessao': sessao, 'worktree': '', 'ramo': '', 'base': '',
+                'raiz': '/projetos/alpha', 'execucao': execucao,
+                'desde': '2026-12-10T09:00:00-03:00',
+            }), encoding='utf-8')
+            gravar_jsonl(pasta / 'validar.jsonl', [{
+                'rotulo': sessao, 'execucao': execucao, 'projeto': 'alpha', 'rodada': 1,
+                'etapa': 'revisor', 'resultado': 'aprovado', 'revisor': 'codex', 'modelo': 'r1',
+                'data': '2026-12-10T09:30:00-03:00', 'segundos': 7, 'itens': 0,
+            }])
+            gravar_jsonl(pasta / 'eventos-agentes.jsonl', [{
+                'data': '2026-12-10T09:05:00-03:00', 'sessao': sessao, 'projeto': 'alpha',
+                'agente': 'claude', 'estado': 'trabalhando', 'execucao': execucao,
+            }])
+            gravar_jsonl(pasta / 'delegacoes.jsonl', [{
+                'data': '2026-12-10T09:15:00-03:00', 'sessao': sessao, 'projeto': 'alpha',
+                'papel': 'leitor', 'destino': 'agy', 'modelo': 'gemini-4-neon-high', 'conta': 'c2',
+                'cota_depois': 77, 'segundos': 3, 'codigo_saida': 0, 'recusa': False,
+                'execucao': execucao,
+            }])
+
+            antes_hist = {n: pasta_sessao.ler_historico(estado, n) for n in pasta_sessao.HISTORICOS}
+            antes_rod = rodadas.rodadas_sessao(estado, sessao)
+            antes_met = rodar_metricas(estado)
+            antes_conta = escolher_conta_agy(estado)
+            self.assertEqual(antes_met.returncode, 0, antes_met.stderr)
+            self.assertEqual(antes_conta, ['c2', '77'])
+
+            # Ordem do jangada-agente-fim: grava consumo-tarefas.jsonl, encerra pasta, apaga revisoes/S.json.
+            gravar_jsonl(estado / 'consumo-tarefas.jsonl', [{
+                'sessao': sessao, 'projeto': 'alpha', 'execucao': execucao, 'autor': 'claude',
+                'tokens': {'entrada': 50, 'saida': 10, 'cache_lido': 0}, 'motivo': None,
+                'inicio': '2026-12-10T09:00:00-03:00', 'fim': '2026-12-10T10:00:00-03:00',
+                'contexto_inicial': 20, 'motivo_contexto': None,
+            }])
+            # Conferência no ponto intermediário (consumo gravado, pasta ainda aberta): nada perdido nem duplicado.
+            self.assertEqual({n: pasta_sessao.ler_historico(estado, n) for n in pasta_sessao.HISTORICOS}, antes_hist)
+
+            isolado_antes = os.environ.pop('JANGADA_ISOLADO', None)
+            try:
+                destino = Path(pasta_sessao.encerrar(estado, sessao, 5, ident, '', ['false']))
+            finally:
+                if isolado_antes is not None:
+                    os.environ['JANGADA_ISOLADO'] = isolado_antes
+            (estado / 'revisoes' / f'{sessao}.json').unlink()
+
+            self.assertFalse(pasta.exists())
+            for nome in pasta_sessao.HISTORICOS:
+                self.assertTrue((destino / nome).is_file(), nome)
+
+            # Depois do encerramento e remoção de revisoes/S.json: todos os leitores devolvem exatamente o mesmo.
+            depois_hist = {n: pasta_sessao.ler_historico(estado, n) for n in pasta_sessao.HISTORICOS}
+            self.assertEqual(depois_hist, antes_hist)
+            self.assertEqual(rodadas.rodadas_sessao(estado, sessao), antes_rod)
+            depois_met = rodar_metricas(estado)
+            self.assertEqual(depois_met.returncode, 0, depois_met.stderr)
+            self.assertEqual(depois_met.stdout, antes_met.stdout)
+            self.assertEqual(escolher_conta_agy(estado), antes_conta)
+            ind = indicadores.montar(estado)
+            self.assertEqual(len(ind['tarefas']), 1)
+            self.assertEqual(ind['tarefas'][0]['rodadas_sessao'], 1)
+            self.assertEqual(len(ind['tarefas'][0]['delegacoes']), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

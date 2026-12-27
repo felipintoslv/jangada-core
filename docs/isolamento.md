@@ -109,7 +109,7 @@ ficar somente leitura dentro deles vem depois.
 | Base | `/` somente leitura, `/dev`, `/proc`, `/tmp` próprio, `--unshare-pid`, `--die-with-parent` | um `rm` no `/tmp` não apaga os temporários do sistema; o agente não vê nem mata os processos da sessão, e o que ele deixou rodando morre com ele |
 | `/run` | Docker, containerd, podman, tailscale, sshd local e D-Bus do sistema ocultos | esses sockets dão root ou mudam a máquina |
 | `/run/user` e `XDG_RUNTIME_DIR` | `/run/user` inteiro coberto por uma pasta vazia em memória, com ou sem `XDG_RUNTIME_DIR`, e a pasta dele também vazia; o D-Bus da sessão volta pelo `xdg-dbus-proxy`, que só deixa falar com `org.freedesktop.Notifications` e, com o agy instalado, `org.freedesktop.secrets` | some o socket do Hyprland (`hyprctl dispatch` rodaria comando fora), do Wayland, do gpg-agent e do systemd do usuário, mesmo com `XDG_RUNTIME_DIR` vazio ou fora de `/run/user`; sem ele, o agente fica sem D-Bus; o agy lê o login do keyring e os hooks avisam pelo `notify-send` |
-| Graváveis | pasta da tarefa, `~/.claude` (ou `CLAUDE_CONFIG_DIR`), a pasta da sessão no lugar de `agentes/` ([registros da sessão](#registros-da-sessão)), `validar.jsonl`, `eventos-agentes.jsonl` e `delegacoes.jsonl` do estado, e o que estiver em `JANGADA_ISOLAR_ESCRITA`; por cima, as pastas de dados do Claude e a pasta do agy vêm de `provedores/` do estado, uma por sessão | o resto do estado (barra, marcas das migrações) alimenta código que roda fora; uma sessão não lê a conversa de outra |
+| Graváveis | pasta da tarefa, `~/.claude` (ou `CLAUDE_CONFIG_DIR`), a pasta da sessão no lugar de `agentes/` e os três históricos dela (`validar.jsonl`, `eventos-agentes.jsonl` e `delegacoes.jsonl`, montados sobre os nomes da raiz; veja [registros da sessão](#registros-da-sessão)), e o que estiver em `JANGADA_ISOLAR_ESCRITA`; por cima, as pastas de dados do Claude e a pasta do agy vêm de `provedores/` do estado, uma por sessão | o resto do estado (barra, marcas das migrações, históricos comuns) alimenta código que roda fora; uma sessão não lê nem altera o histórico ou a conversa de outra |
 | Camada temporária | `~/.cache`; do Claude, `shell-snapshots`, `session-env` e `ide`; do agy, `bin`, `agents`, `builtin` e `updater` | o agente lê o conteúdo de fora, e o que grava some no fim (sobreposição do bwrap; sem suporte, o agente recebe uma pasta vazia em memória, e o `bin` do agy, somente leitura). O agy regrava o `agentapi` antes de cada comando, e o que ele regrava dentro não roda fora |
 | Somente leitura | do Claude: `settings*.json`, `CLAUDE.md`, `commands`, `agents`, `skills`, `hooks`, `plugins`, scripts soltos; clones do AUR | tudo isso define comando ou instrução que valeria numa sessão aberta fora |
 | Git | a sessão é um clone próprio, com refs, índice e objetos novos dentro da pasta dela; os objetos da raiz entram somente leitura, numa pasta calculada pela raiz da cópia protegida e nunca lida do clone ([objetos emprestados](#objetos-emprestados)), e a raiz e as outras sessões não aparecem (na casa inteira, aparecem somente leitura); no clone e direto no repositório, `config`, `hooks`, `commondir`, `config.worktree`, `worktrees`, `modules` e o `alternates` ficam somente leitura; numa sessão antiga em worktree, o `.git` comum inteiro somente leitura, liberados `objects`, o gitdir do worktree e, das refs e dos `logs`, só a pasta do ramo da sessão (`refs/heads/agente`) e a das cópias do `reverter` (`refs/heads/backup`) | um agente não move o ramo de outro nem grava objeto na raiz ou noutra sessão; `core.fsmonitor`, hooks, `commondir` e um `alternates` trocado rodariam fora ou trariam objetos de fora no próximo `git status` |
@@ -122,17 +122,21 @@ O `--mostrar` não abre o atendente.
 ## Registros da sessão
 
 Com `JANGADA_SESSAO=X` e `sessoes/X` no estado, o `jangada-isolar` monta essa
-pasta, gravável, no caminho de `agentes/`. Nenhum caminho muda para os
-comandos de dentro, e nada das outras sessões, de `projetos/` nem de
-`runtime/` aparece.
+pasta, gravável, no caminho de `agentes/`, e monta os três históricos da sessão
+(`sessoes/X/validar.jsonl`, `sessoes/X/eventos-agentes.jsonl` e
+`sessoes/X/delegacoes.jsonl`) por descritor (`--bind-fd`) sobre os caminhos
+homônimos da raiz do estado. Nenhum caminho muda para os comandos nem para os
+hooks de dentro, e nada das outras sessões, dos históricos comuns, de
+`projetos/` nem de `runtime/` aparece.
 
 - **Sessão antiga:** sem `sessoes/X` e com `agentes/X.json`, a sessão vê
-  `agentes/` inteira, gravável, até ser encerrada.
+  `agentes/` e os três históricos comuns graváveis até ser encerrada.
 - **Sem sessão:** sem `JANGADA_SESSAO`, ou com um nome sem registro (o revisor
   Codex usa `revisao-codex-SESSAO`), `agentes/` é uma pasta vazia, gravável só
-  em memória. Vale para revisores, cota, catálogo e confiança do agy. As duas
-  travas comuns não entram: quem as toma é o `jangada-delegar`, fora desse
-  isolamento, antes de chamar o agy.
+  em memória, e os três históricos vêm de arquivos vazios numa pasta temporária
+  `0700` apagada na saída. Vale para revisores, cota, catálogo e confiança do
+  agy. As duas travas comuns de `agentes/` não entram: quem as toma é o
+  `jangada-delegar`, fora desse isolamento, antes de chamar o agy.
 - **Pastas da chamada:** a pesquisa e a leitura pelo agy gravam
   `pesquisa-*` e `apoio-runtime-*`. O `jangada-delegar` cria as duas antes, na
   pasta da sessão que chamou ou em `agentes/`, e passa os caminhos em
@@ -144,14 +148,19 @@ comandos de dentro, e nada das outras sessões, de `projetos/` nem de
   com a sessão aberta. Uma sessão aberta por versão anterior à que as oculta as
   vê até ser reaberta.
 - **Travas:** `.agy-execucao.lock` (somente leitura) e `codex-economico.lock`
-  vêm de `agentes/`, uma a uma, para valerem entre sessões. São criadas fora,
-  com 0600, abertas sem seguir link e montadas por descritor. Precisam ser
-  arquivo regular, do mesmo dono e com uma ligação, também no ponto de montagem
-  em `sessoes/X`.
+  vêm de `agentes/`, uma a uma, e `local.lock` (somente leitura) vem da raiz do
+  estado, todas para valerem entre sessões. São criadas fora, com 0600, abertas
+  sem seguir link e montadas por descritor (`--ro-bind-fd` nas somente leitura).
+  Precisam ser arquivo regular, do mesmo dono e com uma ligação, também nos
+  pontos de montagem em `sessoes/X`. Com `local.lock` somente leitura, o agente
+  não grava nem trunca o arquivo; o `jangada-delegar` abre a trava só para
+  leitura e recusa o modelo local se o arquivo faltar ou for inválido.
 - **Recusa, sem volta a `agentes/`:** `sessoes/X` que seja link, arquivo, de
   outro dono ou sem permissão; `sessoes/` ou `agentes/` como link;
-  `JANGADA_SESSAO` vazia ou inválida; trava inválida; entrada ou saída padrão
-  aberta num registro de outra sessão.
+  `JANGADA_SESSAO` vazia ou inválida; trava inválida; histórico em `sessoes/X/`
+  que seja link, FIFO, diretório, de outro dono ou com mais de uma ligação (a
+  recusa nomeia o arquivo e a pasta, sem apagar nem consertar); entrada ou saída
+  padrão aberta num registro ou histórico comum de outra sessão.
 - **Limite:** uma sessão antiga grava em `agentes/` e pode apagar e
   recriar uma trava. Quem já está aberto fica com o arquivo antigo, e a trava
   deixa de valer entre os dois.

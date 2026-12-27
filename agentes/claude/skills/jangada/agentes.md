@@ -356,9 +356,12 @@ O agente aberto pelo `jangada-agente` roda no bubblewrap, com
 `JANGADA_ISOLADO=1` no ambiente. De dentro:
 
 - Grava só na pasta da tarefa (worktree, ou o repositório com `--direto`), em
-  `~/.claude`, na pasta do agy (cópia da sessão), em `~/.local/state/jangada/agentes`,
-  no `validar.jsonl`, no `eventos-agentes.jsonl`, no `delegacoes.jsonl` e no
-  que estiver em `JANGADA_ISOLAR_ESCRITA`. O resto é somente leitura,
+  `~/.claude`, na pasta do agy (cópia da sessão), em `~/.local/state/jangada/agentes`
+  (que em sessão com pasta própria é `sessoes/SESSAO/`), nos três históricos da
+  própria sessão (`validar.jsonl`, `eventos-agentes.jsonl` e `delegacoes.jsonl`,
+  montados sobre os nomes da raiz; sem sessão, arquivos vazios efêmeros) e no
+  que estiver em `JANGADA_ISOLAR_ESCRITA`. A trava `local.lock` entra somente
+  leitura por `--ro-bind-fd`. O resto é somente leitura,
   inclusive `~/.claude.json`, `~/.local/share/claude`, `~/.gemini/config` e o
   resto de `~/.local/state/jangada`: escrever em `~/.config`, instalar pacote
   do R na biblioteca do usuário ou rodar `pip install --user` falha com
@@ -520,6 +523,15 @@ O agente aberto pelo `jangada-agente` roda no bubblewrap, com
   e `--provedor` antes do `--`; variável de controle de um falso
   (`FALSO_*`) só chega ao comando isolado por
   `JANGADA_ISOLAR_AMBIENTE_MANTER`.
+- No `bwrap`, `--bind-data FD DEST` cria um arquivo temporário e já o remove
+  com `unlink`: um segundo `bwrap` aninhado (como os perfis `verificacao` e
+  `verificacao-rede` rodando dentro de uma sessão) falha ao remontar sobre esse
+  destino com `Can't bind mount tmpfile ...: No such file or directory`. Para
+  arquivos vazios efêmeros que sobrevivam a isolamento aninhado, crie arquivos
+  reais numa pasta temporária `0700` apagada na saída e monte com `--bind-fd`.
+- Em bash, `exec {fd}<"$arq" 2>/dev/null` redireciona o `stderr` do script
+  inteiro dali em diante. Para silenciar só o erro de abertura do descritor,
+  agrupe: `{ exec {fd}<"$arq"; } 2>/dev/null`.
 
 O isolamento fecha os caminhos conhecidos para rodar código fora do bwrap
 (estado executado na restauração, configuração do git, hooks do Claude,

@@ -64,8 +64,14 @@ exige um worktree para separar as conversas do projeto. Se o autor e o revisor
 forem Claude e usarem o mesmo worktree, os tokens da revisão podem entrar na
 conta do autor, pois os registros não permitem separá-los.
 
-As métricas identificam a origem: `sessao` para `validar.jsonl` e `protegida`
-para `revisoes/validar.jsonl`. `revisores` agrupa por revisor, modelo e origem.
+As métricas identificam a origem: `sessao` para `validar.jsonl` (somando o
+arquivo comum na raiz, `sessoes/` e `encerradas/` pelo leitor único em
+`nucleo/pasta_sessao.py`) e `protegida` para `revisoes/validar.jsonl`. O mesmo
+leitor único soma `delegacoes.jsonl`. Linhas vindas de pastas de sessão só
+contam para a sessão da pasta e o projeto da origem protegida (`revisoes/SESSAO.json`
+para abertas e `consumo-tarefas.jsonl` por sessão e execução para encerradas);
+divergências e entradas sem origem protegida são ignoradas. `revisores` agrupa
+por revisor, modelo e origem.
 Nas tarefas, `rodadas`, `ultimo_resultado` e `segundos_revisao` usam somente a
 origem protegida; `rodadas_sessao` mostra à parte as rodadas graváveis pelo
 agente. Tarefas abertas aparecem apenas com rodadas protegidas e têm tokens

@@ -48,7 +48,9 @@ confere que as duas dão a mesma resposta.
 - **Conteúdo:** os arquivos que na sessão antiga ficam em `agentes/`, com os
   mesmos nomes: `X.json`, `prompt-X.md`, `protocolo-X.md`,
   `validacao-X-rN.*`, `validacao-X.aprovado`, `fim-X.log`, `implementacoes/` e
-  os relatórios de delegação e pesquisa. Continuam só em `agentes/`:
+  os relatórios de delegação e pesquisa. Desde 27/12/2026, a pasta guarda
+  também os três históricos gravados de dentro da sessão: `validar.jsonl`,
+  `eventos-agentes.jsonl` e `delegacoes.jsonl`. Continuam só em `agentes/`:
   `projetos/`, `runtime/`, as travas e `foco.historico`.
 - **Abertura:** o `jangada-agente` cria a pasta sob a trava de abertura
   (`revisoes/.travas/X.lock`), logo antes de gravar o protocolo. Falha ou sinal
@@ -77,7 +79,28 @@ confere que as duas dão a mesma resposta.
   só na pasta do mesmo dono, antes de ler. A limpeza não mexe na da sessão viva.
   Os outros comandos recusam a pasta fechada.
 - **`encerradas/`:** criada com 0700 e oculta em todo isolamento. Nenhuma
-  consulta lista o que está ali; só a limpeza da seção 13 apaga.
+  consulta lista as sessões que estão ali; os leitores de históricos somam o
+  arquivo comum, `sessoes/` e `encerradas/`, e só a limpeza da seção 13 apaga.
+- **Históricos por sessão:** um leitor único em `nucleo/pasta_sessao.py`
+  (`ler_historico` e `--historico`) soma o arquivo comum na raiz, `sessoes/` e
+  `encerradas/` para `validar.jsonl`, `eventos-agentes.jsonl` e
+  `delegacoes.jsonl`. Cada fonte protegida é lida uma vez por comando:
+  - sessão aberta (`sessoes/X/`): o projeto vem do último componente de `raiz`
+    em `revisoes/X.json`, junto com `execucao`; sem cópia protegida válida, as
+    linhas são ignoradas;
+  - sessão encerrada (`encerradas/X.AAAAMMDD-HHMMSS-PID/`): o projeto vem de
+    `consumo-tarefas.jsonl`, casado por `(sessao, execucao)`; sem linha
+    correspondente, ou se duas linhas de consumo casarem com projetos
+    diferentes, trata como sem origem e ignora as linhas;
+  - linha vinda de pasta de sessão vale só para a sessão da pasta e o projeto
+    da origem protegida; divergência em `sessao` (ou `rotulo`), `projeto` ou
+    `execucao`, ou arquivo que seja link, FIFO, pasta ou tenha outra ligação
+    física, é ignorada sem derrubar a leitura;
+  - limites: arquivo comum tem teto de 64 MiB (acima disso lê a cauda com
+    aviso no stderr); cada arquivo de sessão tem teto de 2 MiB (lê a cauda com
+    aviso no stderr trazendo o nome da sessão) e o comando tem teto somado de
+    16 MiB entre pastas de sessão, com prioridade para as abertas e depois para
+    as encerradas da mais nova à mais antiga pela data no nome da pasta.
 - **Nos dois lugares:** vale `sessoes/X`, uma vez na lista. Se ela existe sem
   `X.json`, a sessão não tem registro aberto; o arquivo antigo não é usado.
 - **Só X.json vale em `sessoes/X/`**, e o campo `sessao` dele precisa ser X.
@@ -116,15 +139,17 @@ confere que as duas dão a mesma resposta.
   a trava. Se ela não vem em 5 s, a limpeza pula a sessão com aviso, e o
   encerramento mantém os registros e sai com código 1.
 
-- **No isolamento:** a sessão com `sessoes/X` grava em `agentes/`, e o arquivo
-  fica em `sessoes/X`, inclusive relatórios de delegação e `implementacoes/`.
-  Das outras sessões, de `projetos/` e de `runtime/`, nada aparece.
-  `sessoes/` e `encerradas/` ficam vazias lá dentro, em toda sessão; o
-  `jangada-isolar` as cria com 0700. O resto está em
+- **No isolamento:** a sessão com `sessoes/X` grava em `agentes/` e nos três
+  históricos da raiz (`validar.jsonl`, `eventos-agentes.jsonl`,
+  `delegacoes.jsonl`), e tudo fica em `sessoes/X`, inclusive relatórios de
+  delegação e `implementacoes/`. Das outras sessões, de `projetos/` e de
+  `runtime/`, nada aparece. `sessoes/` e `encerradas/` ficam vazias lá dentro,
+  em toda sessão; o `jangada-isolar` as cria com 0700. O resto está em
   [isolamento](isolamento.md#registros-da-sessão).
-- **Travas comuns:** `.agy-execucao.lock` e `codex-economico.lock` valem entre
-  sessões e continuam em `agentes/`. Em `sessoes/X` ficam dois arquivos vazios
-  com esses nomes, que são só o ponto de montagem.
+- **Travas comuns:** `.agy-execucao.lock` e `codex-economico.lock` (em
+  `agentes/`) e `local.lock` (na raiz do estado) valem entre sessões. Em
+  `sessoes/X` ficam dois arquivos vazios para as duas primeiras, que são só o
+  ponto de montagem; `local.lock` entra somente leitura na raiz do estado.
 
 ## 1. validar.jsonl
 
@@ -151,7 +176,11 @@ nulas. Consumo desconhecido continua bloqueando orçamento automático.
 Não há conclusão, repetição ou aprovação automática. Registros sem marca de
 monitoramento, incluindo reservas interativas, seguem o prazo anterior.
 
-- **Caminho:** `$JANGADA_ESTADO/validar.jsonl`.
+- **Caminho:** `$JANGADA_ESTADO/validar.jsonl` (comum, sessões antigas e
+  execuções fora do isolamento), `$JANGADA_ESTADO/sessoes/SESSAO/validar.jsonl`
+  (sessão aberta) e `$JANGADA_ESTADO/encerradas/SESSAO.AAAAMMDD-HHMMSS-PID/validar.jsonl`
+  (sessão encerrada). Dentro do isolamento o caminho segue sendo o da raiz,
+  montado sobre o da própria sessão.
 - **Quem escreve:** `bin/jangada-validar`, função `registrar` (linhas 80 a
   103). Chamada em quatro pontos: limite de rodadas (linha 346), reprovação
   na verificação local (linha 709), falha do revisor (linha 770) e parecer
@@ -247,8 +276,10 @@ monitoramento, incluindo reservas interativas, seguem o prazo anterior.
 - **Desde:** 26/09/2026 21:29 (primeira linha). Em 26/09/2026 havia 11
   linhas, todas do projeto jangada, revisor agy, autor claude, modelo vazio:
   7 aprovado e 4 revisar.
-- **Acumulado.** Ninguém apaga. O `bin/jangada-isolar` libera a escrita
-  desse arquivo para o agente isolado.
+- **Acumulado.** O arquivo comum nunca é apagado nem reescrito. A pasta da
+  sessão encerrada em `encerradas/`, com o `validar.jsonl` dela, pode ser
+  apagada pela retenção da seção 13. O `bin/jangada-isolar` libera a escrita só
+  no arquivo da própria sessão (ou num arquivo vazio efêmero sem sessão).
 
 ## 2. Pareceres em agentes/
 
@@ -868,7 +899,12 @@ subagente tem `.db` próprio.
 
 ## 8. eventos-agentes.jsonl (novo, a partir de 26/09/2026)
 
-- **Caminho:** `$JANGADA_ESTADO/eventos-agentes.jsonl`.
+- **Caminho:** `$JANGADA_ESTADO/eventos-agentes.jsonl` (comum, sessões antigas
+  e gravações de fora do isolamento, como `focar` e `jangada_estado_da_pergunta`),
+  `$JANGADA_ESTADO/sessoes/SESSAO/eventos-agentes.jsonl` (sessão aberta) e
+  `$JANGADA_ESTADO/encerradas/SESSAO.AAAAMMDD-HHMMSS-PID/eventos-agentes.jsonl`
+  (sessão encerrada). Dentro do isolamento o caminho segue sendo o da raiz,
+  montado sobre o da própria sessão.
 - **Quem escreve:** a função `jangada_registrar_evento` em
   `bin/jangada-config`, chamada por `bin/jangada-hook-claude` (mudança de
   estado, início e fim), `bin/jangada-hook-agy` (mudança de estado) e
@@ -894,7 +930,9 @@ subagente tem `.db` próprio.
   `subagents/` da conversa), `subagente_tipo` (o `agent_type`) e `conversa`
   (o `session_id`). Essas linhas não mudam o estado da sessão. Quem mede
   tempo por estado deve ignorá-las, como ignora `foco`.
-- **Acumulado.** Ninguém apaga; o painel não depende de apagar.
+- **Acumulado.** O arquivo comum nunca é apagado nem reescrito; a pasta da
+  sessão encerrada em `encerradas/`, com o `eventos-agentes.jsonl` dela, pode
+  ser apagada pela retenção da seção 13.
 - **Limites do registro:**
   - só sessões abertas pelo `jangada-agente` (com `JANGADA_SESSAO`);
   - o agy não tem evento de início, fim nem pedido de permissão: só
@@ -908,10 +946,16 @@ subagente tem `.db` próprio.
 
 ## 9. delegacoes.jsonl (novo, a partir de 27/09/2026)
 
-- **Caminho:** `$JANGADA_ESTADO/delegacoes.jsonl`.
+- **Caminho:** `$JANGADA_ESTADO/delegacoes.jsonl` (comum, sessões antigas e
+  chamadas fora do isolamento), `$JANGADA_ESTADO/sessoes/SESSAO/delegacoes.jsonl`
+  (sessão aberta) e `$JANGADA_ESTADO/encerradas/SESSAO.AAAAMMDD-HHMMSS-PID/delegacoes.jsonl`
+  (sessão encerrada). Dentro do isolamento o caminho segue sendo o da raiz,
+  montado sobre o da própria sessão.
 - **Quem escreve:** `bin/jangada-delegar`, função `registrar`, uma linha
-  por chamada, atendida ou recusada. O `bin/jangada-isolar` libera a
-  escrita para o agente isolado.
+  por chamada, atendida ou recusada. O `bin/jangada-isolar` libera a escrita só
+  no arquivo da própria sessão (ou num arquivo vazio efêmero sem sessão). O
+  arquivo comum nunca é apagado; a pasta da sessão encerrada em `encerradas/`,
+  com o `delegacoes.jsonl` dela, pode ser apagada pela retenção da seção 13.
 - **Exemplo:**
 
   ```json
@@ -1288,8 +1332,11 @@ bordas para conferir assinaturas não entra nessas contagens.
   sessão, tipo, caminho relativo a `$JANGADA_ESTADO` e tamanho.
 - **`encerradas/`:** cada pasta `SESSAO.AAAAMMDD-HHMMSS-PID` é um dado da
   sessão, tipo `registros da sessão`, com as mesmas provas e o mesmo prazo, e
-  nome fora do padrão fica. Os relatórios de delegação vão com ela; na sessão
-  antiga, eles ficam em `agentes/` sem prazo. Subpasta a que o agente tirou a
+  nome fora do padrão fica. Os relatórios de delegação e os três históricos da
+  sessão (`validar.jsonl`, `eventos-agentes.jsonl` e `delegacoes.jsonl`) vão
+  junto quando a pasta é apagada; os arquivos comuns da raiz, `revisoes/validar.jsonl`
+  e `sessoes/` nunca são alterados nem apagados pela retenção. Na sessão antiga,
+  os relatórios ficam em `agentes/` sem prazo. Subpasta a que o agente tirou a
   permissão de leitura deixa a medida parcial: a listagem não a abre, marca a
   linha com `(parcial)` e dá os totais como "pelo menos". Antes de apagar
   qualquer dado da sessão, a permissão volta pelo descritor, sem seguir link, e
@@ -1326,9 +1373,10 @@ bordas para conferir assinaturas não entra nessas contagens.
   rodada em `revisoes/`; `revisoes/inicios/NOME`; `provedores/*/NOME`; e o nome
   inteiro em qualquer linha de registro `.jsonl` da raiz do estado
   (`eventos-agentes.jsonl`, `validar.jsonl`, `delegacoes.jsonl`,
-  `consumo-tarefas.jsonl` e outro que surgir) ou do
-  `revisoes/validar.jsonl`: em qualquer campo, dentro de um texto maior,
-  em linha inválida ou ilegível e com o nome escrito com escapes de JSON.
+  `consumo-tarefas.jsonl` e outro que surgir), do `revisoes/validar.jsonl` ou
+  dos históricos `validar.jsonl`, `eventos-agentes.jsonl` e `delegacoes.jsonl`
+  dentro de `sessoes/` e `encerradas/`: em qualquer campo, dentro de um texto
+  maior, em linha inválida ou ilegível e com o nome escrito com escapes de JSON.
   No `limpezas.jsonl` só conta o campo `sessao`, porque o caminho de uma
   pasta já atribuída a X não é rastro. Esses registros não valem como
   prova de encerramento, e cada um é lido uma vez por conferência. Pasta ou

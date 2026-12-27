@@ -430,7 +430,9 @@ ordem do catálogo. Cada conta tem cache de cota próprio. O registro inclui
 nesta ordem: `--conta-agy NOME`, `JANGADA_AGY_CONTA` do ambiente, ou a conta
 que confia na pasta da tarefa e tem o maior saldo conhecido do grupo `gemini`.
 O saldo conhecido é a medida mais recente da conta entre o `cotas.json` e o
-`cota_depois` das linhas de `delegacoes.jsonl` com modelo `gemini-*` (a de
+`cota_depois` das linhas de `delegacoes.jsonl` (somando o arquivo comum e as
+pastas das sessões abertas e encerradas pelo leitor único, com origem protegida)
+com modelo `gemini-*` (a de
 `gemini-4-argon-*` só quando `cotas_modelos` registra o grupo `gemini` para a
 conta: as anteriores a 04/12/2026 mediram o grupo `gemini-argon-wtu`),
 mesmo vencida: ela só ordena as contas, e quem autoriza chamar o modelo
@@ -653,9 +655,12 @@ e preservou cerca de 2,0 GB de folga, atendendo a margem mínima de 1,5 GB.
 - `JANGADA_OLLAMA_URL`: `http://localhost:11434` (endereço da API do Ollama).
 - Concorrência e modelo de ameaça: uma vaga exclusiva por chamada controlada por trava
   exclusiva (`flock`) em `$JANGADA_ESTADO/local.lock`, obtida antes das checagens de
-  memória e de processos. Como o arquivo de trava é gravável pelo agente dentro do isolamento,
-  um agente hostil pode segurar o `flock` indefinidamente; o pior efeito é negação de serviço
-  local para as próximas delegações, sem vazamento ou execução de código fora do isolamento.
+  memória e de processos. Fora do isolamento, o arquivo é criado com modo 0600 antes de
+  abrir o bwrap e montado somente leitura por descritor; dentro do isolamento, o
+  `jangada-delegar` abre a trava só para leitura e recusa o modelo local se o arquivo
+  faltar ou for inválido. O agente não consegue gravar nem truncar `local.lock`; o pior
+  efeito continua sendo segurar o `flock` enquanto vive (negação de serviço local para as
+  próximas delegações), sem vazamento ou execução de código fora do isolamento.
 - Proteção de jogos e isolamento: fora do isolamento, verifica `pgrep -f 'reaper SteamLaunch'`
   e `nvidia-smi`. Na sessão isolada (`jangada-isolar`), como `pgrep` e `nvidia-smi` não conseguem
   inspecionar o host diretamente pelo namespace de PID e pela falta de nós de GPU, o host grava

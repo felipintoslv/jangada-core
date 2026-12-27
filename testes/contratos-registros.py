@@ -389,6 +389,7 @@ class Gerador:
                                      JANGADA_DELEGAR_CACHE='0')
             codigos.append(feito.returncode)
         (self.projeto / 'doc.txt').write_text('texto do documento\n')
+        (self.estado / 'local.lock').touch(mode=0o600)
         feito = self.como_agente(self.comando('jangada-delegar'), 'leitor', 'resuma', '--destino', 'local',
                                  '--arquivos', 'doc.txt', pasta=self.projeto, JANGADA_LOCAL_IGNORAR_VRAM='1')
         codigos.append(feito.returncode)
