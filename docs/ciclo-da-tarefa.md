@@ -310,8 +310,19 @@ flowchart TD
   `@jangada_provedor`, que o `jangada-coordenador`, o `jangada-agente` e a
   restauração do `jangada-agentes` gravam ao criar a sessão. Só entram
   `coordenador` ou `autor` com `claude`, `codex` ou `agy`; sessão sem as
-  opções, como as abertas antes desta versão, mostra só o nome. Entre o papel
-  e o nome, o `jangada-barra-tmux` mostra a situação do registro
+  opções, como as abertas antes desta versão, mostra só o nome. Na sessão do
+  autor, `@jangada_coordenador` acrescenta `coordenador claude`, `coordenador
+  codex` ou `coordenador agy` em âmbar, depois do autor em azul. O valor vem de
+  `--coordenador`; sem a opção, quando
+  `JANGADA_COORDENADOR` nomeia uma sessão, vale o provedor do registro dela em
+  `coordenadores/`. Na restauração, a origem é o registro da sessão. Esse
+  registro fica ao alcance do agente: o rótulo serve só para exibição, não
+  comprova quem coordena nem muda permissões. `dono`, vazio ou valor fora da
+  lista não acrescenta rótulo; sessões antigas sem a opção mantêm a barra.
+  A sessão do coordenador não muda. A largura reservada comporta os rótulos
+  antes do nome; em janela estreita, o corte começa pelo nome. Depois dos
+  rótulos e antes do nome, o
+  `jangada-barra-tmux` mostra a situação do registro
   (`trabalhando`, `esperando você`, `terminou` ou `interrompido`), atualizada
   a cada 5 segundos, e nada quando o estado está ausente, velho ou
   desconhecido. Um estado conta como velho após 24 horas, ou 168 horas para

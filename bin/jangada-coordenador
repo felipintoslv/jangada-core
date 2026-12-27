@@ -67,15 +67,20 @@ ambiente_do_coordenador() {
 }
 
 # Marca de papel na barra do tmux (agentes/tmux/agentes.conf), igual nos
-# três comandos que criam sessão. Só valores da lista fechada viram opção da
-# sessão; com qualquer outro, marca_tmux fica vazia e a barra mostra só o
-# nome. Uso: marca_papel SESSAO PAPEL PROVEDOR; marca_tmux recebe os
-# comandos a encadear depois do new-session.
+# três comandos que criam sessão. Papel ou provedor fora da lista deixam
+# marca_tmux vazia e a barra mostra só o nome.
+# Uso: marca_papel SESSAO PAPEL PROVEDOR [COORDENADOR]; marca_tmux
+# recebe os comandos a encadear depois do new-session. Só o autor recebe
+# coordenador, também limitado à lista de provedores.
 marca_papel() {
   marca_tmux=()
   case "$2" in coordenador | autor) ;; *) return 0 ;; esac
   case "$3" in claude | codex | agy) ;; *) return 0 ;; esac
   marca_tmux=(\; set-option -t "=$1:" @jangada_papel "$2" \; set-option -t "=$1:" @jangada_provedor "$3")
+  [[ "$2" == autor ]] || return 0
+  case "${4:-}" in
+    claude | codex | agy) marca_tmux+=(\; set-option -t "=$1:" @jangada_coordenador "$4") ;;
+  esac
 }
 
 slug() {

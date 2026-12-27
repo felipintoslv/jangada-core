@@ -119,10 +119,10 @@ PYTEST
 conferir "situação da barra independe da retenção da lista" [ "$prazo_rc" -eq 0 ]
 
 echo "== barra no tmux real"
-# nova SERVIDOR SESSAO [PAPEL PROVEDOR]: cria a sessão com as opções da marca_papel.
+# nova SERVIDOR SESSAO [PAPEL PROVEDOR [COORDENADOR]].
 nova() {
   local -a marca_tmux=()
-  (($# > 2)) && marca_papel "$2" "$3" "$4"
+  (($# > 2)) && marca_papel "$2" "$3" "$4" "${5:-}"
   "$1" new-session -d -s "$2" -x 100 -y 10 sleep 600 "${marca_tmux[@]}"
 }
 esquerda() { "$1" display-message -p -t "=$2:" '#{T:status-left}'; }
@@ -143,6 +143,35 @@ conferir "coordenador codex: marca âmbar antes do nome" \
 conferir "autor claude: marca azul antes do nome" \
   [ "$(esquerda ta proj--tarefa)" = "#[fg=colour231 bg=colour25]#[bold] autor claude #[default]$(esquerda tb proj--tarefa)" ]
 conferir "sem as opções: barra igual à da base" [ "$(esquerda ta proj--sem-marca)" = "$(esquerda tb proj--sem-marca)" ]
+
+for c in claude codex agy; do
+  s="proj--coord-$c"
+  tb new-session -d -s "$s" sleep 600
+  nova ta "$s" autor codex "$c"
+  conferir "autor codex com coordenador $c: opção da sessão gravada" \
+    [ "$(ta show-options -qv -t "=$s:" @jangada_coordenador)" = "$c" ]
+  conferir "autor codex com coordenador $c: azul, âmbar e nome nessa ordem" \
+    [ "$(esquerda ta "$s")" = "#[fg=colour231 bg=colour25]#[bold] autor codex #[default]#[fg=colour16 bg=colour178]#[bold] coordenador $c #[default]$(esquerda tb "$s")" ]
+  conferir "autor com coordenador $c: título preservado" mesmo_titulo "$s"
+done
+conferir "largura reservada comporta os dois papéis, situação e nome" \
+  [ "$(ta show-options -gv status-left-length)" -ge 120 ]
+
+coordenadores_invalidos=(dono '' outro '#[fg=red]' '#(touch x)' "#(touch $sock/coordenador_executou)")
+for i in "${!coordenadores_invalidos[@]}"; do
+  s="proj--coord-invalido-$i"
+  nova ta "$s" autor codex
+  barra_base="$(esquerda ta "$s")"
+  ta set-option -t "=$s:" @jangada_coordenador "${coordenadores_invalidos[$i]}"
+  conferir "coordenador inválido $i gravado por fora: barra idêntica à de antes" \
+    [ "$(esquerda ta "$s")" = "$barra_base" ]
+done
+barra_base="$(esquerda ta proj--coordenador)"
+for c in claude codex agy "${coordenadores_invalidos[@]}"; do
+  ta set-option -t =proj--coordenador: @jangada_coordenador "$c"
+  conferir "sessão do coordenador ignora coordenador '$c'" \
+    [ "$(esquerda ta proj--coordenador)" = "$barra_base" ]
+done
 
 # Opções gravadas por fora da marca_papel: a configuração não mostra valor
 # fora da lista.
@@ -242,6 +271,11 @@ gravar_autor sit-esp-ask "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-esp-ask", 
 gravar_autor sit-esp-coord "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-esp-coord", estado:"aguardando", motivo_espera:"pergunta_coordenador", atualizado:$a}')"
 gravar_autor sit-term "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-term", estado:"concluido", atualizado:$a}')"
 gravar_autor sit-int "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-int", estado:"interrompido", atualizado:$a}')"
+for c in claude codex agy; do
+  gravar_autor "sit-coord-$c" "$(jq -nc --arg s "sit-coord-$c" --arg a "$agora_iso" \
+    '{sessao:$s, estado:"trabalhando", atualizado:$a}')"
+  nova ta "sit-coord-$c" autor codex "$c"
+done
 
 # Permissão pendente (ferramenta_pendente): válida (> 5 s), dentro do prazo, na lista e malformada.
 gravar_autor sit-perm-alerta "$(jq -nc --arg a "$agora_iso" --arg d "$ha_20s" \
@@ -447,6 +481,38 @@ anotar('nome hostil com papel válido: barra mostra só papel e nome literal',
        and not any(p in txt for p in ('trabalhando', 'esperando você', 'terminou', 'interrompido')),
        repr(txt[:200]))
 
+for coordenador in ('claude', 'codex', 'agy'):
+    sessao = 'sit-coord-' + coordenador
+    trocar('=' + sessao)
+    buf = ler_por(fd, 2.0, lambda b, s=sessao.encode(): b'trabalhando' in b and s in b)
+    buf += ler_por(fd, 0.25)
+    txt = limpar(buf)
+    esperado = f' autor codex  coordenador {coordenador}   trabalhando  {sessao} '
+    anotar(f'{sessao}: desenho azul, âmbar, situação e nome',
+           esperado in txt and b'48;5;25m' in buf and b'48;5;178m' in buf,
+           repr(txt[:200]))
+
+for i in range(6):
+    sessao = f'proj--coord-invalido-{i}'
+    trocar('=' + sessao)
+    buf = ler_por(fd, 1.5, lambda b, s=sessao.encode(): s in b) + ler_por(fd, 0.25)
+    txt = limpar(buf)
+    anotar(f'{sessao}: desenho idêntico ao autor sem coordenador',
+           f' autor codex  {sessao} ' in txt
+           and b'48;5;178m' not in buf and b'\x1b[31m' not in buf,
+           repr(txt[:200]))
+
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 10, 55, 0, 0))
+trocar('=sit-coord-claude')
+buf = ler_por(fd, 2.0, lambda b: b'trabalhando' in b) + ler_por(fd, 0.25)
+# limpar remove o título da janela, transmitido por OSC, antes da conferência.
+barra = limpar(buf)
+inicio_barra = barra.rfind(' autor codex ')
+barra = barra[inicio_barra:] if inicio_barra >= 0 else ''
+anotar('janela estreita: papéis e situação antes do nome cortado',
+       ' autor codex  coordenador claude   trabalhando ' in barra
+       and 'sit-coo' in barra and 'sit-coord-claude' not in barra, repr(barra[:200]))
+
 subprocess.run(['tmux', '-S', sock, 'detach-client'], check=False)
 os.waitpid(pid, 0)
 with open(saida, 'w', encoding='utf-8') as f:
@@ -454,7 +520,7 @@ with open(saida, 'w', encoding='utf-8') as f:
         f.write(f'{st}\t{nome}\t{det}\n')
 PYTEST
 
-esperadas_sit=$((2 + ${#positivos_autor[@]} + ${#positivos_coord[@]} + ${#negativos_autor[@]} + ${#negativos_coord[@]} + 1))
+esperadas_sit=$((2 + ${#positivos_autor[@]} + ${#positivos_coord[@]} + ${#negativos_autor[@]} + ${#negativos_coord[@]} + 1 + 3 + 6 + 1))
 conferir "desenho da barra no pty terminou sem erro (código $py_rc)" [ "$py_rc" -eq 0 ]
 conferir "desenho da barra gerou todas as $esperadas_sit conferências" \
   bash -c '[[ -f "$1" && "$(wc -l <"$1")" -eq "$2" ]]' _ "$tmp/situacao.res" "$esperadas_sit"
@@ -493,6 +559,7 @@ for s in "${negativos_coord[@]}"; do
 done
 conferir "estado com #() não executou comando" [ ! -e "$sock/estado_executou" ]
 conferir "nome hostil com papel válido: nada executou no shell" [ ! -e "$sock/shell_pwn" ]
+conferir "coordenador hostil não executou comando" [ ! -e "$sock/coordenador_executou" ]
 
 # Medição de custo por chamada com 5 sessões abertas (autor e coordenador).
 # O limite do requisito é 50 ms (medido sem carga: mediana de 37 ms); o teto
@@ -649,7 +716,7 @@ chmod +x "$tmp/falso/tmux"
 argv_da_marca() {
   local -a marca_tmux=()
   : >"$tmp/argv"
-  marca_papel s "$1" "$2"
+  marca_papel s "$1" "$2" "${3:-}"
   FALSO_ARGV="$tmp/argv" "$tmp/falso/tmux" new-session -d -s s "${marca_tmux[@]}"
   cat "$tmp/argv"
 }
@@ -666,6 +733,17 @@ conferir "papel com curinga não chega ao set-option" sem_marca 'aut*' claude
 conferir "provedor fora da lista não chega ao set-option" sem_marca autor true
 conferir "provedor vazio não chega ao set-option" sem_marca coordenador ''
 conferir "provedor com #[ não chega ao set-option" sem_marca autor 'claude#[fg=red]'
+
+for c in claude codex agy; do
+  conferir "autor codex com coordenador $c: grava a opção nova" \
+    [ "$(argv_da_marca autor codex "$c")" = "$(argv_da_marca autor codex)\\; set-option -t =s: @jangada_coordenador $c " ]
+  conferir "sessão do coordenador não ganha a opção, mesmo com $c" \
+    [ "$(argv_da_marca coordenador claude "$c")" = "$(argv_da_marca coordenador claude)" ]
+done
+for c in dono '' outro '#[fg=red]' '#(touch x)'; do
+  conferir "coordenador '$c' não chega ao set-option" \
+    [ "$(argv_da_marca autor codex "$c")" = "$(argv_da_marca autor codex)" ]
+done
 
 echo "== new-session e attach iguais aos da base"
 git -C "$repo_jangada" archive "$BASE_COMMIT" | { mkdir -p "$tmp/c-base" && tar -x -C "$tmp/c-base"; } \
@@ -799,6 +877,76 @@ for lado in a b; do
   guardar_recusa "$tmp/$lado-coordenador" coordenador
 done
 comparar coordenador proj--coordenador coordenador codex attach
+
+echo "== coordenador na abertura e na restauração"
+conferir_coordenador() {
+  local rodada="$1" passo="$2" sessao="$3" esperado="$4" atual
+  atual="$(linhas "$rodada" "$repo_jangada")"
+  conferir_do_passo "$tmp/$rodada" "$passo" "$rodada: criou a sessão" \
+    bash -c '[[ "$1" == *" new-session "* ]]' _ "$atual"
+  if [[ -n "$esperado" ]]; then
+    conferir_do_passo "$tmp/$rodada" "$passo" "$rodada: gravou coordenador $esperado" \
+      bash -c '[[ "$1" == *"$2"* ]]' _ "$atual" "\\; set-option -t =$sessao: @jangada_coordenador $esperado "
+  else
+    conferir_do_passo "$tmp/$rodada" "$passo" "$rodada: não gravou coordenador" \
+      bash -c '[[ "$1" != *"@jangada_coordenador"* ]]' _ "$atual"
+  fi
+}
+
+coordenadores=(claude codex agy dono '' outro '#[fg=red]' '#(touch x)')
+for i in "${!coordenadores[@]}"; do
+  c="${coordenadores[$i]}"
+  esperado=""; ((i < 3)) && esperado="$c"
+  rodada="abertura-coord-$i"
+  preparar "$rodada" "$repo_jangada"
+  rodar "$rodada" "$repo_jangada" "$repo_jangada/bin/jangada-agente" --agente codex \
+    --projeto "$tmp/$rodada/projetos/proj" --nome tarefa --coordenador "$c" --prompt "Implemente a tarefa"
+  guardar_recusa "$tmp/$rodada" abertura
+  conferir_coordenador "$rodada" abertura proj--tarefa "$esperado"
+
+  rodada="restaurar-coord-$i"
+  preparar "$rodada" "$repo_jangada"
+  jq -n --arg dir "$tmp/$rodada/projetos/proj" --arg c "$c" \
+    '{sessao:"s", dir:$dir, agente:"claude", coordenador:$c, estado:"interrompido", atualizado:(now | todate)}' \
+    >"$tmp/$rodada/state/jangada/agentes/s.json"
+  rodar "$rodada" "$repo_jangada" JANGADA_COORDENADOR=agy "$repo_jangada/bin/jangada-agentes" --restaurar s
+  guardar_recusa "$tmp/$rodada" restaurar
+  conferir_coordenador "$rodada" restaurar s "$esperado"
+done
+
+for c in claude codex agy; do
+  rodada="abertura-atuacao-$c"
+  preparar "$rodada" "$repo_jangada"
+  mkdir -p "$tmp/$rodada/state/jangada/coordenadores"
+  jq -n --arg p "$c" '{provedor:$p}' >"$tmp/$rodada/state/jangada/coordenadores/proj--coordenador.json"
+  rodar "$rodada" "$repo_jangada" JANGADA_COORDENADOR=proj--coordenador \
+    "$repo_jangada/bin/jangada-agente" --agente codex --projeto "$tmp/$rodada/projetos/proj" \
+    --nome tarefa --prompt "Implemente a tarefa"
+  guardar_recusa "$tmp/$rodada" abertura
+  conferir_coordenador "$rodada" abertura proj--tarefa "$c"
+
+  rodada="restaurar-atuacao-$c"
+  preparar "$rodada" "$repo_jangada"
+  mkdir -p "$tmp/$rodada/state/jangada/coordenadores"
+  jq -n --arg p "$c" '{provedor:$p}' >"$tmp/$rodada/state/jangada/coordenadores/proj--coordenador.json"
+  jq -n --arg dir "$tmp/$rodada/projetos/proj" \
+    '{sessao:"s", dir:$dir, agente:"claude", coordenador:"proj--coordenador", coordenador_sessao:"proj--coordenador",
+      estado:"interrompido", atualizado:(now | todate)}' >"$tmp/$rodada/state/jangada/agentes/s.json"
+  rodar "$rodada" "$repo_jangada" JANGADA_COORDENADOR=dono "$repo_jangada/bin/jangada-agentes" --restaurar s
+  guardar_recusa "$tmp/$rodada" restaurar
+  conferir_coordenador "$rodada" restaurar s "$c"
+done
+
+# A escolha explícita prevalece sobre a atuação de quem abriu a tarefa.
+rodada=abertura-coordenador-explicito
+preparar "$rodada" "$repo_jangada"
+mkdir -p "$tmp/$rodada/state/jangada/coordenadores"
+printf '{"provedor":"codex"}\n' >"$tmp/$rodada/state/jangada/coordenadores/proj--coordenador.json"
+rodar "$rodada" "$repo_jangada" JANGADA_COORDENADOR=proj--coordenador \
+  "$repo_jangada/bin/jangada-agente" --agente codex --projeto "$tmp/$rodada/projetos/proj" \
+  --nome tarefa --coordenador claude --prompt "Implemente a tarefa"
+guardar_recusa "$tmp/$rodada" abertura
+conferir_coordenador "$rodada" abertura proj--tarefa claude
 
 if ((falhas)); then
   printf '%d falha(s) na barra do tmux\n' "$falhas"

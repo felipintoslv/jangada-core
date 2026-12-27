@@ -123,15 +123,20 @@ ambiente_do_coordenador() {
 while IFS= read -r _v; do unset "$_v"; done < <(compgen -e | ambiente_do_coordenador)
 
 # Marca de papel na barra do tmux (agentes/tmux/agentes.conf), igual nos
-# três comandos que criam sessão. Só valores da lista fechada viram opção da
-# sessão; com qualquer outro, marca_tmux fica vazia e a barra mostra só o
-# nome. Uso: marca_papel SESSAO PAPEL PROVEDOR; marca_tmux recebe os
-# comandos a encadear depois do new-session.
+# três comandos que criam sessão. Papel ou provedor fora da lista deixam
+# marca_tmux vazia e a barra mostra só o nome.
+# Uso: marca_papel SESSAO PAPEL PROVEDOR [COORDENADOR]; marca_tmux
+# recebe os comandos a encadear depois do new-session. Só o autor recebe
+# coordenador, também limitado à lista de provedores.
 marca_papel() {
   marca_tmux=()
   case "$2" in coordenador | autor) ;; *) return 0 ;; esac
   case "$3" in claude | codex | agy) ;; *) return 0 ;; esac
   marca_tmux=(\; set-option -t "=$1:" @jangada_papel "$2" \; set-option -t "=$1:" @jangada_provedor "$3")
+  [[ "$2" == autor ]] || return 0
+  case "${4:-}" in
+    claude | codex | agy) marca_tmux+=(\; set-option -t "=$1:" @jangada_coordenador "$4") ;;
+  esac
 }
 
 # Grava stdin em DESTINO sem TOCTOU: valida o diretório por O_NOFOLLOW, cria o
@@ -1457,7 +1462,11 @@ if ((sessao_nova)); then
   while IFS= read -r _v; do
     "${JANGADA_TMUX[@]}" set-environment -g -u "$_v" 8<&- || true
   done < <("${JANGADA_TMUX[@]}" show-environment -g 2>/dev/null 8<&- | ambiente_do_coordenador)
-  marca_papel "$sessao" autor "$base_agente"
+  coordenador_barra="$coordenador"
+  if [[ -n "$coordenador_sessao" && "$coordenador" != dono && "$coordenador" == "$coordenador_sessao" ]]; then
+    coordenador_barra="$(jq -r '.provedor // empty' "$JANGADA_ESTADO/coordenadores/$coordenador_sessao.json" 2>/dev/null)" || coordenador_barra=""
+  fi
+  marca_papel "$sessao" autor "$base_agente" "$coordenador_barra"
 
   # Toda a gravação de protocolo, prompt, revisão, início, estado e criação do
   # tmux roda sob a trava da pasta da sessão: elimina a corrida com a limpeza de
