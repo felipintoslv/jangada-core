@@ -21,6 +21,40 @@ mkdir -p "$usuario"
 # shellcheck source=bin/jangada-config
 source "$repo_jangada/bin/jangada-config"
 
+config_diario() {
+  env -i PATH="$PATH" HOME="$tmp/casa" XDG_CONFIG_HOME="$tmp/config" \
+    XDG_STATE_HOME="$tmp/estado" JANGADA_CORE_PATH="$tmp/core" \
+    bash "$repo_jangada/bin/jangada-config"
+}
+mkdir -p "$tmp/casa" "$tmp/core"
+config_diario >"$tmp/config-padrao"
+conferir "diário: sem chave, o valor sai vazio" grep -qx 'JANGADA_DIARIO=' "$tmp/config-padrao"
+cat >"$tmp/config-esperada" <<CONF
+JANGADA_CORE_PATH=$tmp/core
+JANGADA_CONFIG=$tmp/config/jangada
+JANGADA_ESTADO=$tmp/estado/jangada
+JANGADA_AGENTE=claude
+JANGADA_AGENTE_ARGS=
+JANGADA_VALIDAR_REVISOR=
+JANGADA_PROJETOS=$tmp/casa/Projetos
+JANGADA_WORKTREES=$tmp/casa/.local/share/jangada-worktrees
+JANGADA_REPO=
+JANGADA_CANAL=main
+JANGADA_AGENTE_ISOLAR=1
+JANGADA_ISOLAR_ESCRITA=
+JANGADA_DELEGAR=agy
+JANGADA_ASSINATURA_CHAVE=$tmp/casa/.ssh/id_ed25519
+JANGADA_DIARIO=
+CONF
+conferir "diário: saída padrão preserva os valores e só acrescenta a linha do diário" \
+  cmp "$tmp/config-esperada" "$tmp/config-padrao"
+printf 'JANGADA_DIARIO=~/pasta\n' >"$tmp/config/jangada/jangada.conf"
+config_diario >"$tmp/config-diario"
+conferir "diário: til no jangada.conf sai com o caminho completo" \
+  grep -Fxq "JANGADA_DIARIO=$tmp/casa/pasta" "$tmp/config-diario"
+conferir "diário: consultar a configuração não cria a pasta" test ! -e "$tmp/casa/pasta"
+rm "$tmp/config/jangada/jangada.conf"
+
 lista() { jangada_provedores "$@" | paste -sd' '; }
 campos() {
   jangada_provedor "$1" || return 1

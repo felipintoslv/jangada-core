@@ -41,8 +41,16 @@ caminho de uma máquina específica.
 | O que muda por máquina | Onde fica |
 |---|---|
 | Pastas de projetos (`JANGADA_PROJETOS`, `JANGADA_REPO`) | `~/.config/jangada/jangada.conf` |
+| Pasta do diário (`JANGADA_DIARIO`, vazia por padrão) | `~/.config/jangada/jangada.conf` |
 | Agente, delegação e revisor padrão | `~/.config/jangada/jangada.conf` |
 | Perfis de agente e ganchos | `~/.config/jangada/agentes/`, `~/.config/jangada/ganchos/` |
+
+O `jangada-config` mostra `JANGADA_DIARIO`; um valor como `~/pasta` sai com
+o caminho completo. Após integrar e encerrar cada tarefa, o coordenador registra
+no diário conforme a skill `coordenador`, fora do isolamento e a pedido do dono.
+No Codex, a gravação exige a aprovação normal da tela. Nenhum comando do Core
+grava no diário, e o autor isolado não recebe acesso à pasta. Se a chave estiver
+vazia ou a pasta ausente, o coordenador relata e segue sem criar a pasta.
 
 Roteiro para uma máquina nova:
 
