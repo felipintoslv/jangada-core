@@ -1035,7 +1035,7 @@ limpar() {
     estado_final="$(estado_worktree --porcelain | tr -d '\000-\010\013-\037\177')" || estado_rc=$?
     if jangada_git_interrompido "$estado_rc"; then
       preservar_por_falha "a leitura depois de parar a sessão foi interrompida em $worktree (código $estado_rc)" || return 1
-    elif [[ "$estado_final" != "$pendentes" ]]; then
+    elif [[ "$(resumo "$estado_final")" != "$pendentes_hash" ]]; then
       echo "encerramento bloqueado: surgiram alterações depois de parar a sessão em $worktree; pasta e registros mantidos" >&2
       return 1
     fi
@@ -1308,6 +1308,7 @@ except OSError as erro:
 ' "$@"
 }
 
+pendentes_hash="$(resumo "$pendentes")"
 if [[ "${JANGADA_SESSAO:-}" == "$s" ]]; then
   registro="$pasta_registros/fim-$s.log"
   [[ -d "$pasta_registros" ]] || mkdir -p "$pasta_registros"
@@ -1316,12 +1317,12 @@ if [[ "${JANGADA_SESSAO:-}" == "$s" ]]; then
     echo "!! a integração ficou sem assinatura; rode jangada-assinar num terminal comum antes do push" >&2
     assinar=0
   fi
-  export s worktree ramo raiz arq pasta_registros identidade identidade_pasta copia_rc copia_hash tem_registro TRAVA_ABERTURA execucao_sessao forcar pendentes apagar_ramo integrado assinar modo_clone fonte
+  export s worktree ramo raiz arq pasta_registros identidade identidade_pasta copia_rc copia_hash tem_registro TRAVA_ABERTURA execucao_sessao forcar pendentes_hash apagar_ramo integrado assinar modo_clone fonte
   export preservar_pasta preservacao_confirmada motivo_preservacao copia_protegida integrar
   export -f limpar alternates_da_raiz registrar_consumo_tarefa apagar_registros sem_documentos identidade_registro ler_copia resumo liberar_pasta mesma_abertura \
     travar_abertura soltar_abertura preservar_por_falha fonte_git fonte_consulta preparar_ramo guardar_ramo dir_comum levar_ao_espelho espelho_git confirmar estado_worktree
   # shellcheck disable=SC2016
-  if ! em_separado "$pasta_registros" "fim-$s.log" bash -c 'sleep 0.5; source "$1"; limpar' _ "$JANGADA_CORE_PATH/bin/jangada-config"; then
+  if ! em_separado "$pasta_registros" "fim-$s.log" bash -c 'set -o pipefail; sleep 0.5; source "$1"; limpar' _ "$JANGADA_CORE_PATH/bin/jangada-config"; then
     echo "nada foi feito; confira $registro e a pasta $pasta_registros, ou encerre de fora da sessão" >&2
     exit 1
   fi

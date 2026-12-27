@@ -151,6 +151,40 @@ class Ambiente:
             subprocess.run([*self.tmux, 'kill-server'], capture_output=True, env=self.env)
         self.tmp.cleanup()
 
+    def preparar_separado(self, sessao):
+        self.env['JANGADA_SESSAO'] = sessao
+        inicial = self.pasta / 'bash-inicial'
+        inicial.write_text('set +o pipefail\ncase ${BASH_EXECUTION_STRING:-} in\n'
+                           ' *limpar*) printf "%s\\n" "$BASHPID" >"$HOME/separado.pid" ;;\nesac\n')
+        self.env['BASH_ENV'] = str(inicial)
+
+    def parar_separado(self):
+        marcador = self.pasta / 'casa/separado.pid'
+        if marcador.exists():
+            try:
+                os.killpg(int(marcador.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def esperar_separado(self, sessao, prazo=8):
+        marcador = self.pasta / 'casa/separado.pid'
+        fim = time.monotonic() + prazo
+        while time.monotonic() < fim:
+            try:
+                pid = int(marcador.read_text())
+                estado = Path(f'/proc/{pid}/stat').read_text().split(') ')[1][0]
+                if estado == 'Z':
+                    break
+            except (FileNotFoundError, ProcessLookupError):
+                if marcador.exists():
+                    break
+            except ValueError:
+                pass
+            time.sleep(.02)
+        else:
+            raise AssertionError('encerramento separado não terminou no prazo do teste')
+        return (self.estado / 'agentes' / ('fim-' + sessao + '.log')).read_text()
+
     def core_falso(self):
         core = self.pasta / 'core'
         for nome in ('bin', 'nucleo', 'orquestracao', 'delegacao', 'provedores', 'agentes'):
@@ -565,10 +599,10 @@ class Prazos(unittest.TestCase):
     def test_r2_regra_estatica_de_leitura_da_raiz(self):
         escritas = {'fetch', 'merge', 'update-ref', 'branch', 'worktree', 'init', 'checkout'}
         falhas = []
-        for nome in ('jangada-agente-fim', 'jangada-agentes', 'jangada-validar'):
+        for nome in ('jangada-agente-fim', 'jangada-agentes', 'jangada-validar', 'jangada-config'):
             texto = (CORE / 'bin' / nome).read_text().replace('\\\n', ' ')
             for numero, linha in enumerate(texto.splitlines(), 1):
-                if linha.lstrip().startswith('#'):
+                if linha.lstrip().startswith(('#', 'jangada_git_do_dono()')):
                     continue
                 if re.search(r'\bgit\s+-C\s+"?\$(?:\{)?raiz(?:_[a-z]+)*\b', linha) and not linha.lstrip().startswith(('echo ', 'printf ')):
                     falhas.append(f'bin/{nome}:{numero}: git direto na raiz')
@@ -689,6 +723,56 @@ class Prazos(unittest.TestCase):
                 self.assertTrue(pasta.is_dir())
                 self.assertTrue((self.a.estado / 'revisoes' / (s + '.json')).exists())
                 self.assertFalse(list((self.a.estado / 'revisoes/arquivo').glob('*.json')))
+
+    def test_r3_worktree_head_fifo_depois_do_kill_separado(self):
+        s, pasta = self.a.sessao('headseparado', antiga=True)
+        gitdir = Path(self.a.git(pasta, 'rev-parse', '--absolute-git-dir'))
+        alvo = shlex.quote(str(gitdir / 'HEAD'))
+        (self.a.pasta / 'bin/tmux').write_text('#!/bin/bash\ncase " $* " in\n'
+                                             ' *" has-session "*) exit 1 ;;\n'
+                                             ' *" list-sessions "*) exit 0 ;;\n'
+                                             ' *" kill-session "*) rm -f ' + alvo + '; mkfifo ' + alvo + ' ;;\nesac\n')
+        self.a.preparar_separado(s)
+        self.addCleanup(self.a.parar_separado)
+        self.prazo_curto()
+        p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), s], prazo=5)
+        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+        log = self.a.esperar_separado(s)
+        self.assertIn('prazo', log)
+        self.assertIn(str(pasta), log)
+        self.assertIn('encerramento adiado: pasta e registros mantidos', log)
+        self.assertTrue(pasta.is_dir())
+        self.assertTrue((self.a.estado / 'revisoes' / (s + '.json')).exists())
+        self.assertFalse(list((self.a.estado / 'revisoes/arquivo').glob('*.json')))
+
+    def test_r3_pendencias_grandes_no_encerramento_separado(self):
+        s, pasta = self.a.sessao('statusgrande', antiga=True)
+        for numero in range(1100):
+            (pasta / (f'arquivo-{numero:04d}-' + 'x' * 150)).write_text('novo\n')
+        status = self.a.git(pasta, 'status', '--porcelain')
+        self.assertGreater(len(status.encode()), 128 * 1024)
+        self.a.preparar_separado(s)
+        self.addCleanup(self.a.parar_separado)
+        p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), s], entrada=b's\n', prazo=8)
+        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+        log = self.a.esperar_separado(s)
+        self.assertNotIn('Argument list too long', log)
+        self.assertNotIn('surgiram alterações depois de parar', log)
+        if isolamento.sem_autoridade() and 'AUTORIZACAO_RECUSADA' in log:
+            self.skipTest('arquivamento das pendências grandes exige o controlador de fora')
+        self.assertIn('sessão encerrada: ' + s, log)
+        self.assertFalse(pasta.exists())
+
+    def test_r3_validar_clone_com_head_da_raiz_fifo(self):
+        _, pasta = self.a.sessao('raizfifo')
+        head = self.a.raiz / '.git/HEAD'
+        head.unlink()
+        os.mkfifo(head)
+        self.prazo_curto()
+        p = self.a.rodar([str(CORE / 'bin/jangada-validar'), str(pasta)], prazo=5)
+        self.assertNotEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertIn(b'prazo', p.stderr)
+        self.assertIn(str(self.a.raiz).encode(), p.stderr)
 
     def test_r2_raiz_parcial_com_espelho_vazio(self):
         origem = self.a.pasta / 'origem-parcial'
