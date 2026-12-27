@@ -920,10 +920,15 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   Una `agent_message_chunk` por sessão e pedido, pois uma marca pode vir
   partida. Saída de ferramenta vem no content de `tool_call_update`
   concluído; completed e failed são estados, não prova do efeito observado.
+  Em E5 da MED-05, autoReview.decision aparece antes das consultas e
+  in_progress aparece antes da consulta e depois de reject_once. Esses
+  estados não comprovam início nem bloqueio reais; confira os efeitos.
 - O catálogo do Claude pode vir em `control_response.response.response.models`
   do initialize. Preserve seus identificadores validados; objetos vazios na
   projeção não demonstram ausência de catálogo. Modelos de delegação pertencem
   ao provedor da variável de origem, mesmo com nome iniciado por claude.
+  Catálogo parcial não prova ausência de um nome: registre as quantidades
+  recebida e reconhecida e nomes limitados dos campos, sem seus valores.
 - O seletor do `jangada-agente` oferece o padrão e os perfis, cada um com a
   descrição calculada entre parênteses. Os perfis de `agentes/perfis/`
   são quatro: `claude-codex.conf` e `codex-claude.conf`, com revisor de outro

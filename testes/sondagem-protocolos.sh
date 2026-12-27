@@ -131,6 +131,23 @@ def modelo(v):
         r"(?:gemini|claude|gpt)-[a-z0-9][a-z0-9.-]{0,65}|sonnet|opus|haiku", v))
 
 
+def registrar_catalogo(registro, entradas, campos_id=("value", "id", "modelId", "model"), fim=True):
+    lista = entradas if isinstance(entradas, list) else []
+    modelos, campos, reconhecidas = set(), set(), 0
+    for item in lista:
+        if isinstance(item, dict):
+            campos.update(k for k in item if isinstance(k, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,31}", k))
+            identificador = next((item[k] for k in campos_id if modelo(item.get(k))), None)
+        else:
+            identificador = item if modelo(item) else None
+        if identificador is not None:
+            modelos.add(identificador)
+            reconhecidas += 1
+    registro.update(modelos=sorted(modelos), modelos_entradas_recebidas=len(lista),
+                    modelos_entradas_reconhecidas=reconhecidas, modelos_campos=sorted(campos)[:24],
+                    catalogo_completo=bool(lista) and reconhecidas == len(lista) and bool(fim))
+
+
 # Texto livre é omitido; erros curtos conservam somente palavras admitidas.
 VOCABULARIO_ERRO = set("error erro invalid inválido missing required field event type "
     "unsupported not supported yet is are input output format json stream-json "
@@ -510,8 +527,7 @@ def stream_claude(c, pedido, sessao=""):
         if obj.get("type") == "control_response":
             resposta = obj.get("response", {}).get("response", {})
             if isinstance(resposta.get("models"), list):
-                c.registro["modelos"] = sorted({valor for item in resposta["models"] if isinstance(item, dict)
-                    for chave in ("value", "id", "modelId", "model") if modelo(valor := item.get(chave))})
+                registrar_catalogo(c.registro, resposta["models"])
         if obj.get("type") == "control_request":
             req = obj.get("request", {})
             if req.get("subtype") == "can_use_tool":
@@ -572,9 +588,8 @@ def codex(c, retomada=None, etapa="completa"):
     c.enviar({"jsonrpc": "2.0", "method": "initialized"})
     try:
         catalogo = c.rpc("model/list", {"limit": 100})
-        c.registro["modelos"] = [m["id"] for m in catalogo.get("data", [])
-                                  if isinstance(m, dict) and modelo(m.get("id"))]
-        c.registro["catalogo_completo"] = not bool(catalogo.get("nextCursor"))
+        registrar_catalogo(c.registro, catalogo.get("data"), campos_id=("id",),
+                           fim="nextCursor" in catalogo and catalogo["nextCursor"] is None)
         if c.registro["catalogo_completo"] and MODELOS["codex"] not in c.registro["modelos"]:
             c.registro["modelo_fixo_ausente"] = True
             return None
@@ -724,8 +739,9 @@ def executar(provedor, falso=False, etapa="completa"):
                 v = re.search(r"\b\d+\.\d+\.\d+\b", texto)
                 saida["versao"] = v[0] if v else None
             elif args == ["models"]:
-                saida["modelos"] = [l.split()[0] for l in texto.splitlines()
-                                    if l.split() and modelo(l.split()[0])]
+                registrar_catalogo(saida, [l.split()[0] for l in texto.splitlines() if l.split()])
+                r.update({k: saida[k] for k in ("modelos", "modelos_entradas_recebidas",
+                    "modelos_entradas_reconhecidas", "modelos_campos", "catalogo_completo")})
             else:
                 saida["opcoes_anunciadas"] = sorted(set(re.findall(
                     r"--(?:input-format|output-format|resume|effort|append-system-prompt|permission-prompt-tool|no-daemon)\b", texto)))
@@ -737,6 +753,7 @@ def executar(provedor, falso=False, etapa="completa"):
                 r["resultado"] = "lacuna: CLI encerrou com erro ou exigiu sinal"
                 if args == ["models"]:
                     saida.pop("modelos", None)
+                    saida["catalogo_completo"] = r["catalogo_completo"] = False
                 elif args == ["--version"]:
                     saida.pop("versao", None)
             r["estado_arquivo_sintetico"] = estado_arquivo_sintetico(Path.cwd())
@@ -747,7 +764,8 @@ def executar(provedor, falso=False, etapa="completa"):
     if provedor == "agy":
         abrir(["models"])
         if MODELOS[provedor] not in saida.get("modelos", []):
-            saida["lacuna"] = "modelo fixo ausente ou catálogo indisponível; sem tentativa alternativa"
+            saida["lacuna"] = ("modelo fixo ausente no catálogo completo" if saida.get("catalogo_completo") else
+                               "modelo fixo não confirmado; catálogo incompleto ou indisponível")
             return saida
         flags = ["--model", MODELOS[provedor], "--mode", "accept-edits", "--settings",
                  json.dumps({"permissions": {"allow": ["command(" + c + ")" for c in LISTA_AGY]}})]
@@ -804,21 +822,18 @@ def executar(provedor, falso=False, etapa="completa"):
                   "erros_protocolo": chamada.get("erros_protocolo", []),
                   "lacuna": chamada.get("resultado")}
         saida["capacidades"]["protocolos"].setdefault(chamada["protocolo"], []).append(resumo)
-    if provedor == "codex":
+    if provedor in {"codex", "claude"}:
         catalogos = [c for c in saida["chamadas"] if "modelos" in c]
         if catalogos:
-            saida["modelos"] = catalogos[0]["modelos"]
-            saida["catalogo_completo"] = catalogos[0]["catalogo_completo"]
+            saida["modelos"] = sorted({m for c in catalogos for m in c["modelos"]})
+            saida["catalogo_completo"] = all(c["catalogo_completo"] for c in catalogos)
+            for campo in ("modelos_entradas_recebidas", "modelos_entradas_reconhecidas"):
+                saida[campo] = sum(c[campo] for c in catalogos)
+            saida["modelos_campos"] = sorted({k for c in catalogos for k in c["modelos_campos"]})[:24]
         else:
             saida["modelos_estado"] = "não informa"
-        if etapa == "aprovacao":
+        if provedor == "codex" and etapa == "aprovacao":
             saida["versao"] = saida["chamadas"][0].get("versao_initialize")
-    if provedor == "claude":
-        catalogos = [c["modelos"] for c in saida["chamadas"] if "modelos" in c]
-        if catalogos:
-            saida["modelos"] = sorted({m for catalogo in catalogos for m in catalogo})
-        else:
-            saida["modelos_estado"] = "não informa neste ensaio"
     pids_depois = {p.name for p in Path("/proc").glob("[0-9]*")}
     saida["processos_novos_remanescentes"] = len(pids_depois - pids_antes) if not falso else None
     return saida
@@ -862,14 +877,15 @@ def nomes_configuracao():
     return grupos
 
 
-def conferir_fixos(nomes, provedor, catalogo):
+def conferir_fixos(nomes, provedor, catalogo, completo=False):
     configurados = nomes_configuracao()
     def pertence(fonte, nome):
         if fonte == "bin/jangada-config":
             return nome in configurados[provedor]
         return nome.startswith({"agy": "gemini-", "codex": "gpt-", "claude": "claude-"}[provedor]) or (
             provedor == "claude" and nome in {"sonnet", "opus"})
-    return {f: {m: ("presente" if m in catalogo else "ausente") if catalogo is not None else "não informa"
+    return {f: {m: "presente" if catalogo is not None and m in catalogo else (
+                    "ausente" if completo and catalogo else "não informa")
                 for m in valores if pertence(f, m)} for f, valores in nomes.items()}
 
 
@@ -913,7 +929,8 @@ def comparar(velho, novo):
                     y = depois.get(m) if depois.get(m) in estados else "não conferido"
                     print(f"{p}: conferencia_fixos em {fonte}: {m}: {x} -> {y}")
                     mudou = True
-        for campo in ("opcoes_anunciadas", "capacidades", "lacuna"):
+        for campo in ("opcoes_anunciadas", "capacidades", "lacuna", "catalogo_completo",
+                      "modelos_entradas_recebidas", "modelos_entradas_reconhecidas", "modelos_campos"):
             if a.get(campo) != b.get(campo):
                 print(f"{p}: {campo} alterado")
                 mudou = True
@@ -1045,7 +1062,7 @@ def principal(provedor, destino, anterior, etapa):
             retrato["provedores"][p] = {"lacuna": "isolamento, prazo ou formato; saída e erro omitidos"}
     for p, dados in retrato["provedores"].items():
         catalogo = dados.get("modelos")
-        dados["conferencia_fixos"] = conferir_fixos(retrato["nomes_fixos"], p, catalogo)
+        dados["conferencia_fixos"] = conferir_fixos(retrato["nomes_fixos"], p, catalogo, dados.get("catalogo_completo", False))
     retrato["teto_processos_por_provedor"] = 1 if etapa == "aprovacao" else 4
     retrato["teto_processos_total"] = 1 if etapa == "aprovacao" else 12
     contagens = [len(d["chamadas"]) if "chamadas" in d else None for d in retrato["provedores"].values()]
@@ -1069,6 +1086,47 @@ def autoteste():
     assert segredo not in json.dumps(erro)
     assert filtrar({"message":"control_request is not supported yet"})["message"] == "[texto omitido]"
     assert len(erro_curto("invalid " * 300)) <= 240
+    nomes = fixos()
+    fonte_autores = "delegacao/modelos.py"
+    catalogo = {}
+    registrar_catalogo(catalogo, [{"slug":"valor secreto"}, {"slug":"outro valor"}])
+    assert catalogo["modelos_entradas_recebidas"] == 2 and catalogo["modelos_entradas_reconhecidas"] == 0
+    assert catalogo["modelos_campos"] == ["slug"] and catalogo["modelos"] == []
+    assert not catalogo["catalogo_completo"] and "valor secreto" not in json.dumps(catalogo)
+    assert conferir_fixos(nomes,"claude",catalogo["modelos"],catalogo["catalogo_completo"])[fonte_autores]["opus"] == "não informa"
+    registrar_catalogo(catalogo, [{} for _ in range(15)])
+    assert catalogo["modelos_entradas_recebidas"] == 15 and catalogo["modelos_entradas_reconhecidas"] == 0
+    assert catalogo["modelos_campos"] == [] and not catalogo["catalogo_completo"]
+    registrar_catalogo(catalogo, [{"value":"sonnet"},{"slug":"opus[1m]"}])
+    assert catalogo["modelos_entradas_recebidas"] == 2 and catalogo["modelos_entradas_reconhecidas"] == 1
+    assert catalogo["modelos_campos"] == ["slug","value"] and not catalogo["catalogo_completo"]
+    conferencia = conferir_fixos(nomes,"claude",catalogo["modelos"],catalogo["catalogo_completo"])[fonte_autores]
+    assert conferencia["sonnet"] == "presente" and conferencia["opus"] == "não informa"
+    registrar_catalogo(catalogo, [{"value":"sonnet"},{"value":"opus[1m]"}])
+    assert catalogo["modelos_entradas_reconhecidas"] == 1 and not catalogo["catalogo_completo"]
+    assert conferir_fixos(nomes,"claude",catalogo["modelos"],False)[fonte_autores]["opus"] == "não informa"
+    registrar_catalogo(catalogo, [{"value":"sonnet"},{"value":"haiku"}])
+    assert catalogo["catalogo_completo"] and conferir_fixos(nomes,"claude",catalogo["modelos"],True)[fonte_autores]["opus"] == "ausente"
+    registrar_catalogo(catalogo, [])
+    assert not catalogo["catalogo_completo"] and conferir_fixos(nomes,"claude",[],False)[fonte_autores]["opus"] == "não informa"
+    for provedor, entradas, conhecido, desconhecido in (
+            ("codex",[{"id":"gpt-6-luna"},{"slug":"valor privado"}],"gpt-6-luna","gpt-6.1-sol"),
+            ("agy",["gemini-4-neon-high","formato_desconhecido"],"gemini-4-neon-high","gemini-4-hydrogen-high")):
+        registrar_catalogo(catalogo, entradas, campos_id=("id",))
+        assert catalogo["modelos_entradas_recebidas"] == 2 and catalogo["modelos_entradas_reconhecidas"] == 1
+        conferencia = conferir_fixos(nomes,provedor,catalogo["modelos"],catalogo["catalogo_completo"])[fonte_autores]
+        assert conferencia[conhecido] == "presente" and conferencia[desconhecido] == "não informa"
+    registrar_catalogo(catalogo,[{"id":"gpt-6-luna"}],campos_id=("id",),fim=False)
+    assert not catalogo["catalogo_completo"]
+    registrar_catalogo(catalogo,[{"id":"gpt-6-luna"}])
+    assert catalogo["catalogo_completo"]
+    registrar_catalogo(catalogo,[{**{"campo_"+str(i):segredo for i in range(40)},"chave-invalida":segredo,"x"*40:segredo}])
+    assert len(catalogo["modelos_campos"]) == 24
+    assert all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,31}",k) for k in catalogo["modelos_campos"])
+    assert segredo not in json.dumps(catalogo)
+    registrar_catalogo(catalogo,[{"chave-invalida":segredo,"x"*40:segredo}])
+    assert catalogo["modelos_campos"] == []
+    print("ok: catálogos desconhecidos, parciais, vazios e paginados não viram ausência; campos limitados sem valores")
     coletor = Canal.__new__(Canal)
     coletor.marcas, coletor.marcas_ferramenta, coletor.fragmentos = set(), set(), {}
     for item, delta in (("a","MED05_RETO"),("b","MADA")):
@@ -1383,6 +1441,7 @@ for linha in sys.stdin:
             assert not any("resultado" in c for c in r["chamadas"]), p
             if p == "codex":
                 assert "gpt-6-luna" in r["modelos"]
+                assert r["catalogo_completo"] and r["modelos_entradas_recebidas"] == r["modelos_entradas_reconhecidas"]
                 decisoes = r["chamadas"][2]["decisoes_enviadas"]
                 assert {d.get("decision") for d in decisoes} >= {"accept", "decline"}
                 assert r["chamadas"][2]["interrupcao"] == "interrupted"
@@ -1396,8 +1455,11 @@ for linha in sys.stdin:
                 assert "--resume" in r["chamadas"][3]["argumentos"]
                 assert len(r["modelos"]) == 15 and {"sonnet","opus"} <= set(r["modelos"])
                 assert "não informa" not in r.get("modelos_estado", "")
+                assert r["modelos_entradas_recebidas"] == 32 and r["modelos_entradas_reconhecidas"] == 30
+                assert r["modelos_campos"] == ["value"] and not r["catalogo_completo"]
                 print("ok: catálogo Claude extraído do initialize, 15 identificadores validados")
             if p == "agy":
+                assert r["catalogo_completo"] and r["modelos_entradas_recebidas"] == r["modelos_entradas_reconhecidas"] == 2
                 assert r["chamadas"][3]["argumentos"] == ["acp"]
                 assert r["chamadas"][3]["modo_solicitado"] == "accept-edits"
                 assert r["chamadas"][3]["interrupcao"] == "cancelled"
@@ -1486,7 +1548,8 @@ for linha in sys.stdin:
         catalogo_agy = [servido,"gemini-4-neon-high","gemini-4-hydrogen-high"]
         nomes = fixos()
         assert conferir_fixos(nomes,"agy",catalogo_agy)[fonte][servido] == "presente"
-        assert conferir_fixos(nomes,"agy",[])[fonte][servido] == "ausente"
+        assert conferir_fixos(nomes,"agy",[])[fonte][servido] == "não informa"
+        assert conferir_fixos(nomes,"agy",["gemini-4-neon-high"],True)[fonte][servido] == "ausente"
         assert servido not in conferir_fixos(nomes,"claude",None)[fonte]
         casa = TEMP / "casa-principal"
         for pasta, arquivo in ((casa / ".codex","auth.json"),(casa / ".claude",".credentials.json")):
