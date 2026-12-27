@@ -433,16 +433,22 @@ escolher_projeto() {
 # direto: um .git forjado levaria a sessão para outro repositório. Sai com 1 e o
 # motivo em JANGADA_GIT_MOTIVO.
 localizar_projeto() {
-  local clone_rc=0
+  local clone_rc=0 git_rc=0
   eh_git=0
   raiz="$projeto"
   jangada_pasta_conferir "$projeto" || clone_rc=$?
   ((clone_rc == 0 || clone_rc == 2)) || return 1
   jangada_git_da_pasta "$projeto" || return 1
   if [[ -n "$JANGADA_GIT_DIR" ]]; then
-    jangada_git_consulta -C "$projeto" rev-parse --show-toplevel >/dev/null || return 1
-    eh_git=1
-    raiz="$JANGADA_GIT_RAIZ"
+    jangada_git_consulta -C "$projeto" rev-parse --show-toplevel >/dev/null || git_rc=$?
+    if jangada_git_interrompido "$git_rc"; then
+      JANGADA_GIT_MOTIVO="a leitura do git foi interrompida em $projeto (código $git_rc)"
+      return 1
+    fi
+    if ((git_rc == 0)); then
+      eh_git=1
+      raiz="$JANGADA_GIT_RAIZ"
+    fi
   fi
   nome_do_projeto "$raiz"
 }
@@ -1319,8 +1325,14 @@ if ((sessao_nova)); then
   fi
   inicio_registro=""
   if ((eh_git)); then
-    inicio_registro="$(jangada_git_consulta -C "$dir" rev-parse HEAD)" \
-      || { desfazer_abertura; exit 1; }
+    inicio_rc=0
+    inicio_registro="$(jangada_git_consulta -C "$dir" rev-parse HEAD)" || inicio_rc=$?
+    if jangada_git_interrompido "$inicio_rc"; then
+      echo "jangada-agente: a leitura do início foi interrompida em $dir (código $inicio_rc)" >&2
+      desfazer_abertura
+      exit 1
+    fi
+    ((inicio_rc == 0)) || inicio_registro=""
   fi
   registro="$(jq -n --arg sessao "$sessao" --arg dir "$dir" --arg raiz "$raiz" --arg worktree "$worktree" \
     --arg ramo "$ramo" --arg base "$base" --arg agente "$agente" \

@@ -633,7 +633,9 @@ espelhar() {
     echo "jangada-validar: o espelho recusou os objetos da entrega (objeto adulterado ou repositório corrompido)" >&2
     return 1
   fi
-  substituicoes="$(origem_git for-each-ref --count=1 refs/replace)" || return 1
+  local trocas_rc=0
+  substituicoes="$(origem_git for-each-ref --count=1 refs/replace)" || trocas_rc=$?
+  jangada_git_interrompido "$trocas_rc" && return "$trocas_rc"
   [[ -z "$substituicoes" ]] || trocas+=(refs/replace)
   [[ ! -e "$comum/info/grafts" ]] || trocas+=(info/grafts)
   [[ ! -e "$comum/shallow" ]] || trocas+=(shallow)
@@ -733,8 +735,9 @@ trap limpar_fotos EXIT
 # dos arquivos é lido e resumido aqui, sem passar por .git/objects.
 pasta_git() { jangada_git_refeito "$origem_dir" "$indice" "$espelho/objects" "$@"; }
 avisar_marcas() {
-  local marcados
-  marcados="$(jangada_indice_marcas "$origem_dir" | tr '\0' ' ' | tr -d '\000-\037\177')" || return 1
+  local marcados rc=0
+  marcados="$(jangada_indice_marcas "$origem_dir" | tr '\0' ' ' | tr -d '\000-\037\177')" || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
   marcados="${marcados:0:300}"
   if [[ -n "$marcados" ]]; then
     echo "jangada-validar: aviso: marca assume-unchanged ou skip-worktree no índice, que a revisão ignora: $marcados" >&2

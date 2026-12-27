@@ -554,8 +554,10 @@ para a raiz. A mensagem diz o que não foi possível ler e qual pasta foi mantid
 
 Nos fluxos de revisão, integração e encerramento, o Git que lê a pasta do
 agente passa por `jangada_git_seguro`, inclusive quando grava num espelho
-protegido. Cada consulta tem 60 segundos. `status`, `add`, `fetch`, operações
-de empacotamento, `rebase` e `read-tree` têm 600 segundos. O campo
+protegido. Só `rev-parse`, `symbolic-ref`, `show-ref`, `config`,
+`check-ref-format`, `version` e `var` têm 60 segundos. Todo outro comando,
+inclusive desconhecido, usa 600 segundos. Isso inclui leitura de histórico e
+árvore, atualização do índice e gravação dos arquivos do clone. O campo
 `JANGADA_GIT_PRAZO`, apenas no `jangada.conf` do dono, substitui o prazo das
 operações pesadas por um inteiro positivo em segundos. Valor inválido volta
 a 600; valor herdado do ambiente não conta.
@@ -582,6 +584,9 @@ conferência do hash, e depois do espelho à raiz, sem prazo. O avanço rápido
 na raiz também não tem prazo. Um rebase no clone tem prazo; se interrompido,
 o encerramento tenta `rebase --abort`, também com prazo, e recusa a integração
 dizendo o resultado e a pasta. A raiz não muda.
+
+Em raiz rasa, o encerramento mantém o fetch direto com prazo, `transfer.fsckObjects=true`,
+`JANGADA_GIT_ENVIO`, conferência da ref e confirmação antes de preservar a pasta.
 
 A cobertura de outros comandos, leitores diretos de arquivos e a busca
 estática de Git em toda a árvore ficam para a ISO-06b.

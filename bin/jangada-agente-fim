@@ -197,7 +197,7 @@ dir_comum() {
   if [[ "$1" == "$raiz" ]]; then
     d="$(jangada_git_do_dono -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
   else
-    d="$(jangada_git_consulta -C "$1" rev-parse --path-format=absolute --git-common-dir)" || return 1
+    d="$(jangada_git_consulta -C "$1" rev-parse --path-format=absolute --git-common-dir)" || return "$?"
   fi
   realpath -e -- "$d" 2>/dev/null
 }
@@ -221,6 +221,7 @@ alternates_da_raiz() {
 modo_clone=0
 fonte=""
 preservar_pasta=0
+preservacao_confirmada=0
 motivo_preservacao=""
 preservar_por_falha() {
   ((integrar == 0 && copia_protegida)) || return 1
@@ -280,13 +281,16 @@ conferir_estado() {
       return 0
     fi
     [[ ! -d "$worktree/.git" ]] || recusar "$worktree não é clone de sessão de $raiz"
-    local comum_wt comum_raiz linha registrado=0
+    local comum_wt comum_raiz linha registrado=0 leitura_rc=0
     jangada_alternates_regular "$worktree" || {
       preservar_por_falha "$JANGADA_ALTERNATES_MOTIVO" && return 0
       recusar "$JANGADA_ALTERNATES_MOTIVO"
     }
     comum_wt="$(dir_comum "$worktree")" || {
-      preservar_por_falha "não foi possível ler o git do worktree $worktree" && return 0
+      local leitura_rc=$?
+      if jangada_git_interrompido "$leitura_rc"; then
+        preservar_por_falha "não foi possível ler o git do worktree $worktree (código $leitura_rc)" && return 0
+      fi
       recusar "worktree sem repositório git: $worktree"
     }
     comum_raiz="$(dir_comum "$raiz")" || recusar "raiz sem repositório git: $raiz"
@@ -294,7 +298,12 @@ conferir_estado() {
       || recusar "worktree ($comum_wt) e raiz ($comum_raiz) são de repositórios diferentes"
     while IFS= read -r -d '' linha; do
       [[ "$linha" == "worktree "* && "$(realpath -m -- "${linha#worktree }")" == "$real" ]] && registrado=1
-    done < <(jangada_git_do_dono -C "$raiz" worktree list --porcelain -z 2>/dev/null)
+    done < <(jangada_git_consulta --pasta-mensagem "$worktree" -C "$raiz" worktree list --porcelain -z)
+    wait "$!" || leitura_rc=$?
+    if jangada_git_interrompido "$leitura_rc"; then
+      preservar_por_falha "a leitura dos worktrees foi interrompida em $worktree (código $leitura_rc)" && return 0
+      recusar "a leitura dos worktrees foi interrompida em $worktree (código $leitura_rc)"
+    fi
     ((registrado)) || recusar "$worktree não é worktree registrado em $raiz"
   else
     [[ "$(slug "$(basename "$raiz")")" == "$repo" ]] \
@@ -304,27 +313,56 @@ conferir_estado() {
 conferir_estado
 
 fonte_git() {
-  if ((modo_clone)); then jangada_git_seguro -C "$fonte" "$@"
-  else jangada_git_do_dono -C "$fonte" "$@"; fi
+  jangada_git_seguro --pasta-mensagem "${worktree:-$fonte}" -C "$fonte" "$@"
 }
 
 fonte_consulta() {
-  if ((modo_clone)); then jangada_git_consulta -C "$fonte" "$@"
-  else jangada_git_do_dono -C "$fonte" "$@" 2>/dev/null; fi
+  jangada_git_consulta --pasta-mensagem "${worktree:-$fonte}" -C "$fonte" "$@"
 }
 
-# Nenhum fetch que grava na raiz lê o clone: o espelho recebe e confere antes.
+# Na raiz completa, o espelho recebe e confere antes de qualquer gravação nela.
+preparar_ramo() {
+  local cabeca ponta_base comum rc=0
+  ramo_guardado=0
+  cabeca="$(fonte_git rev-parse --verify --quiet "refs/heads/$ramo^{commit}")" || rc=$?
+  if ((rc)); then
+    jangada_git_interrompido "$rc" && return "$rc"
+    return 3
+  fi
+  comum="$(dir_comum "$raiz")" || return 1
+  if [[ -f "$comum/shallow" ]]; then
+    jangada_git_seguro --pasta-mensagem "$worktree" -C "$raiz" \
+      -c transfer.fsckObjects=true -c core.logAllRefUpdates=true fetch -q --no-tags \
+      --upload-pack "$JANGADA_GIT_ENVIO" "$fonte" "+refs/heads/$ramo:refs/heads/$ramo" || return "$?"
+    [[ "$(jangada_git_do_dono -C "$raiz" rev-parse --verify --quiet "refs/heads/$ramo^{commit}")" == "$cabeca" ]] || return 1
+    cabeca_encerramento="$cabeca"
+    ramo_guardado=1
+    return 0
+  fi
+  ponta_base="$(jangada_git_do_dono -C "$raiz" rev-parse --verify --quiet HEAD)" || return 1
+  levar_ao_espelho encerramento || return "$?"
+  cabeca_encerramento="$cabeca"
+}
+
 guardar_ramo() {
-  local cabeca comum espelho ref
-  cabeca="$(fonte_git rev-parse --verify --quiet "refs/heads/$ramo^{commit}")" || return 1
-  comum="$(dir_comum "$raiz")" && espelho="$(jangada_espelho "$comum")" || return 1
-  ref="refs/jangada/$(printf '%s' "$s" | sha256sum | cut -c1-16)/encerramento"
-  jangada_git_seguro -C "$fonte" --git-dir="$espelho" -c transfer.fsckObjects=true \
-    fetch -q --no-tags --upload-pack "$JANGADA_GIT_ENVIO" "$fonte" "+$cabeca:$ref" || return 1
-  [[ "$(jangada_git_do_dono -C / --git-dir="$espelho" rev-parse --verify --quiet "$ref^{commit}")" == "$cabeca" ]] || return 1
-  jangada_git_do_dono -C "$raiz" -c core.logAllRefUpdates=true fetch -q --no-tags \
-    "$espelho" "+$ref:refs/heads/$ramo" || return 1
-  [[ "$(jangada_git_do_dono -C "$raiz" rev-parse --verify --quiet "refs/heads/$ramo^{commit}")" == "$cabeca" ]]
+  [[ -n "${cabeca_encerramento:-}" ]] || preparar_ramo || return "$?"
+  if [[ "${ramo_guardado:-0}" == 0 ]]; then
+    jangada_git_do_dono -C "$raiz" -c core.logAllRefUpdates=true fetch -q --no-tags \
+      "$espelho" "+refs/jangada/$chave/candidato:refs/heads/$ramo" || return 1
+  fi
+  [[ "$(jangada_git_do_dono -C "$raiz" rev-parse --verify --quiet "refs/heads/$ramo^{commit}")" == "$cabeca_encerramento" ]]
+}
+
+preparar_comparacao() {
+  local rc=0 cabeca ponta_base="$ponta_raiz"
+  comparar_espelho=0
+  fonte_consulta cat-file -e "$ponta_raiz^{commit}" || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
+  ((rc)) || return 0
+  cabeca="$(fonte_consulta rev-parse --verify --quiet "refs/heads/$ramo^{commit}")" || return "$?"
+  levar_ao_espelho encerramento || return "$?"
+  cabeca_comparacao="$cabeca"
+  comparar_espelho=1
 }
 
 if ((tem_registro && !copia_protegida)); then
@@ -466,14 +504,9 @@ levar_ao_espelho() {
   if ((modo_clone)); then
     comum="$fonte"; estrito=(-c transfer.fsckObjects=true)
   fi
-  if ((modo_clone)); then
-    jangada_git_seguro -C "$fonte" --git-dir="$espelho" "${estrito[@]}" \
-      fetch -q --no-tags --upload-pack "$JANGADA_GIT_ENVIO" "$comum" \
-      "+$cabeca:refs/jangada/$chave/candidato" || return 1
-  else
-    espelho_git fetch -q --no-tags --upload-pack "$JANGADA_GIT_ENVIO" "$comum" \
-      "+$cabeca:refs/jangada/$chave/candidato" || return 1
-  fi
+  jangada_git_seguro --pasta-mensagem "${worktree:-$fonte}" -C "$fonte" --git-dir="$espelho" "${estrito[@]}" \
+    fetch -q --no-tags --upload-pack "$JANGADA_GIT_ENVIO" "$comum" \
+    "+$cabeca:refs/jangada/$chave/candidato" || return "$?"
   [[ "$(espelho_git rev-parse --verify --quiet "refs/jangada/$chave/base")" == "$ponta_base" \
      && "$(espelho_git rev-parse --verify --quiet "refs/jangada/$chave/candidato")" == "$cabeca" ]]
 }
@@ -594,13 +627,18 @@ verificar_fora() {
 estado_worktree() { # opções do git status
   local pasta cabeca_worktree rc=0
   pasta="$(mktemp -d)" || rc=1
-  cabeca_worktree="$(jangada_git_seguro -C "$worktree" rev-parse --verify --quiet 'HEAD^{commit}')" || rc=$?
+  cabeca_worktree="$(jangada_git_seguro -C "$worktree" rev-parse --verify --quiet 'HEAD^{commit}')" || {
+    rc=$?
+    jangada_git_interrompido "$rc" && { rm -rf "$pasta"; return "$rc"; }
+    cabeca_worktree=""; rc=0
+  }
   ((rc)) || { jangada_indice_refazer "$worktree" "$pasta" "$cabeca_worktree" \
     && jangada_git_refeito "$worktree" "$pasta" "$pasta/objetos" status --no-renames \
-      --untracked-files=normal --ignore-submodules=dirty "$@"; } || rc=1
+      --untracked-files=normal --ignore-submodules=dirty "$@"; } || rc=$?
   rm -rf "$pasta"
   ((!rc)) || echo "!! o git status falhou em $worktree"
-  return "$rc"
+  jangada_git_interrompido "$rc" && return "$rc"
+  return 0
 }
 
 # Opções na linha de comando: status.showUntrackedFiles, diff.ignoreSubmodules
@@ -856,8 +894,10 @@ fi
 
 forcar=0
 if [[ -n "$worktree" && -d "$worktree" && "$preservar_pasta" == 0 ]]; then
-  if ! pendentes="$(estado_worktree --porcelain | tr -d '\000-\010\013-\037\177')"; then
-    preservar_por_falha "não foi possível ler o estado de $worktree" || negar "não foi possível ler $worktree"
+  leitura_rc=0
+  pendentes="$(estado_worktree --porcelain | tr -d '\000-\010\013-\037\177')" || leitura_rc=$?
+  if jangada_git_interrompido "$leitura_rc"; then
+    preservar_por_falha "a leitura do estado foi interrompida em $worktree (código $leitura_rc)" || negar "não foi possível ler $worktree"
   fi
 fi
 if [[ -n "$worktree" && -d "$worktree" && "$preservar_pasta" == 0 ]]; then
@@ -869,9 +909,24 @@ if [[ -n "$worktree" && -d "$worktree" && "$preservar_pasta" == 0 ]]; then
   fi
   ponta_raiz=""
   [[ -z "$base" ]] || ponta_raiz="$(jangada_git_do_dono -C "$raiz" rev-parse --verify --quiet "refs/heads/$base^{commit}" || true)"
+  comparar_espelho=0
   if ((!integrar)) && [[ -n "$ponta_raiz" && -n "$ramo" ]]; then
-    novos="$(fonte_consulta log --oneline "$ponta_raiz..refs/heads/$ramo" | tr -d '\000-\010\013-\037\177')" \
-      || preservar_por_falha "não foi possível ler os commits de $worktree" || exit 1
+    leitura_rc=0
+    if ((modo_clone)); then preparar_comparacao || leitura_rc=$?; fi
+    if jangada_git_interrompido "$leitura_rc"; then
+      preservar_por_falha "a comparação foi interrompida em $worktree (código $leitura_rc)" || exit 1
+    fi
+    novos=""; leitura_rc=0
+    if ((preservar_pasta == 0)); then
+      if ((comparar_espelho)); then
+        novos="$(espelho_git log --oneline "$ponta_raiz..$cabeca_comparacao" 2>/dev/null | tr -d '\000-\010\013-\037\177')" || leitura_rc=$?
+      else
+        novos="$(fonte_consulta log --oneline "$ponta_raiz..refs/heads/$ramo" | tr -d '\000-\010\013-\037\177')" || leitura_rc=$?
+      fi
+      if jangada_git_interrompido "$leitura_rc"; then
+        preservar_por_falha "a leitura dos commits foi interrompida em $worktree (código $leitura_rc)" || exit 1
+      fi
+    fi
     if [[ -n "$novos" ]]; then
       echo "commits no ramo $ramo que não estão em $base (continuarão no ramo):"
       printf '%s\n' "$novos" | sed -n '1,20p'
@@ -880,16 +935,34 @@ if [[ -n "$worktree" && -d "$worktree" && "$preservar_pasta" == 0 ]]; then
   # O clone some inteiro, e só o ramo da sessão vai para a raiz. Ramo, tag
   # ou stash com commit fora dele e da base seria perdido; uma falha do git
   # conta como commit de fora.
-  if ((modo_clone)); then
+  if ((modo_clone && !preservar_pasta)); then
     outros=""
-    refs="$(fonte_consulta for-each-ref --format='%(refname)' refs/heads refs/tags refs/stash)" \
-      || preservar_por_falha "não foi possível listar as refs de $worktree" || exit 1
+    leitura_rc=0
+    refs="$(fonte_consulta for-each-ref --format='%(refname)' refs/heads refs/tags refs/stash)" || leitura_rc=$?
+    if jangada_git_interrompido "$leitura_rc"; then
+      preservar_por_falha "a lista de refs foi interrompida em $worktree (código $leitura_rc)" || exit 1
+    fi
     while IFS= read -r ref; do
       ((preservar_pasta == 0)) || break
       [[ -n "$ref" && "$ref" != "refs/heads/$ramo" ]] || continue
-      fora="$(fonte_consulta rev-list -n1 "$ref" --not "refs/heads/$ramo" ${ponta_raiz:+"$ponta_raiz"})" \
-        || { preservar_por_falha "não foi possível ler $ref em $worktree" || exit 1; break; }
-      if [[ -n "$fora" ]]; then
+      fora=""; leitura_rc=0
+      if ((comparar_espelho)); then
+        objeto_ref="$(fonte_consulta rev-parse --verify --quiet "$ref^{commit}")" || leitura_rc=$?
+        if ((leitura_rc == 0)); then
+          if espelho_git cat-file -e "$objeto_ref^{commit}" 2>/dev/null; then
+            fora="$(espelho_git rev-list -n1 "$objeto_ref" --not "$cabeca_comparacao" "$ponta_raiz" 2>/dev/null)" || leitura_rc=$?
+          else
+            fora="$objeto_ref"
+          fi
+        fi
+      else
+        fora="$(fonte_consulta rev-list -n1 "$ref" --not "refs/heads/$ramo" ${ponta_raiz:+"$ponta_raiz"})" || leitura_rc=$?
+      fi
+      if jangada_git_interrompido "$leitura_rc"; then
+        preservar_por_falha "a leitura de $ref foi interrompida em $worktree (código $leitura_rc)" || exit 1
+        break
+      fi
+      if ((leitura_rc)) || [[ -n "$fora" ]]; then
         outros+="$ref"$'\n'
       fi
     done <<<"$refs"
@@ -904,6 +977,7 @@ if ((preservar_pasta)); then
   echo "$motivo_preservacao" >&2
   echo "a pasta $worktree será mantida inteira, com commits e alterações; não será integrada nem levada para a raiz" >&2
   confirmar "encerrar a sessão e arquivar os registros mantendo essa pasta?" || { echo "nada foi feito"; exit 1; }
+  preservacao_confirmada=1
 fi
 
 assinar=0
@@ -957,6 +1031,27 @@ limpar() {
       && flock -w 15 "$trava_mensagens" \
       || { echo "encerramento bloqueado: o registro de mensagens da sessão está preso ou não é arquivo regular; evidências originais mantidas" >&2; return 1; }
   fi
+  local ramo_ausente=0 preparar_rc=0
+  if ((modo_clone && !preservar_pasta)) && [[ -d "$worktree" ]]; then
+    preparar_ramo || preparar_rc=$?
+    if jangada_git_interrompido "$preparar_rc"; then
+      preservar_por_falha "a transferência foi interrompida em $worktree (código $preparar_rc)" || return 1
+    elif ((preparar_rc == 3)); then
+      ramo_ausente=1
+      echo "aviso: o clone não tem mais o ramo $ramo; em $raiz ele fica como estava" >&2
+    elif ((preparar_rc)); then
+      echo "não foi possível levar $ramo do clone $worktree para $raiz; clone e registros mantidos" >&2
+      return 1
+    fi
+  fi
+  if ((preservar_pasta && !preservacao_confirmada)); then
+    echo "$motivo_preservacao; pasta mantida em $worktree" >&2
+    confirmar "arquivar os registros e encerrar mantendo a pasta inteira?" || {
+      echo "encerramento adiado: pasta e registros mantidos; confirme de fora da sessão" >&2
+      return 1
+    }
+    preservacao_confirmada=1
+  fi
   # O histórico protegido é publicado e conferido antes de qualquer remoção.
   # Falha de leitura, integridade, espaço ou publicação mantém os originais.
   local arquivo_historico
@@ -971,8 +1066,9 @@ limpar() {
   if ((modo_clone && !preservar_pasta)) && [[ -d "$worktree" ]]; then
     # O ramo da sessão vai para a raiz por fetch, que confere cada objeto, e
     # só então o clone sai do disco. O reflog guarda a ponta anterior.
-    if ! guardar_ramo; then
-      preservar_por_falha "não foi possível levar $ramo do clone para $raiz" || return 1
+    if ((!ramo_ausente)) && ! guardar_ramo; then
+      echo "não foi possível levar $ramo do espelho para $raiz; clone e registros mantidos" >&2
+      return 1
     fi
     if ((!preservar_pasta)); then
       chmod -R u+w -- "$worktree" 2>/dev/null || true
@@ -1190,9 +1286,9 @@ if [[ "${JANGADA_SESSAO:-}" == "$s" ]]; then
     assinar=0
   fi
   export s worktree ramo raiz arq pasta_registros identidade identidade_pasta copia_rc copia_hash tem_registro TRAVA_ABERTURA execucao_sessao forcar apagar_ramo integrado assinar modo_clone fonte
-  export preservar_pasta motivo_preservacao copia_protegida integrar
+  export preservar_pasta preservacao_confirmada motivo_preservacao copia_protegida integrar
   export -f limpar alternates_da_raiz registrar_consumo_tarefa apagar_registros sem_documentos identidade_registro ler_copia resumo liberar_pasta mesma_abertura \
-    travar_abertura soltar_abertura preservar_por_falha fonte_git guardar_ramo dir_comum
+    travar_abertura soltar_abertura preservar_por_falha fonte_git fonte_consulta preparar_ramo guardar_ramo dir_comum levar_ao_espelho espelho_git confirmar
   # shellcheck disable=SC2016
   if ! em_separado "$pasta_registros" "fim-$s.log" bash -c 'sleep 0.5; source "$1"; limpar' _ "$JANGADA_CORE_PATH/bin/jangada-config"; then
     echo "nada foi feito; confira $registro e a pasta $pasta_registros, ou encerre de fora da sessão" >&2

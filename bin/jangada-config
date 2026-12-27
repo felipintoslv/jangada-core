@@ -629,7 +629,7 @@ _jangada_git_limitar_memoria() {
 # do dono. O grupo do timeout inclui upload-pack, filtros e seus descendentes.
 # --pasta-mensagem identifica a origem sem fazer o Git descobrir repositório ali.
 jangada_git_seguro() (
-  local pasta="$PWD" mensagem="" comando="" prazo=60 pid="" rc=0 argumento pular=0 c args=()
+  local pasta="$PWD" mensagem="" comando="" prazo="$JANGADA_GIT_PRAZO" pid="" rc=0 argumento pular=0 c args=()
   if [[ "${1:-}" == --pasta-mensagem ]]; then mensagem="$2"; shift 2; fi
   local -x GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE="$_jangada_git_sem_grafts"
   for c in "${_jangada_git_blindagem[@]}"; do args+=(-c "$c"); done
@@ -647,7 +647,7 @@ jangada_git_seguro() (
     esac
   done
   case "$comando" in
-    status|add|fetch|*pack*|rebase|read-tree) prazo="$JANGADA_GIT_PRAZO" ;;
+    rev-parse|symbolic-ref|show-ref|config|check-ref-format|version|var) prazo=60 ;;
   esac
   [[ -z "$mensagem" ]] || pasta="$mensagem"
   _jangada_git_limitar_memoria || { echo "jangada: não foi possível limitar a memória do git em $pasta" >&2; exit 1; }
@@ -685,6 +685,14 @@ jangada_git_consulta() (
 # Ausência de ref pode ser opcional; prazo e interrupção nunca são ausência.
 jangada_git_interrompido() {
   case "$1" in 124|137|129|130|143) return 0 ;; *) return 1 ;; esac
+}
+
+_jangada_git_resultado() {
+  local codigo
+  for codigo in "$@"; do
+    jangada_git_interrompido "$codigo" && return "$codigo"
+  done
+  return 1
 }
 
 # Para o --upload-pack do fetch: o git limpa do ambiente do outro lado as
@@ -912,14 +920,28 @@ jangada_git_da_pasta() {
     # Submódulo: o core.worktree do destino é a raiz. O sparse-checkout liga
     # extensions.worktreeConfig e muda essa chave para o config.worktree.
     alvo="$("$executor_git" "${mensagem_git[@]}" -C / config --file "$comum/config" --get core.worktree)" || {
-      rc=$?; jangada_git_interrompido "$rc" && return 1
+      rc=$?
+      if jangada_git_interrompido "$rc"; then
+        _jangada_git_recusa "$pasta" "a leitura foi interrompida (código $rc)"
+        return 1
+      fi
       saida="$("$executor_git" "${mensagem_git[@]}" -C / config --file "$comum/config" --type=bool --get extensions.worktreeConfig)" || {
-        rc=$?; jangada_git_interrompido "$rc" && return 1; saida=""
+        rc=$?
+        if jangada_git_interrompido "$rc"; then
+          _jangada_git_recusa "$pasta" "a leitura foi interrompida (código $rc)"
+          return 1
+        fi
+        saida=""
       }
       alvo=""
       if [[ "$saida" == true ]]; then
         alvo="$("$executor_git" "${mensagem_git[@]}" -C / config --file "$comum/config.worktree" --get core.worktree)" || {
-          rc=$?; jangada_git_interrompido "$rc" && return 1; alvo=""
+          rc=$?
+          if jangada_git_interrompido "$rc"; then
+            _jangada_git_recusa "$pasta" "a leitura foi interrompida (código $rc)"
+            return 1
+          fi
+          alvo=""
         }
       fi
     }
@@ -968,7 +990,12 @@ jangada_git_da_pasta() {
   if [[ "$gitdir" != "$comum" ]]; then
     ramo="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
       "$executor_git" "${mensagem_git[@]}" -C / --git-dir="$gitdir" symbolic-ref -q HEAD)" || {
-        rc=$?; jangada_git_interrompido "$rc" && return 1; ramo=""
+        rc=$?
+        if jangada_git_interrompido "$rc"; then
+          _jangada_git_recusa "$pasta" "a leitura foi interrompida (código $rc)"
+          return 1
+        fi
+        ramo=""
       }
     [[ "$ramo" == refs/heads/* ]] || ramo=""
   fi
@@ -994,7 +1021,9 @@ jangada_indice_marcas() (
     arq="${linha#* }"; fora_do_cone=""
     [[ "$esparso" != true || "${linha:0:1}" != [Ss] || -e "$pasta/$arq" || -L "$pasta/$arq" ]] || fora_do_cone=ausentes
     [[ "$fora_do_cone" != "$quais" ]] || printf '%s\0' "$arq"
-  done
+  done || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
+  return 0
 )
 
 # git sobre os arquivos de PASTA, com o índice de TMP e os objetos de OBJETOS, sem
@@ -1019,10 +1048,12 @@ jangada_git_refeito() {
 _jangada_levar_objetos() {
   local -
   set -o pipefail
-  local nomes
-  nomes="$(jangada_git_seguro -C "$1" cat-file --batch-check='%(objectname) %(objecttype)' | awk '$2 ~ /^(blob|tree|commit)$/ { print $1 }')" || return 1
+  local nomes rc=0
+  nomes="$(jangada_git_seguro -C "$1" cat-file --batch-check='%(objectname) %(objecttype)' | awk '$2 ~ /^(blob|tree|commit)$/ { print $1 }')" || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
   [[ -n "$nomes" ]] || return 0
-  jangada_git_seguro -C "$1" pack-objects -q --stdout <<<"$nomes" | jangada_git_refeito "$1" "$2" "$3" unpack-objects -q
+  jangada_git_seguro -C "$1" pack-objects -q --stdout <<<"$nomes" | jangada_git_refeito "$1" "$2" "$3" unpack-objects -q \
+    || { _jangada_git_resultado "${PIPESTATUS[@]}" || return "$?"; }
 }
 
 # Refaz em TMP/indice o índice de PASTA, onde um agente grava, com HEAD em
@@ -1050,39 +1081,48 @@ jangada_indice_refazer() {
     if [[ -n "$cabeca" ]]; then
       { printf '%s\n%s^{tree}\n' "$cabeca" "$cabeca"
         jangada_git_seguro -C "$pasta" ls-tree -r -t -d --format='%(objectname)' "$cabeca"; } \
-        | _jangada_levar_objetos "$pasta" "$tmp" "$objetos" || return 1
+        | _jangada_levar_objetos "$pasta" "$tmp" "$objetos" \
+          || { _jangada_git_resultado "${PIPESTATUS[@]}" || return "$?"; }
     fi
   fi
-  indice="$(jangada_git_seguro -C "$pasta" rev-parse --path-format=absolute --git-path index)" || return 1
+  rc=0
+  indice="$(jangada_git_seguro -C "$pasta" rev-parse --path-format=absolute --git-path index)" || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
   if [[ -e "$indice" ]]; then
-    jangada_indice_marcas "$pasta" ausentes >"$tmp/ausentes" || return 1
+    jangada_indice_marcas "$pasta" ausentes >"$tmp/ausentes" || return "$?"
     jangada_git_seguro -C "$pasta" ls-files -s -z >"$tmp/lista" \
       && jangada_git_refeito "$pasta" "$tmp" "$objetos" update-index -z --index-info <"$tmp/lista" \
       && jangada_git_refeito "$pasta" "$tmp" "$objetos" update-index -z --skip-worktree --stdin \
-        <"$tmp/ausentes" || return 1
+        <"$tmp/ausentes" || { _jangada_git_resultado "$?" || return "$?"; }
   elif [[ -n "$cabeca" ]]; then
-    jangada_git_refeito "$pasta" "$tmp" "$objetos" read-tree "$cabeca" || return 1
+    jangada_git_refeito "$pasta" "$tmp" "$objetos" read-tree "$cabeca" || return "$?"
   fi
   # Além dos que não estão em CABECA, o git lê o blob do link, para comparar, e o
   # do .gitignore e do .gitattributes que o sparse-checkout deixou fora da pasta.
   : >"$tmp/arvore"
+  rc=0
   [[ -z "$cabeca" ]] || jangada_git_refeito "$pasta" "$tmp" "$objetos" ls-tree -r -z \
-    --format='%(objectmode) %(objectname) 0%x09%(path)' "$cabeca" >"$tmp/arvore" || return 1
+    --format='%(objectmode) %(objectname) 0%x09%(path)' "$cabeca" >"$tmp/arvore" || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
   { tr '\n\0' ' \n' <"$tmp/lista" | awk '$1 == "120000" || ($1 != "160000" && /[\t\/]\.git(ignore|attributes)$/) { print $2 }'
     [[ -z "$cabeca" ]] || LC_ALL=C comm -z -23 <(LC_ALL=C sort -z "$tmp/lista") \
       <(LC_ALL=C sort -z "$tmp/arvore") | tr '\n\0' ' \n' | awk '$1 != "160000" { print $2 }'
-  } | sort -u | _jangada_levar_objetos "$pasta" "$tmp" "$objetos" || return 1
+  } | sort -u | _jangada_levar_objetos "$pasta" "$tmp" "$objetos" \
+    || { _jangada_git_resultado "${PIPESTATUS[@]}" || return "$?"; }
   # Grava os tempos de quem confere pelo conteúdo; os demais saem no diff-files.
   jangada_git_refeito "$pasta" "$tmp" "$objetos" update-index -q --refresh >/dev/null || rc=$?
   jangada_git_interrompido "$rc" && return "$rc"
-  jangada_git_refeito "$pasta" "$tmp" "$objetos" diff-files -z --no-renames >"$tmp/diferencas" || return 1
+  rc=0
+  jangada_git_refeito "$pasta" "$tmp" "$objetos" diff-files -z --no-renames >"$tmp/diferencas" || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
   while IFS= read -r -d '' dados && IFS= read -r -d '' arq; do
     read -r modo modo_novo blob _ tipo <<<"${dados#:}"
     [[ "$tipo" != U ]] || unidos["$arq"]=1
     [[ "$tipo" == M && "$modo" == 100* && "$modo" == "$modo_novo" && -z "${unidos["$arq"]:-}" ]] || continue
     printf '%s %s\0' "$blob" "$arq" >>"$tmp/mudados"
   done <"$tmp/diferencas"
-  tr '\n\0' ' \n' <"$tmp/mudados" | cut -d' ' -f1 | sort -u | _jangada_levar_objetos "$pasta" "$tmp" "$objetos" || return 1
+  tr '\n\0' ' \n' <"$tmp/mudados" | cut -d' ' -f1 | sort -u | _jangada_levar_objetos "$pasta" "$tmp" "$objetos" \
+    || { _jangada_git_resultado "${PIPESTATUS[@]}" || return "$?"; }
   while IFS= read -r -d '' dados; do
     blob="${dados%% *}"; arq="${dados#* }"
     rc=0
@@ -1253,7 +1293,7 @@ jangada_agy_ajustar_confianca() {
 # pasta .git comum lida no worktree. Os caminhos chegam resolvidos. O estado
 # da sessão é gravável pelo agente isolado e não entra nesta conferência.
 _jangada_agy_worktree_da_raiz() {
-  local raiz="$1" worktree="$2" linha topo comum_r comum_w achou=0
+  local raiz="$1" worktree="$2" linha topo comum_r comum_w achou=0 rc=0
   jangada_clone_da_raiz "$raiz" "$worktree" && return 0
   for linha in "$raiz" "$worktree"; do
     jangada_alternates_regular "$linha" || return 1
@@ -1273,7 +1313,9 @@ _jangada_agy_worktree_da_raiz() {
   while IFS= read -r -d '' linha; do
     [[ "$linha" == "worktree "* ]] || continue
     [[ "$(realpath -e -- "${linha#worktree }" 2>/dev/null)" == "$worktree" ]] && achou=1
-  done < <(jangada_git_do_dono -C "$raiz" worktree list --porcelain -z 2>/dev/null)
+  done < <(jangada_git_consulta --pasta-mensagem "$worktree" -C "$raiz" worktree list --porcelain -z)
+  wait "$!" || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
   ((achou))
 }
 
@@ -1305,8 +1347,12 @@ jangada_clone_da_raiz() {
   jangada_clone_alternates "$worktree" "$raiz" || return 2
   jangada_alternates_regular "$worktree" || { JANGADA_GIT_MOTIVO="$JANGADA_ALTERNATES_MOTIVO"; return 2; }
   topo="$(jangada_git_consulta -C "$worktree" rev-parse --show-toplevel)" || {
-    JANGADA_GIT_MOTIVO="não foi possível ler o git de $worktree"
-    return 2
+    rc=$?
+    if jangada_git_interrompido "$rc"; then
+      JANGADA_GIT_MOTIVO="não foi possível ler o git de $worktree (código $rc)"
+      return 2
+    fi
+    return 1
   }
   [[ "$(realpath -e -- "$topo" 2>/dev/null)" == "$worktree" ]]
 }
