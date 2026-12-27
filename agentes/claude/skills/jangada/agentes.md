@@ -896,8 +896,14 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
 - Copiar só `contas/agy.json` para um estado temporário mantém os caminhos
   originais das contas, mas `jangada_contas_agy` recusa esses caminhos: exige
   a pasta padrão ou uma pasta dentro de `contas/` do estado daquela chamada.
-  A conferência ocorre antes do CLI, mesmo com `--conta` explícito. Registre
-  a lacuna; não copie login nem troque sua origem para contornar a recusa.
+  Para sondar a conta real, mantenha `XDG_STATE_HOME` original e passe
+  `--conta`, sem `JANGADA_SESSAO` nem `JANGADA_ISOLAR_DADOS`. A conversa e sua
+  trava são efêmeras; as chamadas que precisam delas cabem numa só abertura.
+  Isso conserva os efeitos normais do isolador: marcas, estruturas e arquivos
+  vazios de estado, recolha de dados antigos sem dono e registro de falhas.
+  `validar.jsonl`, `eventos-agentes.jsonl`, `delegacoes.jsonl` e `local.lock`
+  continuam graváveis. A limpeza da conversa não desfaz esses efeitos.
+  Não copie nem leia login.
 - O seletor do `jangada-agente` oferece o padrão e os perfis, cada um com a
   descrição calculada entre parênteses. Os perfis de `agentes/perfis/`
   são quatro: `claude-codex.conf` e `codex-claude.conf`, com revisor de outro

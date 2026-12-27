@@ -19,12 +19,18 @@ Uso: testes/sondagem-protocolos.sh --provedor agy|codex|claude|todos --saida ARQ
 --autoteste              usa somente CLIs falsos; não comprova capacidades reais
 
 Leia o script antes de rodar fora da sessão de agente. Não execute como root.
-Exige XDG_RUNTIME_DIR privado. Temporários 0700 só nessa pasta, apagados ao sair.
+Exige XDG_RUNTIME_DIR privado. A pasta da sondagem fica ali, com modo 0700.
 Teto por execução: quatro processos de CLI por provedor, doze no total.
 Vários pedidos no mesmo processo não são novas chamadas de CLI. Sem repetição.
 Não copia login, não autentica e não muda configuração ou confiança do usuário.
-agy copia só o catálogo contas/agy.json e passa --conta ao jangada-isolar.
-O token original só é montado pelo isolador. Recusa do catálogo vira lacuna.
+agy mantém XDG_STATE_HOME original, passa --conta e retira JANGADA_SESSAO.
+As quatro chamadas cabem numa abertura do isolador. Ele monta o token original
+e apaga os dados efêmeros da conversa e a trava na saída normal. A retomada só
+é ensaiada dentro dessa abertura. O isolador também pode atualizar marcas,
+criar estruturas e arquivos vazios de estado, recolher dados antigos sem dono
+e registrar falhas. A sondagem não desfaz essas operações do próprio isolador.
+Os arquivos validar.jsonl, eventos-agentes.jsonl, delegacoes.jsonl e local.lock
+continuam montados com escrita, como nas demais chamadas sem sessão.
 Codex usa auth.json original somente
 leitura; Claude usa a pasta original de login. Sem arquivo existente, não chama.
 Texto livre de saída e erro é omitido antes de persistir. O JSON contém somente
@@ -702,42 +708,41 @@ def ler_json(arq):
     return json.loads(dados)
 
 
-def preparar_conta_agy(casa, estado):
-    estado_original = Path(os.environ.get("XDG_STATE_HOME", casa / ".local/state"))
+def conta_agy(casa):
+    estado_original = Path(os.environ.get("XDG_STATE_HOME") or casa / ".local/state")
     catalogo = estado_original / "jangada/contas/agy.json"
     contas = ler_json(catalogo) if catalogo.exists() or catalogo.is_symlink() else [
         {"nome": "principal", "pasta": str(casa / ".gemini/antigravity-cli")}]
     if not isinstance(contas, list) or not contas:
         raise ValueError("catálogo inválido")
-    copia = []
     for c in contas:
         if not isinstance(c, dict) or not isinstance(c.get("nome"), str) or not re.fullmatch(
                 r"[A-Za-z0-9_-]+", c["nome"]) or not isinstance(c.get("pasta"), str) or not Path(c["pasta"]).is_absolute():
             raise ValueError("conta inválida")
-        item = {"nome": c["nome"], "pasta": c["pasta"]}
-        if "argon" in c:
-            if type(c["argon"]) is not bool:
-                raise ValueError("argon inválido")
-            item["argon"] = c["argon"]
-        copia.append(item)
-    escolhida = os.environ.get("JANGADA_AGY_CONTA") or copia[0]["nome"]
-    conta = next(c for c in copia if c["nome"] == escolhida)
+        if "argon" in c and type(c["argon"]) is not bool:
+            raise ValueError("argon inválido")
+    escolhida = os.environ.get("JANGADA_AGY_CONTA") or contas[0]["nome"]
+    conta = next(c for c in contas if c["nome"] == escolhida)
     # Só metadados do arquivo. Login não é aberto nem copiado.
     login = Path(conta["pasta"]) / "antigravity-oauth-token"
     if not stat.S_ISREG(login.lstat().st_mode):
         raise ValueError("login não regular")
-    destino = estado / "jangada/contas"
-    destino.mkdir(parents=True, mode=0o700, exist_ok=True)
-    (destino / "agy.json").write_text(json.dumps(copia))
     return escolhida
 
 
-def recusa_isolador(erros):
-    if b"a pasta de cada conta precisa ser " in erros and b"ou ficar dentro de " in erros:
-        return {"lacuna": "catálogo recusado: pasta da conta fora de contas/ do estado temporário",
-                "conferencia": "jangada_contas_agy em bin/jangada-config",
-                "chamadas": []}
-    return {"lacuna": "isolamento, prazo ou formato; saída e erro omitidos"}
+def ambiente_provedor(provedor, base):
+    env = dict(base)
+    if provedor == "agy":
+        if "XDG_STATE_HOME" in os.environ:
+            env["XDG_STATE_HOME"] = os.environ["XDG_STATE_HOME"]
+        else:
+            env.pop("XDG_STATE_HOME", None)
+        env.pop("JANGADA_SESSAO", None)
+        env.pop("JANGADA_ISOLAR_DADOS", None)
+    else:
+        env["XDG_STATE_HOME"] = str(TEMP / "estado" / provedor)
+        env["JANGADA_SESSAO"] = "med05"
+    return env
 
 
 def comando_isolador(provedor, conta, fonte, etapa):
@@ -772,20 +777,20 @@ def principal(provedor, destino, anterior, etapa):
         "JANGADA_", "ANTIGRAVITY_", "ANTHROPIC_", "OPENAI_", "GOOGLE_", "GEMINI_", "AGY_"))
         and k not in {"TMUX", "TMUX_PANE"}}
     env.update(XDG_STATE_HOME=str(estado), XDG_CONFIG_HOME=str(cfg), JANGADA_CORE_PATH=str(RAIZ),
-               JANGADA_SESSAO="med05", JANGADA_ISOLAR_PERFIL="agente", JANGADA_HOOK_DESLIGADO="1")
+               JANGADA_ISOLAR_PERFIL="agente", JANGADA_HOOK_DESLIGADO="1")
     retrato = {"formato": 1, "data_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
                "comando": ["testes/sondagem-protocolos.sh", "--provedor", provedor,
                            "--etapa", etapa, "--saida", "ARQ.json"],
                "nomes_fixos": fixos(), "provedores": {}}
     for p in PROVEDORES if provedor == "todos" else (provedor,):
         casa = Path(os.environ["HOME"])
-        env_provedor = dict(env, XDG_STATE_HOME=str(estado / p))
+        env_provedor = ambiente_provedor(p, env)
         conta = None
         try:
             if not shutil.which(p):
                 raise ValueError("CLI ausente")
             if p == "agy":
-                conta = preparar_conta_agy(casa, estado / p)
+                conta = conta_agy(casa)
             else:
                 login = Path(os.environ.get("CODEX_HOME", casa / ".codex")) / "auth.json" if p == "codex" else (
                     Path(os.environ.get("CLAUDE_CONFIG_DIR", casa / ".claude")) / ".credentials.json")
@@ -814,7 +819,7 @@ def principal(provedor, destino, anterior, etapa):
                 raise
             dados = json.loads(bruto) if processo.returncode == 0 else None
             if not isinstance(dados, dict) or dados.get("bwrap") is not True:
-                retrato["provedores"][p] = recusa_isolador(_erros)
+                retrato["provedores"][p] = {"lacuna": "isolamento, prazo ou formato; saída e erro omitidos"}
                 continue
             retrato["provedores"][p] = dados
         except (ValueError, OSError, subprocess.TimeoutExpired):
@@ -861,7 +866,6 @@ def autoteste():
         (pasta / "antigravity-oauth-token").write_text(segredo)
         contas.append({"nome": nome, "pasta": str(pasta), "argon": False, "ignorar": segredo})
     (original / "jangada/contas/agy.json").write_text(json.dumps(contas))
-    estado_copia = TEMP / "estado-copia"
     abrir_os, abrir_io = os.open, io.open
     def conferir_abertura(abrir):
         def somente_metadados(arq, *args, **kwargs):
@@ -869,30 +873,27 @@ def autoteste():
                 assert Path(arq).name != "antigravity-oauth-token", "tentou ler ou copiar login"
             return abrir(arq, *args, **kwargs)
         return somente_metadados
-    with patch.dict(os.environ, XDG_STATE_HOME=str(original)):
+    def foto_original():
+        return {p.relative_to(original): (s.st_ino, s.st_size, s.st_mtime_ns, s.st_mode)
+                for p in original.rglob("*") if p.is_file() for s in [p.stat()]}
+    original_antes = foto_original()
+    with patch.dict(os.environ, XDG_STATE_HOME=str(original), JANGADA_SESSAO="herdada"):
         os.environ.pop("JANGADA_AGY_CONTA", None)
         with patch("os.open", side_effect=conferir_abertura(abrir_os)), patch("io.open", side_effect=conferir_abertura(abrir_io)):
-            assert preparar_conta_agy(TEMP / "casa", estado_copia) == "primeira"
+            assert conta_agy(TEMP / "casa") == "primeira"
             os.environ["JANGADA_AGY_CONTA"] = "segunda"
-            escolhida = preparar_conta_agy(TEMP / "casa", estado_copia)
+            escolhida = conta_agy(TEMP / "casa")
             assert escolhida == "segunda"
-            copia = ler_json(estado_copia / "jangada/contas/agy.json")
-        assert all(set(c) == {"nome", "pasta", "argon"} for c in copia)
-        assert segredo not in json.dumps(copia)
+        assert foto_original() == original_antes
         cmd = comando_isolador("agy", escolhida, "fonte sintética", "completa")
         assert cmd[:5] == [str(RAIZ / "bin/jangada-isolar"), "--provedor", "agy", "--conta", "segunda"]
-    # Executa só a conferência de dados já usada pelo isolador, sem bwrap ou CLI.
-    teste_catalogo = subprocess.run(["bash", "-c", 'source "$1"; jangada_contas_agy', "_",
-                                     str(RAIZ / "bin/jangada-config")],
-                                    env=dict(os.environ, HOME=str(TEMP / "casa"), XDG_STATE_HOME=str(estado_copia),
-                                             XDG_CONFIG_HOME=str(TEMP / "config-catalogo"), JANGADA_CORE_PATH=str(RAIZ)),
-                                    stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
-    assert teste_catalogo.returncode != 0
-    recusa = recusa_isolador(teste_catalogo.stderr)
-    assert recusa.get("conferencia") == "jangada_contas_agy em bin/jangada-config"
-    assert recusa["chamadas"] == []
-    print("ok: agy, catálogo sem login, primeira conta ou JANGADA_AGY_CONTA e --conta explícito")
-    print("ok: agy, conferência nativa recusa pasta fora de contas/ do estado temporário, sem chamar CLI")
+        base = dict(os.environ, XDG_STATE_HOME=str(TEMP / "estado"), JANGADA_ISOLAR_DADOS="herdado")
+        e = ambiente_provedor("agy", base)
+        assert e["XDG_STATE_HOME"] == str(original)
+        assert "JANGADA_SESSAO" not in e and "JANGADA_ISOLAR_DADOS" not in e
+        os.environ.pop("XDG_STATE_HOME")
+        assert "XDG_STATE_HOME" not in ambiente_provedor("agy", base)
+    print("ok: agy, catálogo e token originais sem cópia ou leitura do login; conta explícita")
     pasta_bin = TEMP / "bin"
     pasta_bin.mkdir()
     cliente = r'''#!/usr/bin/env python3
@@ -903,6 +904,13 @@ import shlex
 import sys
 p = Path(sys.argv[0]).name
 args = sys.argv[1:]
+esperado = os.environ.get("MED05_ESTADO_ESPERADO")
+if esperado:
+    assert os.environ.get("XDG_STATE_HOME") == esperado
+    if p == "agy":
+        assert "JANGADA_SESSAO" not in os.environ and "JANGADA_ISOLAR_DADOS" not in os.environ
+    else:
+        assert os.environ["JANGADA_SESSAO"] == "med05"
 uuid = "12345678-1234-1234-1234-123456789abc"
 def emitir(obj):
     print(json.dumps(obj), flush=True)
@@ -1030,7 +1038,12 @@ for linha in sys.stdin:
             pasta = TEMP / ("falso-" + p)
             pasta.mkdir()
             os.chdir(pasta)
-            r = executar(p, falso=True)
+            with patch.dict(os.environ, XDG_STATE_HOME=str(original), JANGADA_SESSAO="herdada"):
+                env = ambiente_provedor(p, dict(os.environ))
+            esperado = original if p == "agy" else TEMP / "estado" / p
+            env["MED05_ESTADO_ESPERADO"] = str(esperado)
+            with patch.dict(os.environ, env, clear=True):
+                r = executar(p, falso=True)
             assert r["simulado"] and not r["bwrap"]
             assert len(r["chamadas"]) == 4, p
             assert r["versao"] == "0.0.1"
@@ -1047,6 +1060,10 @@ for linha in sys.stdin:
             if p == "claude":
                 assert r["capacidades"]["arquivo_sintetico"]
                 assert "--resume" in r["chamadas"][3]["argumentos"]
+            if p == "agy":
+                print("ok: agy, estado original sem sessão; quatro chamadas no mesmo trabalhador")
+            else:
+                print("ok: " + p + ", estado temporário e sessão própria preservados")
             print("ok: " + p + ", quatro chamadas falsas, eventos, retomada e limpeza")
         pasta = TEMP / "codex-aprovacao"
         pasta.mkdir()
