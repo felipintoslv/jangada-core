@@ -262,21 +262,20 @@ if [[ -n "$atendido" ]]; then
 fi
 
 if ((metricas)); then
-  # O resumo junta as duas origens; a de revisoes/ é contada à parte.
-  fontes=()
-  for f in "$JANGADA_ESTADO/validar.jsonl" "$revisoes_dir/validar.jsonl"; do
-    [[ -s "$f" ]] && fontes+=("$f")
-  done
-  ((${#fontes[@]})) || { echo "jangada-validar: nenhuma rodada registrada"; exit 0; }
-  [[ -s "$JANGADA_ESTADO/validar.jsonl" ]] \
+  # O resumo junta as duas origens (comum mais sessões abertas e encerradas, e
+  # revisoes/); a de revisoes/ é contada à parte.
+  linhas_metricas="$(python3 -I -B "$JANGADA_CORE_PY/nucleo/pasta_sessao.py" \
+    --historico "$JANGADA_ESTADO" validar.jsonl --com-revisoes || true)"
+  [[ -n "$linhas_metricas" ]] || { echo "jangada-validar: nenhuma rodada registrada"; exit 0; }
+  jq -Rne '[inputs | fromjson? | objects] | any(.[]; .fora == false)' <<<"$linhas_metricas" >/dev/null 2>&1 \
     && echo "(as rodadas de $JANGADA_ESTADO/validar.jsonl foram registradas dentro do isolamento, num arquivo gravável pelo agente)"
   # A rodada do APROVADO é quantas rodadas a entrega levou. Linha que não é
   # objeto JSON fica de fora, e campo que não é número não entra na média.
-  jq -Rrn --arg revisoes "$revisoes_dir/validar.jsonl" '
+  jq -Rrn '
     def media: map(numbers) | if length > 0 then (add / length * 10 | round / 10) else "-" end;
     def pct(n; t): if t > 0 then "\(n * 100 / t | round)%" else "-" end;
     def unica: .provedor_unico == true or .resultado == "aprovado_provedor_unico";
-    [inputs as $l | $l | fromjson? | objects | .fora = (input_filename == $revisoes)
+    [inputs as $l | $l | fromjson? | objects
      | .projeto |= (strings // "?") | .revisor |= (strings // "?")]
     | group_by(.projeto)[] | . as $p
     | ([.[] | select(.resultado == "aprovado")]) as $ap
@@ -293,7 +292,7 @@ if ((metricas)); then
          + "\(map(.segundos) | media) s em média, \(map(select(.resultado == "revisar") | .itens) | media) apontamento(s) por REVISAR"
          + (if .[0] | unica then "; só do próprio provedor, sem revisão independente: "
               + "\([.[] | select(.resultado == "aprovado_provedor_unico")] | length) aprovada(s) por ele" else "" end))
-  ' "${fontes[@]}"
+  ' <<<"$linhas_metricas"
   exit 0
 fi
 

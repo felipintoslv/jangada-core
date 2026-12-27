@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import os
 import re
 import stat
@@ -10,19 +11,8 @@ import sys
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-
-def linhas(path):
-    try:
-        with path.open(encoding='utf-8', errors='replace') as f:
-            for linha in f:
-                try:
-                    d = json.loads(linha)
-                    if isinstance(d, dict):
-                        yield d
-                except (ValueError, RecursionError):
-                    continue
-    except OSError:
-        return
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'nucleo'))
+import pasta_sessao  # noqa: E402
 
 
 def tokens(d, autor):
@@ -32,7 +22,7 @@ def tokens(d, autor):
 
 
 def texto_terminal(valor):
-    return re.sub(r'[\x00-\x1f\x7f]', '', str(valor))
+    return re.sub(r'[\x00-\x1f\x7f\ud800-\udfff]', '', str(valor))
 
 
 def inteiro(valor):
@@ -57,12 +47,24 @@ def rodada_unica(registro):
 
 
 def carregar(estado, projeto, desde):
-    consumos = [x for x in linhas(estado / 'consumo-tarefas.jsonl')
-                if isinstance(x.get('sessao'), str) and x['sessao']
-                and (x.get('execucao') is None or isinstance(x.get('execucao'), str))]
-    validacoes = [dict(x, origem='sessao') for x in linhas(estado / 'validar.jsonl')]
-    validacoes += [dict(x, origem='protegida') for x in linhas(estado / 'revisoes' / 'validar.jsonl')]
-    delegacoes = list(linhas(estado / 'delegacoes.jsonl'))
+    consumos, validacoes, delegacoes = [], [], []
+    with pasta_sessao.pasta_leitura(estado.resolve()) as fd_estado:
+        if fd_estado is not None:
+            consumos_brutos = pasta_sessao.ler_jsonl_seguro(fd_estado, 'consumo-tarefas.jsonl', cauda_se_exceder=True)
+            consumos = [x for x in consumos_brutos
+                        if isinstance(x.get('sessao'), str) and x['sessao']
+                        and (x.get('execucao') is None or isinstance(x.get('execucao'), str))]
+            origens = pasta_sessao.OrigensProtegidas(fd_estado, consumos=consumos_brutos)
+            validacoes = [dict(x, origem='sessao')
+                          for x in pasta_sessao.ler_historico(fd_estado, 'validar.jsonl', origens=origens)]
+            try:
+                with pasta_sessao.pasta_leitura('revisoes', fd_estado) as fd_rev:
+                    if fd_rev is not None:
+                        validacoes += [dict(x, origem='protegida')
+                                       for x in pasta_sessao.ler_jsonl_seguro(fd_rev, 'validar.jsonl', cauda_se_exceder=True)]
+            except OSError:
+                pass
+            delegacoes = pasta_sessao.ler_historico(fd_estado, 'delegacoes.jsonl', origens=origens)
     if desde:
         consumos = [x for x in consumos if isinstance(x.get('fim'), str) and x['fim'][:10] >= desde]
         validacoes = [x for x in validacoes if isinstance(x.get('data'), str) and x['data'][:10] >= desde]
@@ -142,7 +144,7 @@ def montar_com_datas(estado, projeto='', desde=''):
                 tokens_saida=x.get('tokens_local_saida') if x.get('destino') == 'local' else None,
                 tokens_agy=x.get('tokens_agy'))
                 for x in ds], segundos_revisao=sum(x.get('segundos', 0) for x in protegidas
-                    if isinstance(x.get('segundos'), (int, float))))
+                    if type(x.get('segundos')) in (int, float) and math.isfinite(x.get('segundos'))))
         # Qualquer linha protegida serve, também a de erro, limite ou verificação local.
         if any(x.get('origem') == 'protegida' and rodada_unica(x) for x in relacionadas):
             tarefas[f'{sessao}:{execucao or ""}']['provedor_unico'] = True
@@ -195,7 +197,8 @@ def montar_com_datas(estado, projeto='', desde=''):
         g['chamadas'] += 1
         g['sucesso'] += int(d.get('codigo_saida') == 0 and not d.get('recusa'))
         g['recusas'] += int(bool(d.get('recusa')))
-        if isinstance(d.get('segundos'), (int, float)): g['segundos'].append(d['segundos'])
+        if type(d.get('segundos')) in (int, float) and math.isfinite(d.get('segundos')):
+            g['segundos'].append(d['segundos'])
         ti = d.get('tokens_local_entrada') if destino == 'local' else None
         ts = d.get('tokens_local_saida') if destino == 'local' else None
         if isinstance(ti, int): g['tokens_entrada'] = (g['tokens_entrada'] or 0) + ti
@@ -284,7 +287,7 @@ def main():
     a = p.parse_args()
     dados, datas = montar_com_datas(a.estado, a.projeto, a.desde)
     if a.json:
-        print(json.dumps(dados, ensure_ascii=False))
+        print(json.dumps(dados, ensure_ascii=True, allow_nan=False))
     else:
         print(texto(dados, datas, a.todas))
 

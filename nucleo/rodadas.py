@@ -1,13 +1,10 @@
 """Consulta das rodadas de revisão de uma sessão, só leitura e sem pareceres."""
 
-import collections
 from datetime import datetime
 import json
 import math
-import os
 from pathlib import Path
 import re
-import stat
 import sys
 
 sys.dont_write_bytecode = True
@@ -15,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'orquestracao'))
 
 from indicadores import TEXTO_UNICO, UNICO, rodada_valida  # noqa: E402
 import pasta_sessao  # noqa: E402
-from pasta_sessao import pasta_leitura  # noqa: E402
+from pasta_sessao import ler_historico, ler_jsonl_seguro, pasta_leitura  # noqa: E402
 from sessoes import LIMITE, nome_valido  # noqa: E402
 
 LINHAS_MAX = 5000
@@ -31,42 +28,8 @@ class Uso(ValueError):
 
 def linhas(fd, nome):
     """Registros das últimas LINHAS_MAX linhas físicas; arquivo ausente não tem linhas."""
-    try:
-        arquivo_fd = os.open(nome, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-    except FileNotFoundError:
-        return []
-    with os.fdopen(arquivo_fd, 'rb') as arquivo:
-        info = os.fstat(arquivo.fileno())
-        if not stat.S_ISREG(info.st_mode):
-            raise ValueError('Registro de validação deve ser arquivo regular.')
-        cauda = info.st_size > CAUDA_MAX
-        if cauda:
-            arquivo.seek(info.st_size - CAUDA_MAX)
-        ultimas = collections.deque(maxlen=LINHAS_MAX)
-        while True:
-            linha = arquivo.readline(LINHA_MAX + 1)
-            if not linha:
-                break
-            longa = len(linha) > LINHA_MAX
-            pedaco = linha
-            while len(pedaco) > LINHA_MAX and not pedaco.endswith(b'\n'):
-                pedaco = arquivo.readline(LINHA_MAX + 1)
-            # Toda linha física ocupa lugar na janela, inclusive a descartada.
-            if cauda:
-                # A primeira linha da cauda pode começar no meio.
-                cauda = False
-                ultimas.append(None)
-            else:
-                ultimas.append(None if longa else linha)
-    registros = []
-    for linha in filter(None, ultimas):
-        try:
-            dados = json.loads(linha.decode('utf-8'))
-        except (ValueError, RecursionError):
-            continue
-        if isinstance(dados, dict):
-            registros.append(dados)
-    return registros
+    return ler_jsonl_seguro(fd, nome, linha_max=LINHA_MAX, cauda_max=CAUDA_MAX,
+                            linhas_max=LINHAS_MAX, falhar=True, cauda_se_exceder=True)
 
 
 def texto(valor):
@@ -112,7 +75,10 @@ def rodadas_sessao(raiz, sessao):
     execucao, aberta = None, False
     with pasta_leitura(raiz) as fd_raiz:
         if fd_raiz is not None:
-            validacoes += [dict(x, origem='sessao') for x in linhas(fd_raiz, 'validar.jsonl')]
+            validacoes += [dict(x, origem='sessao') for x in ler_historico(
+                fd_raiz, 'validar.jsonl', sessao=sessao,
+                linha_max=LINHA_MAX, cauda_max=CAUDA_MAX, linhas_max=LINHAS_MAX,
+                falhar_comum=True)]
             # Exceção do contrato: em revisoes/ só este registro é aberto.
             with pasta_leitura('revisoes', fd_raiz) as fd_rev:
                 if fd_rev is not None:

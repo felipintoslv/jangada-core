@@ -445,12 +445,13 @@ jangada_conta_agy_escolher() {
     fi
   done <<<"$contas"
   ((${#candidatas[@]})) || return 1
-  linha="$(python3 -I - "$JANGADA_ESTADO" "${candidatas[@]}" <<'PY' 2>/dev/null
-import datetime, json, math, sys
-estado, candidatas = sys.argv[1], sys.argv[2:]
+  linha="$(python3 -I -B - "$JANGADA_CORE_PY/nucleo" "$JANGADA_ESTADO" "${candidatas[@]}" <<'PY' 2>/dev/null
+import datetime, json, math, os, stat, sys
+sys.path.insert(0, sys.argv[1])
+import pasta_sessao
+estado, candidatas = sys.argv[2], sys.argv[3:]
 agora = datetime.datetime.now(datetime.timezone.utc)
 LIMITE = 16 * 1024 * 1024
-LINHA = 1024 * 1024
 medidas = {}
 
 
@@ -471,48 +472,36 @@ def anotar(conta, quando, valor):
 
 
 try:
-    with open(estado + "/cotas.json", "rb") as f:
-        documento = json.loads(f.read(LIMITE))
-    for provedor in documento["provedores"]:
-        if provedor.get("provedor") != "agy":
-            continue
-        for grupo in provedor.get("grupos") or []:
-            if grupo.get("grupo") == "gemini":
-                anotar(provedor.get("conta"), grupo.get("medido_em"), grupo.get("percentual"))
+    fd = os.open(estado + "/cotas.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= LIMITE:
+            documento = json.loads(f.read(LIMITE))
+            for provedor in documento["provedores"]:
+                if provedor.get("provedor") != "agy":
+                    continue
+                for grupo in provedor.get("grupos") or []:
+                    if grupo.get("grupo") == "gemini":
+                        anotar(provedor.get("conta"), grupo.get("medido_em"), grupo.get("percentual"))
 except (OSError, ValueError, KeyError, TypeError, AttributeError):
     pass
 
-try:
-    with open(estado + "/delegacoes.jsonl", "rb") as f:
-        while True:
-            bruta = f.readline(LINHA)
-            if not bruta:
-                break
-            if len(bruta) == LINHA and not bruta.endswith(b"\n"):
-                while (resto := f.readline(LINHA)) and not resto.endswith(b"\n"):
-                    pass
-                continue
-            try:
-                registro = json.loads(bruta)
-            except ValueError:
-                continue
-            if not isinstance(registro, dict) or registro.get("destino") != "agy":
-                continue
-            modelo = registro.get("modelo")
-            if not isinstance(modelo, str) or not modelo.startswith("gemini-"):
-                continue
-            # Delegações Argon até 04/12/2026 mediram o grupo gemini-argon-wtu.
-            # Só vale a que gravou em cotas_modelos o grupo gemini para a conta.
-            if modelo.startswith("gemini-4-argon-"):
-                medidas_modelo = registro.get("cotas_modelos")
-                if not isinstance(medidas_modelo, list) or not any(
-                        isinstance(m, dict) and m.get("modelo") == modelo
-                        and m.get("conta") == registro.get("conta") and m.get("grupo") == "gemini"
-                        for m in medidas_modelo):
-                    continue
-            anotar(registro.get("conta"), registro.get("data"), registro.get("cota_depois"))
-except OSError:
-    pass
+for registro in pasta_sessao.ler_historico(estado, "delegacoes.jsonl"):
+    if registro.get("destino") != "agy":
+        continue
+    modelo = registro.get("modelo")
+    if not isinstance(modelo, str) or not modelo.startswith("gemini-"):
+        continue
+    # Delegações Argon até 04/12/2026 mediram o grupo gemini-argon-wtu.
+    # Só vale a que gravou em cotas_modelos o grupo gemini para a conta.
+    if modelo.startswith("gemini-4-argon-"):
+        medidas_modelo = registro.get("cotas_modelos")
+        if not isinstance(medidas_modelo, list) or not any(
+                isinstance(m, dict) and m.get("modelo") == modelo
+                and m.get("conta") == registro.get("conta") and m.get("grupo") == "gemini"
+                for m in medidas_modelo):
+            continue
+    anotar(registro.get("conta"), registro.get("data"), registro.get("cota_depois"))
 
 melhor = candidatas[0]
 for conta in candidatas[1:]:
