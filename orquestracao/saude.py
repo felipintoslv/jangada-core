@@ -22,6 +22,7 @@ from nucleo.consultas import listar_provedores  # noqa: E402
 
 ESTADOS = {'AVAILABLE', 'DEGRADED', 'UNKNOWN', 'UNAVAILABLE', 'COOLDOWN',
            'QUOTA_LOW', 'QUOTA_EXHAUSTED', 'AUTH_ERROR', 'RATE_LIMITED', 'NETWORK_ERROR'}
+COTA_MIN_AGY_PADRAO = '0'
 
 
 def consultar_uso(comando, *, timeout, cwd, env):
@@ -66,7 +67,7 @@ class Saude:
         if not isinstance(motivo, str) or not motivo.strip() or (modelo is not None and not isinstance(modelo, str)):
             raise ValueError('motivo ou modelo inválido')
         if provedor in {'agy', 'codex'} and status == 'AVAILABLE':
-            chave, padrao = ('JANGADA_DELEGAR_COTA_MIN', '20') if provedor == 'agy' else ('JANGADA_CODEX_COTA_MIN', '25')
+            chave, padrao = ('JANGADA_DELEGAR_COTA_MIN', COTA_MIN_AGY_PADRAO) if provedor == 'agy' else ('JANGADA_CODEX_COTA_MIN', '25')
             minimo = float(os.environ.get(chave, padrao))
             if not math.isfinite(minimo) or not 0 <= minimo <= 100:
                 raise ValueError('reserva de cota inválida')
@@ -143,7 +144,7 @@ class Saude:
             if provedor in {'agy', 'codex'}:
                 if cota is None:
                     status = 'UNKNOWN'
-                elif cota == 0 or cota < float(os.environ.get('JANGADA_CODEX_COTA_MIN', '25') if provedor == 'codex' else os.environ.get('JANGADA_DELEGAR_COTA_MIN', '20')):
+                elif cota == 0 or cota < float(os.environ.get('JANGADA_CODEX_COTA_MIN', '25') if provedor == 'codex' else os.environ.get('JANGADA_DELEGAR_COTA_MIN', COTA_MIN_AGY_PADRAO)):
                     status = 'QUOTA_EXHAUSTED' if cota == 0 else 'QUOTA_LOW'
             self.observar(provedor, status, 'executor concluiu chamada', cota=cota, modelo=registro.get('modelo'))
         elif motivo == 'cota_insuficiente':
@@ -222,7 +223,7 @@ class Saude:
             if not usados:
                 raise ValueError('cota inválida')
             percentual = max(min(grupo) for grupo in usados) * 100
-            status = 'AVAILABLE' if percentual >= float(os.environ.get('JANGADA_DELEGAR_COTA_MIN', '20')) else 'QUOTA_LOW'
+            status = 'AVAILABLE' if percentual >= float(os.environ.get('JANGADA_DELEGAR_COTA_MIN', COTA_MIN_AGY_PADRAO)) else 'QUOTA_LOW'
             if percentual == 0:
                 status = 'QUOTA_EXHAUSTED'
             self.observar('agy', status, 'cota consultada', cota=percentual,

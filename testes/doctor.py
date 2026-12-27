@@ -167,6 +167,13 @@ class Diagnostico(unittest.TestCase):
         self.assertEqual(item['estado'], 'aviso')
         self.assertIn('inválidos: 3p', item['detalhe'])
         self.assertNotIn('SEGREDO_SENTINELA', item['detalhe'])
+        for fracao in (.19, .004):
+            item = consultar([gemini, {'id': '3p-5h', 'remaining_fraction': fracao}])
+            self.assertEqual(item['estado'], 'ok')
+        item = consultar([gemini, {'id': '3p-5h', 'remaining_fraction': 0}])
+        self.assertEqual(item['estado'], 'aviso')
+        self.assertIn('abaixo da reserva: 3p', item['detalhe'])
+        self.d.valores['JANGADA_DELEGAR_COTA_MIN'] = '20'
         item = consultar([gemini, {'id': '3p-5h', 'remaining_fraction': .01}])
         self.assertEqual(item['estado'], 'aviso')
         self.assertIn('3p: 1.00%', item['detalhe'])

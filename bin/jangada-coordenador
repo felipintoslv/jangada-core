@@ -186,9 +186,9 @@ conferir_agy() {
     && jq -se 'length == 1 and (.[0] | [.command.data.groups[]?.buckets[]?
       | select((.id == "gemini-weekly" or .id == "gemini-5h") and .disabled != true)
       | .remaining_fraction]
-      | length > 0 and all(.[]; type == "number" and isfinite and . >= 0.2 and . <= 1))' \
+      | length > 0 and all(.[]; type == "number" and isfinite and . > 0 and . <= 1))' \
       <<<"$uso" >/dev/null 2>&1 \
-    || { echo "jangada-coordenador: cota de $modelo_agy (grupo gemini) desconhecida ou abaixo de 20%; nenhuma sessão criada, sem alternativa de modelo" >&2; return 1; }
+    || { echo "jangada-coordenador: cota de $modelo_agy (grupo gemini) zerada, desconhecida ou inválida; cada janela ativa exige fração maior que 0 e até 1; nenhuma sessão criada, sem alternativa de modelo" >&2; return 1; }
 }
 
 abrir() {

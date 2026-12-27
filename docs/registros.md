@@ -1058,10 +1058,12 @@ subagente tem `.db` próprio.
   - `sem_fonte` (opcional): linhas do relatório com 25 caracteres ou mais,
     fora de título, código, tabela e citação, sem caminho:linha, URL,
     página ou célula. Aproxima as afirmações sem fonte.
-  - `cota_antes`, `cota_depois`: `remaining_fraction` do balde `gemini-5h`
-    do `/usage`, em porcentagem com duas casas. O antes pode vir do cache
-    de 5 minutos. Uma delegação pequena não move esse número.
-  - `recusa`, `motivo`: por que não delegou (cota abaixo de 20%, agy
+  - `cota_antes`, `cota_depois`: menor `remaining_fraction` entre as janelas
+    ativas do grupo do modelo no `/usage`, em porcentagem com duas casas;
+    cota positiva menor que 0,01% aparece como 0,01.
+    O antes pode vir do cache de 5 minutos. Uma delegação pequena não move esse número.
+  - `recusa`, `motivo`: por que não delegou (cota zerada, desconhecida ou
+    abaixo de `JANGADA_DELEGAR_COTA_MIN`, padrão 0%, agy
     falhou, agente não achado, ação negada sem resposta, perfil, Ollama
     fora do ar, modelo ausente, memória insuficiente ou jogo aberto).
   - Campos numéricos sem valor ficam `null`.

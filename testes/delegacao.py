@@ -186,12 +186,42 @@ jq -n --arg r 'Informação conferida em fonte.txt:1' '{status:"SUCCESS",respons
             self.assertEqual(r['tentativas'][0]['motivo_codigo'], 'destino_proibido')
             self.assertFalse((self.pasta / 'agy.log').exists())
 
-    def test_cota_baixa_bloqueia_sem_ollama(self):
+    def test_cota_baixa_atende_com_padrao_sem_ollama(self):
+        for capacidade in ('leitura_documental', 'resumo_curto', 'analise_documental'):
+            with self.subTest(capacidade=capacidade):
+                self.env['COTA_FALSA'] = '0.004'
+                r = self.delegar('--capacidade', capacidade, '--permitir-remoto')
+                self.assertEqual((r['destino'], r['codigo_saida']), ('agy', 0))
+                self.assertEqual(r['cota_antes'], 0.4)
+                self.assertEqual([t['destino'] for t in r['tentativas']], ['agy'])
+
+    def test_cota_arredondada_atende_reserva_igual(self):
+        self.env.update(COTA_FALSA='0.29', JANGADA_DELEGAR_COTA_MIN='29')
+        r = self.delegar('--permitir-remoto')
+        self.assertEqual(r['codigo_saida'], 0)
+        self.assertEqual((r['cota_antes'], r['cota_depois']), (29, 29))
+
+    def test_cota_positiva_menor_que_centesimo_nao_vira_zero(self):
+        self.env['COTA_FALSA'] = '0.000001'
+        r = self.delegar('--permitir-remoto')
+        self.assertEqual(r['codigo_saida'], 0)
+        self.assertEqual((r['cota_antes'], r['cota_depois']), (0.01, 0.01))
+
+    def test_reserva_escolhida_bloqueia_cota_baixa_sem_ollama(self):
+        self.env['JANGADA_DELEGAR_COTA_MIN'] = '20'
         self.env['COTA_FALSA'] = '0.1'
         r = self.delegar('--capacidade', 'resumo_curto', '--permitir-remoto')
         self.assertEqual(r['motivo_codigo'], 'sem_executor')
         self.assertEqual(len(r['tentativas']), 1)
         self.assertEqual(r['tentativas'][0]['motivo_codigo'], 'cota_insuficiente')
+        self.assertFalse((self.pasta / 'agy.log').exists())
+
+    def test_cota_zero_bloqueia_mesmo_com_minimo_zero(self):
+        self.env.update(COTA_FALSA='0', JANGADA_DELEGAR_COTA_MIN='0')
+        r = self.delegar('--capacidade', 'resumo_curto', '--permitir-remoto')
+        self.assertEqual(r['codigo_saida'], 4)
+        self.assertEqual(r['tentativas'][0]['motivo_codigo'], 'cota_insuficiente')
+        self.assertIn('esgotada (0%)', r['tentativas'][0]['motivo'])
         self.assertFalse((self.pasta / 'agy.log').exists())
 
     def test_falta_de_confianca_bloqueia(self):

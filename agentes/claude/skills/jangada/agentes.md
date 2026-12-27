@@ -864,11 +864,13 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   testar a árvore com `pstree`, use `-l`; sem ele a linha é cortada e o agy
   some do texto.
 - Desde 03/12/2026 o coordenador agy usa `gemini-4-hydrogen-high` e confere
-  as janelas ativas `gemini-weekly` e `gemini-5h` (ids exatos, pelo menos 20%,
+  as janelas ativas `gemini-weekly` e `gemini-5h` (ids exatos, fração válida maior que 0 e até 1,
   `disabled: true` não conta); `3p` e outros grupos não decidem. Registro agy
   com `modelo: gemini-4-argon-high` continua válido na leitura e a retomada
   regrava o Hydrogen. O ciclo só com agy e coordenação Hydrogen foi testado em
   27/12/2026, nos limites de `docs/provedor-unico.md`.
+- O apoio agy exige cota positiva; `JANGADA_DELEGAR_COTA_MIN` tem padrão 0%
+  e preserva a reserva de quem definir a variável. Com pouca cota, o agy pode parar no meio da tarefa.
 - **Troca de catálogo do agy quebra o coordenador em silêncio**: em 02/12/2026
   o `gemini-4-argon-high` saiu do `agy models` e o grupo `gemini-argon-wtu`
   saiu do `/usage`. O coordenador agy, com modelo e grupo fixos, passou a

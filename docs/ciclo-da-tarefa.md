@@ -76,10 +76,11 @@ O catálogo precisa informar esse identificador no início da linha, sozinho ou
 seguido de tabulação e nome legível (formato do agy 1.4.11). Saída desconhecida
 ou consulta sem sucesso recusa antes de alterar a atuação. O Hydrogen usa o
 grupo `gemini` do `/usage`, o mesmo do apoio: as janelas ativas `gemini-weekly`
-e `gemini-5h` precisam ter cota válida, de 0 a 1, de pelo menos 20%. Janela com
+e `gemini-5h` precisam ter cota válida, maior que 0 e até 1. Janela com
 `disabled: true` não conta, como no `jangada-delegar`; o grupo `3p` e os demais
 não entram. Sem nenhuma janela ativa do grupo, a cota é desconhecida. Cota
-desconhecida, inválida ou insuficiente recusa sem créditos nem outro modelo. Isso confere disponibilidade declarada,
+desconhecida, inválida ou zerada recusa sem créditos nem outro modelo.
+Com pouca cota, o agy pode parar no meio da tarefa. Isso confere disponibilidade declarada,
 não comprova a execução do modelo. Erro posterior do cliente permanece no painel.
 A função `coordenador` do registro é separada de `principal`, que desde
 14/12/2026 o agy também declara: veja [autor agy](#autor-agy).

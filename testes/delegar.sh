@@ -205,7 +205,7 @@ delegar() {
   rm -f "$tmp/falso/agy.args" "$tmp/falso/agy.settings.json"
   touch "$tmp/inicio-delegacao"
   (cd "$tmp/projeto${SUBPASTA:+/$SUBPASTA}" && executar "$tmp" env -u JANGADA_DELEGAR -u JANGADA_DELEGAR_MODELOS -u JANGADA_ISOLADO -u XDG_CACHE_HOME -u XDG_STATE_HOME -u XDG_CONFIG_HOME \
-    -u JANGADA_DELEGAR_ROTEAMENTO_ID -u JANGADA_DELEGAR_TENTATIVAS -u JANGADA_DELEGAR_CHAMADAS_RESTANTES \
+    -u JANGADA_DELEGAR_ROTEAMENTO_ID -u JANGADA_DELEGAR_TENTATIVAS -u JANGADA_DELEGAR_CHAMADAS_RESTANTES -u JANGADA_DELEGAR_COTA_MIN \
     HOME="$tmp/home" PATH="$tmp/bin:$PATH" JANGADA_CORE_PATH="$repo_jangada" FALSO_DIR="$tmp/falso" \
     FALSO_COTA="${COTA:-0.9}" FALSO_RESPOSTA="${RESPOSTA-relatorio em a.sh:1}" \
     FALSO_CODIGO="${CODIGO:-0}" FALSO_NEGADO="${NEGADO:-}" FALSO_LOG="${LOG:-}" FALSO_USAGE_FALHA="${USAGE_FALHA:-0}" \
@@ -219,6 +219,7 @@ delegar() {
     ${NAO_RECONHECIDO:+FALSO_NAO_RECONHECIDO="$NAO_RECONHECIDO"} \
     ${ERRO_TEXTO:+FALSO_ERRO_TEXTO="$ERRO_TEXTO"} \
     ${MODELOS:+JANGADA_DELEGAR_MODELOS="$MODELOS"} \
+    ${MINIMO:+JANGADA_DELEGAR_COTA_MIN="$MINIMO"} \
     ${DELEGAR:+JANGADA_DELEGAR=$DELEGAR} \
     ${AGENTE:+JANGADA_AGENTE=$AGENTE} \
     ${CHAMADAS_MAX:+JANGADA_DELEGAR_CHAMADAS_MAX=$CHAMADAS_MAX} \
@@ -276,22 +277,38 @@ conferir "caso 2: linha com os campos" jqok -e 'select(.papel == "verificador")
     and .conversa == "c1" and .pasta != "" and (.segundos | type) == "number"' "$reg"
 
 
+for caso_cota in '0.19 19' '0.004 0.4' '0.000001 0.01'; do
+  read -r cota_baixa percentual_esperado <<<"$caso_cota"
+  rm -f "$tmp/home/.cache/jangada/agy-usage.json"
+  COTA="$cota_baixa" delegar --permitir-remoto explorador "leia" --json
+  conferir "cota $cota_baixa: padrão atende" [ "$(codigo)" = 0 ]
+  conferir "cota $cota_baixa: registra percentual positivo com duas casas" jqok -e \
+    --argjson esperado "$percentual_esperado" \
+    '.cota_antes == $esperado and .cota_depois == $esperado and .recusa == false' "$tmp/saida"
+done
 rm -f "$tmp/home/.cache/jangada/agy-usage.json"
-COTA=0.15 delegar --permitir-remoto explorador "leia"
+MINIMO=29 COTA=0.29 delegar --permitir-remoto explorador "leia" --json
+conferir "cota 0.29: atende com reserva de 29%" [ "$(codigo)" = 0 ]
+conferir "cota 0.29: registra 29% antes e depois" jqok -e \
+  '.cota_antes == 29 and .cota_depois == 29 and .recusa == false' "$tmp/saida"
+rm -f "$tmp/home/.cache/jangada/agy-usage.json"
+MINIMO=20 COTA=0.15 delegar --permitir-remoto explorador "leia"
 conferir "caso 3: cota baixa recusa com código 4" [ "$(codigo)" = 4 ]
 conferir "caso 3: agy não é chamado" test ! -e "$tmp/falso/agy.args"
 conferir "caso 3: diz a cota" grep -q "15%" "$tmp/erro"
+conferir "caso 3: diz a reserva escolhida" grep -q "abaixo de 20%" "$tmp/erro"
 conferir "caso 3: informa bloqueio do apoio" grep -q "Delegação bloqueada" "$tmp/saida"
 conferir "caso 3: recusa registrada com o motivo" \
   jqok -se 'last | .recusa and .codigo_saida == 4 and (.motivo | test("15"))' "$reg"
 
 # A cota semanal zerada recusa mesmo com a de 5 horas cheia.
 rm -f "$tmp/home/.cache/jangada/agy-usage.json"
-SEMANAL=0 COTA=0.99 delegar --permitir-remoto explorador "leia"
+MINIMO=0 SEMANAL=0 COTA=0.99 delegar --permitir-remoto explorador "leia"
 conferir "caso 3b: cota semanal zerada recusa" [ "$(codigo)" = 4 ]
 conferir "caso 3b: agy não é chamado" test ! -e "$tmp/falso/agy.args"
 conferir "caso 3b: motivo é a cota" \
   jqok -se 'last | .motivo_codigo == "cota_insuficiente" and .cota_antes == 0' "$reg"
+conferir "caso 3b: mensagem de cota esgotada" grep -q 'esgotada (0%)' "$tmp/erro"
 
 # Sem cota no Gemini, o modelo seguinte da lista atende pelo outro grupo.
 rm -f "$tmp/home/.cache/jangada/agy-usage.json"
@@ -379,6 +396,12 @@ limpar_contas
 ISOLADO=1 MODELOS=gemini-4-argon-high delegar --permitir-remoto explorador "mapeie" --conta conta1 --json
 conferir "contas: --conta com o grupo antigo no /usage usa o saldo gemini dela" jqok -e \
   '.codigo_saida == 0 and .conta == "conta1" and .cota_antes == 50' "$tmp/saida"
+
+limpar_contas; uso_conta conta1 0; uso_conta conta2 0.004
+ISOLADO=1 MODELOS=gemini-4-neon-high delegar --permitir-remoto explorador "mapeie" --json
+conferir "contas: cota positiva baixa atende em outra conta" jqok -e \
+  '.codigo_saida == 0 and .conta == "conta2" and .cota_antes == 0.4 and .chamadas_executor == 1' "$tmp/saida"
+limpar_contas; uso_conta conta1 0.5 0.6; uso_conta conta2 0.9
 
 # Catálogo: argon opcional e ignorado; quando presente, booleano.
 conferir "catálogo com argon booleano é lido, com a terceira coluna" test \
@@ -480,7 +503,7 @@ conferir "catálogo: --conta fixa consulta só a conta pedida" \
 limpar_contas; limpar_catalogo; uso_conta conta1 0.9; uso_conta conta2 0.1
 catalogo_modelos models-conta1.txt gemini-4-hydrogen-high
 catalogo_modelos models-conta2.txt gemini-4-neon-high
-ISOLADO=1 MODELOS=gemini-4-neon-high delegar --permitir-remoto explorador "mapeie" --json
+MINIMO=20 ISOLADO=1 MODELOS=gemini-4-neon-high delegar --permitir-remoto explorador "mapeie" --json
 conferir "catálogo: conta sem o modelo e outra sem cota recusa pela cota" jqok -e \
   '.codigo_saida == 4 and .motivo_codigo == "cota_insuficiente"' "$tmp/saida"
 
@@ -636,13 +659,13 @@ conferir "catálogo padrão: prazo de 30 s" grep -qE '(^| )30 .*agy models$' "$t
 # Precedência: vale o primeiro motivo registrado.
 limpar_catalogo
 catalogo_modelos models.txt claude-sonnet-5-5-high
-ISOLADO=1 TERCEIROS=0.1 MODELOS="claude-sonnet-5-5-high gemini-4-neon-high" \
+MINIMO=20 ISOLADO=1 TERCEIROS=0.1 MODELOS="claude-sonnet-5-5-high gemini-4-neon-high" \
   delegar --permitir-remoto explorador "mapeie" --json
 conferir "catálogo padrão: cota antes do catálogo vale a cota" jqok -e \
   '.codigo_saida == 4 and .motivo_codigo == "cota_insuficiente"' "$tmp/saida"
 limpar_catalogo
 catalogo_modelos models.txt claude-sonnet-5-5-high
-ISOLADO=1 TERCEIROS=0.1 MODELOS="gemini-4-neon-high claude-sonnet-5-5-high" \
+MINIMO=20 ISOLADO=1 TERCEIROS=0.1 MODELOS="gemini-4-neon-high claude-sonnet-5-5-high" \
   delegar --permitir-remoto explorador "mapeie" --json
 conferir "catálogo padrão: catálogo antes da cota vale o catálogo" jqok -e \
   '.codigo_saida == 4 and .motivo_codigo == "modelo_fora_do_catalogo"' "$tmp/saida"
@@ -1489,7 +1512,7 @@ for capacidade_padrao in leitura_documental resumo_curto analise_documental; do
   conferir "padrão $capacidade_padrao: sem autorização bloqueia" jqok -e \
     '.motivo_codigo == "sem_executor" and .tentativas[0].motivo_codigo == "destino_proibido"' "$tmp/saida"
   rm -f "$cache_cota"
-  COTA=0.1 delegar leitor "compare" --capacidade "$capacidade_padrao" --permitir-remoto --json \
+  MINIMO=20 COTA=0.1 delegar leitor "compare" --capacidade "$capacidade_padrao" --permitir-remoto --json \
     --arquivos "$tmp/projeto/doc1.txt"
   conferir "padrão $capacidade_padrao: cota baixa sem alternativa local" jqok -e \
     '.motivo_codigo == "sem_executor" and (.tentativas | length) == 1
@@ -1539,7 +1562,7 @@ conferir "capacidade: agy normal" jqok -e '.destino == "agy" and .verificacao ==
 conferir "capacidade: agy recebe fonte explícita" grep -qx "$tmp/projeto/doc1.txt" "$tmp/falso/agy.args"
 
 rm -f "$cache_cota"
-COTA=0.1 OLLAMA_URL="http://127.0.0.1:$porta_ollama" delegar leitor "compare" \
+MINIMO=20 COTA=0.1 OLLAMA_URL="http://127.0.0.1:$porta_ollama" delegar leitor "compare" \
   --capacidade analise_documental --conta principal --permitir-remoto --json --arquivos "$tmp/projeto/doc1.txt"
 conferir "capacidade: cota baixa troca agy por local" jqok -e \
   '.destino == "local" and (.tentativas | length) == 2

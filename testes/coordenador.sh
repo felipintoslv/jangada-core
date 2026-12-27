@@ -1307,18 +1307,28 @@ rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
 conferir "Hydrogen: id parecido ou só no nome legível recusa" test "$?" = 1
 conferir "Hydrogen: id parecido não cria registro" test ! -e "$reg/hydrogen--coordenador.json"
 rm "$tmp/agy.catalogo"
-for cota_invalida in 0.19 -1 1.1 nan; do
-  printf '%s' "$cota_invalida" >"$tmp/agy.cota"
-  rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
-  conferir "Hydrogen: cota $cota_invalida recusa" test "$?" = 1
-  conferir "Hydrogen: cota $cota_invalida não cria registro" test ! -e "$reg/hydrogen--coordenador.json"
+for janela in cota cota5h; do
+  for cota_valida in 0.19 0.004; do
+    printf '%s' "$cota_valida" >"$tmp/agy.$janela"
+    projeto_cota="cota-$janela-${cota_valida//./}"
+    mkdir -p "$tmp/$projeto_cota"
+    rodar "$repo_jangada/bin/jangada-coordenador" --projeto "$tmp/$projeto_cota" --provedor agy >"$tmp/saida" 2>&1
+    conferir "Hydrogen: $janela com $cota_valida abre" test "$?" = 0
+    conferir "Hydrogen: $janela com $cota_valida cria registro" test -f "$reg/$projeto_cota--coordenador.json"
+    conferir "Hydrogen: $janela com $cota_valida cria sessão" tm has-session -t "=$projeto_cota--coordenador"
+    tm kill-session -t "=$projeto_cota--coordenador"
+  done
+  for cota_invalida in 0 -1 1.1 nan; do
+    printf '%s' "$cota_invalida" >"$tmp/agy.$janela"
+    rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
+    conferir "Hydrogen: $janela com $cota_invalida recusa" test "$?" = 1
+    conferir "Hydrogen: $janela com $cota_invalida não cria registro" test ! -e "$reg/hydrogen--coordenador.json"
+    conferir "Hydrogen: $janela com $cota_invalida não abre sessão" \
+      bash -c '! "$@" has-session -t =hydrogen--coordenador 2>/dev/null' _ env TMUX_TMPDIR="$sock" tmux -L jangada
+    conferir "Hydrogen: $janela com $cota_invalida explica bloqueio" grep -q 'zerada, desconhecida ou inválida' "$tmp/saida"
+  done
+  rm "$tmp/agy.$janela"
 done
-rm "$tmp/agy.cota"
-printf '0.19' >"$tmp/agy.cota5h"
-rodar "${cmd_hydrogen[@]}" >"$tmp/saida" 2>&1
-conferir "Hydrogen: gemini-5h abaixo de 20% recusa" test "$?" = 1
-conferir "Hydrogen: gemini-5h abaixo de 20% não cria registro" test ! -e "$reg/hydrogen--coordenador.json"
-rm "$tmp/agy.cota5h"
 # Sem janela ativa do grupo gemini a cota é desconhecida: 3p, o Argon antigo
 # e janelas desligadas não decidem.
 for uso_invalido in '{' '{}' \

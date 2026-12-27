@@ -309,7 +309,7 @@ flowchart TD
     D -- não --> R
     D -- sim --> E{papel instalado no agy?}
     E -- não --> R
-    E -- sim --> F{algum modelo da lista com cota<br>acima de JANGADA_DELEGAR_COTA_MIN?}
+    E -- sim --> F{algum modelo da lista com cota positiva<br>e reserva configurada atendida?}
     F -- não --> R
     F -- sim --> G[timeout agy -p --agent PAPEL<br>--sandbox --output-format json]
     G -- cota esgotada --> F
@@ -372,8 +372,11 @@ flowchart TD
   (padrão `gemini-4-neon-high gemini-4-hydrogen-high claude-sonnet-5-5-high`).
   Cada nome segue o formato do `--modelo` (`^[a-z0-9][a-z0-9.-]+$`); fora
   dele, recusa com `entrada_invalida`.
-  O modelo com cota desconhecida ou abaixo de `JANGADA_DELEGAR_COTA_MIN`
-  (20%) é pulado. Se o agy responder que a cota acabou, o comando tenta o
+  O modelo com cota desconhecida, zerada ou abaixo de `JANGADA_DELEGAR_COTA_MIN`
+  (padrão 0%) é pulado. Quem define a variável mantém a reserva escolhida.
+  Qualquer fração positiva atende ao padrão, inclusive 0,4%.
+  Com pouca cota, o agy pode parar no meio da tarefa.
+  Se o agy responder que a cota acabou, o comando tenta o
   seguinte. Sem nenhum modelo atendido, recusa com o motivo do primeiro.
 - Antes de chamar um modelo, o comando confere se ele está no catálogo da
   conta (`agy models`, rodado como a chamada e com a mesma conta, com prazo de

@@ -215,6 +215,27 @@ class Disponibilidade(unittest.TestCase):
         self.assertEqual([p['status'] for p in self.saude.listar()], ['AVAILABLE', 'AVAILABLE'])
         self.assertEqual(self.saude.listar()[0]['cota'], 50)
 
+    def test_cota_positiva_padrao_e_reserva_escolhida_em_todas_as_entradas(self):
+        casos = ((None, 19, 'AVAILABLE'), (None, .4, 'AVAILABLE'),
+                 (None, .0001, 'AVAILABLE'), (None, 0, 'QUOTA_EXHAUSTED'),
+                 ('0', 0, 'QUOTA_EXHAUSTED'), ('20', .4, 'QUOTA_LOW'),
+                 ('20', 19, 'QUOTA_LOW'), ('20', 20, 'AVAILABLE'))
+        for reserva, cota, esperado in casos:
+            with self.subTest(reserva=reserva, cota=cota), patch.dict(os.environ):
+                os.environ.pop('JANGADA_DELEGAR_COTA_MIN', None)
+                if reserva is not None:
+                    os.environ['JANGADA_DELEGAR_COTA_MIN'] = reserva
+                self.saude.observar('agy', 'AVAILABLE', 'cota conferida', cota=cota)
+                self.assertEqual(self.saude.listar()[0]['status'], esperado)
+                self.saude.registrar_delegacao({'destino': 'agy', 'cota_depois': cota}, 0)
+                self.assertEqual(self.saude.listar()[0]['status'], esperado)
+                self.cache.write_text(json.dumps(self.dados_cota(cota / 100)))
+                with patch('saude.consultar_uso') as nuvem, \
+                        patch('saude.urllib.request.urlopen', side_effect=OSError()):
+                    self.saude.atualizar()
+                    nuvem.assert_not_called()
+                self.assertEqual(self.saude.listar()[0]['status'], esperado)
+
     def test_cota_semanal_zerada_e_grupo_de_terceiros(self):
         gemini = {'buckets': [{'id': 'gemini-weekly', 'remaining_fraction': 0},
                               {'id': 'gemini-5h', 'disabled': True, 'remaining_fraction': 0.99}]}
@@ -281,7 +302,8 @@ class Disponibilidade(unittest.TestCase):
                 self.assertNotIn('JANGADA_SESSAO', kwargs['env'])
         self.assertEqual(self.saude.listar()[0]['cota'], 60)
 
-    def test_cota_baixa_impede_retomada(self):
+    @patch.dict(os.environ, JANGADA_DELEGAR_COTA_MIN='20')
+    def test_reserva_escolhida_impede_retomada_com_cota_baixa(self):
         self.aguardar(permitir_remoto=True)
         self.saude.observar('agy', 'AVAILABLE', 'cota conferida', cota=10)
         self.assertEqual(self.saude.listar()[0]['status'], 'QUOTA_LOW')
