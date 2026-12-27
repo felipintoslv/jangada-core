@@ -455,7 +455,8 @@ else:
         self.commit(self.raiz)
         antes = self.retrato()
         self.rodar()
-        self.recusa(antes, 'a base main andou; faça o rebase na sessão e peça nova revisão')
+        self.recusa(antes, 'a base main andou; faça o rebase na sessão e depois rode fora do isolamento:')
+        self.assertIn(b'JANGADA_SESSAO=app--t jangada-validar --base main', self.saida.stdout + self.saida.stderr)
         self.assertNotIn(b'--forcar', self.saida.stdout + self.saida.stderr)
         self.assertFalse((self.home / 'chamadas').exists())
 

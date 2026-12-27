@@ -231,7 +231,9 @@ recusa antes de ler o estado da árvore e de novo sob a trava. Erro de leitura
 é recusa. O modo comum conserva suas conferências anteriores.
 
 Base que andou ou cabeça que mudou recusa sem reescrever o ramo. Faça o rebase
-na sessão e peça nova revisão com `jangada-validar`, sem `--forcar`.
+na sessão e peça nova revisão. Dentro dela, rode `jangada-validar` sem opções.
+Fora do isolamento, use `JANGADA_SESSAO=SESSAO jangada-validar --base BASE PASTA`,
+sem `--forcar`.
 Uma recusa anterior ao avanço mantém base, árvore, ramo e marca. A trava
 não impede Git externo; a janela entre a última conferência e o avanço tem
 os mesmos limites da [integração comum](ciclo-da-tarefa.md#fim-da-sessão).

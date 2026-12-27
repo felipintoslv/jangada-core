@@ -729,7 +729,7 @@ if ((integrar)); then
     exit 0
   fi
   if ! espelho_git merge-base --is-ancestor "$ponta_base" "$cabeca"; then
-    ((!unico)) || negar "a base $base andou; faça o rebase na sessão e peça nova revisão com jangada-validar --base $base $worktree"
+    ((!unico)) || negar "a base $base andou; faça o rebase na sessão e depois rode fora do isolamento: JANGADA_SESSAO=$s jangada-validar --base $base $worktree"
     [[ -n "$worktree" && -d "$worktree" ]] || negar "a base $base andou e não há worktree para o rebase de $ramo"
     [[ "$(jangada_git_seguro -C "$worktree" symbolic-ref -q HEAD || true)" == "refs/heads/$ramo" ]] \
       || negar "a base $base andou e o worktree $worktree não está em $ramo"
