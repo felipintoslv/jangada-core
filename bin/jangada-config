@@ -60,6 +60,8 @@ JANGADA_LOCAL_KEEP_ALIVE="${JANGADA_LOCAL_KEEP_ALIVE:-2m}"
 JANGADA_LOCAL_ESPERA="${JANGADA_LOCAL_ESPERA:-30}"
 JANGADA_OLLAMA_URL="${JANGADA_OLLAMA_URL:-http://localhost:11434}"
 JANGADA_LOCAL_FATIAS_MAX="${JANGADA_LOCAL_FATIAS_MAX:-5}"
+# Só a configuração do dono escolhe o prazo; o ambiente do agente não conta.
+JANGADA_GIT_PRAZO=600
 
 if [[ -f "$JANGADA_CONFIG/jangada.conf" ]]; then
   # Lê só linhas CHAVE=valor com chaves JANGADA_*, sem executar o arquivo.
@@ -71,6 +73,7 @@ if [[ -f "$JANGADA_CONFIG/jangada.conf" ]]; then
   done < <(sed -e 's/^[[:space:]]*#.*//' -e 's/[[:space:]]*$//' "$JANGADA_CONFIG/jangada.conf")
   unset _chave _valor
 fi
+[[ "$JANGADA_GIT_PRAZO" =~ ^[1-9][0-9]{0,8}$ ]] || JANGADA_GIT_PRAZO=600
 if [[ -z "$JANGADA_REPO" && -d "$JANGADA_PROJETOS/jangada/.git" ]]; then
   JANGADA_REPO="$JANGADA_PROJETOS/jangada"
 fi
@@ -608,11 +611,80 @@ jangada_registrar_evento() {
 _jangada_git_blindagem=(core.fsmonitor=false core.hooksPath=/dev/null core.sshCommand=ssh
   core.pager=cat safe.bareRepository=explicit core.commitGraph=false)
 _jangada_git_sem_grafts=/dev/null/grafts
-jangada_git_seguro() {
+jangada_git_do_dono() {
   local c args=()
   local -x GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE="$_jangada_git_sem_grafts"
   for c in "${_jangada_git_blindagem[@]}"; do args+=(-c "$c"); done
   git "${args[@]}" "$@"
+}
+
+_jangada_git_limitar_memoria() {
+  local limite
+  limite="$(ulimit -d)"
+  if [[ "$limite" == unlimited ]] || ((limite > 4194304)); then limite=4194304; fi
+  ulimit -d "$limite"
+}
+
+# Consulta: 60 s. Operação que percorre arquivos ou transfere objetos: prazo
+# do dono. O grupo do timeout inclui upload-pack, filtros e seus descendentes.
+# --pasta-mensagem identifica a origem sem fazer o Git descobrir repositório ali.
+jangada_git_seguro() (
+  local pasta="$PWD" mensagem="" comando="" prazo=60 pid="" rc=0 argumento pular=0 c args=()
+  if [[ "${1:-}" == --pasta-mensagem ]]; then mensagem="$2"; shift 2; fi
+  local -x GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE="$_jangada_git_sem_grafts"
+  for c in "${_jangada_git_blindagem[@]}"; do args+=(-c "$c"); done
+  for argumento in "$@"; do
+    if [[ -n "$pular" && "$pular" != 0 ]]; then
+      [[ "$pular" != pasta ]] || pasta="$argumento"
+      pular=0
+      continue
+    fi
+    case "$argumento" in
+      -C) pular=pasta ;;
+      -c|--git-dir|--work-tree|--config-env) pular=valor ;;
+      -*) ;;
+      *) comando="$argumento"; break ;;
+    esac
+  done
+  case "$comando" in
+    status|add|fetch|*pack*|rebase|read-tree) prazo="$JANGADA_GIT_PRAZO" ;;
+  esac
+  [[ -z "$mensagem" ]] || pasta="$mensagem"
+  _jangada_git_limitar_memoria || { echo "jangada: não foi possível limitar a memória do git em $pasta" >&2; exit 1; }
+  # O shell que espera o timeout pode receber o sinal sem que o novo grupo o
+  # receba. A espera seguinte recolhe o filho antes de liberar as travas.
+  trap 'trap "" HUP INT TERM; kill -TERM "$pid" 2>/dev/null || :;
+    wait "$pid" 2>/dev/null || :; kill -KILL -- "-$pid" 2>/dev/null || :; exit 129' HUP
+  trap 'trap "" HUP INT TERM; kill -TERM "$pid" 2>/dev/null || :;
+    wait "$pid" 2>/dev/null || :; kill -KILL -- "-$pid" 2>/dev/null || :; exit 130' INT
+  trap 'trap "" HUP INT TERM; kill -TERM "$pid" 2>/dev/null || :;
+    wait "$pid" 2>/dev/null || :; kill -KILL -- "-$pid" 2>/dev/null || :; exit 143' TERM
+  timeout --kill-after=2 "$prazo" git "${args[@]}" "$@" <&0 &
+  pid=$!
+  wait "$pid" || rc=$?
+  kill -KILL -- "-$pid" 2>/dev/null || :
+  trap - HUP INT TERM
+  case "$rc" in
+    124|137) printf 'jangada: prazo do git vencido em %q (%s s); operação recusada\n' "$pasta" "$prazo" >&2 ;;
+    129|130|143) printf 'jangada: o git foi interrompido em %q; operação recusada\n' "$pasta" >&2 ;;
+  esac
+  exit "$rc"
+)
+
+# Substitui o descarte de erros só nas consultas que toleram ausência.
+jangada_git_consulta() (
+  local saida erro rc=0
+  _jangada_git_limitar_memoria || exit 1
+  exec {saida}>&1
+  erro="$(jangada_git_seguro "$@" 2>&1 >&"$saida")" || rc=$?
+  exec {saida}>&-
+  if jangada_git_interrompido "$rc" && [[ -n "$erro" ]]; then printf '%s\n' "$erro" >&2; fi
+  exit "$rc"
+)
+
+# Ausência de ref pode ser opcional; prazo e interrupção nunca são ausência.
+jangada_git_interrompido() {
+  case "$1" in 124|137|129|130|143) return 0 ;; *) return 1 ;; esac
 }
 
 # Para o --upload-pack do fetch: o git limpa do ambiente do outro lado as
@@ -790,9 +862,12 @@ sair("", 0)' "$1" 2>/dev/null)" || rc=1
 # no segundo argumento, confere só o dono e não procura links.
 # shellcheck disable=SC2034 # as JANGADA_GIT_* são lidas por quem carrega este arquivo
 jangada_git_da_pasta() {
-  local pasta raiz ponto saida gitdir comum alvo pai destino ramo="" dono=0 arvores
+  local pasta raiz ponto saida gitdir comum alvo pai destino ramo="" dono=0 arvores rc=0 mensagem_git=()
+  local executor_git=jangada_git_consulta
+  [[ "${3:-}" != dono ]] || executor_git=jangada_git_do_dono
   JANGADA_GIT_RAIZ=""; JANGADA_GIT_DIR=""; JANGADA_GIT_COMUM=""; JANGADA_GIT_RAMO=""; JANGADA_GIT_MOTIVO=""
   pasta="$(realpath -e -- "$1" 2>/dev/null)" || { JANGADA_GIT_MOTIVO="pasta não encontrada: $1"; return 1; }
+  [[ "${3:-}" == dono ]] || mensagem_git=(--pasta-mensagem "$pasta")
   raiz="$pasta"
   while ponto="${raiz%/}/.git"; [[ ! -e "$ponto" && ! -L "$ponto" ]]; do
     [[ "$raiz" != / ]] || return 0
@@ -810,7 +885,14 @@ jangada_git_da_pasta() {
     return 1
   fi
   saida="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
-    jangada_git_seguro -C "$pasta" rev-parse --path-format=absolute --absolute-git-dir --git-common-dir 2>/dev/null)" || return 0
+    "$executor_git" -C "$pasta" rev-parse --path-format=absolute --absolute-git-dir --git-common-dir)" || rc=$?
+  if ((rc)); then
+    if jangada_git_interrompido "$rc"; then
+      _jangada_git_recusa "$pasta" "a leitura do git não terminou (código $rc)"
+      return 1
+    fi
+    return 0
+  fi
   gitdir="$(realpath -e -- "${saida%%$'\n'*}" 2>/dev/null)" && comum="$(realpath -e -- "${saida#*$'\n'}" 2>/dev/null)" \
     && [[ "$gitdir$comum" != *[[:cntrl:]]* ]] \
     || { _jangada_git_recusa "$pasta" "$ponto leva a um caminho inválido: $saida"; return 1; }
@@ -829,9 +911,18 @@ jangada_git_da_pasta() {
   elif [[ -f "$ponto" && "$gitdir" == "$comum" && "$gitdir" != "${raiz%/}"/* ]]; then
     # Submódulo: o core.worktree do destino é a raiz. O sparse-checkout liga
     # extensions.worktreeConfig e muda essa chave para o config.worktree.
-    alvo="$(git -C / config --file "$comum/config" --get core.worktree 2>/dev/null)" \
-      || { [[ "$(git -C / config --file "$comum/config" --type=bool --get extensions.worktreeConfig 2>/dev/null)" == true ]] \
-           && alvo="$(git -C / config --file "$comum/config.worktree" --get core.worktree 2>/dev/null)"; } || alvo=""
+    alvo="$("$executor_git" "${mensagem_git[@]}" -C / config --file "$comum/config" --get core.worktree)" || {
+      rc=$?; jangada_git_interrompido "$rc" && return 1
+      saida="$("$executor_git" "${mensagem_git[@]}" -C / config --file "$comum/config" --type=bool --get extensions.worktreeConfig)" || {
+        rc=$?; jangada_git_interrompido "$rc" && return 1; saida=""
+      }
+      alvo=""
+      if [[ "$saida" == true ]]; then
+        alvo="$("$executor_git" "${mensagem_git[@]}" -C / config --file "$comum/config.worktree" --get core.worktree)" || {
+          rc=$?; jangada_git_interrompido "$rc" && return 1; alvo=""
+        }
+      fi
+    }
     if [[ -n "$alvo" ]]; then
       [[ "$alvo" == /* ]] || alvo="$comum/$alvo"
       [[ "$(realpath -e -- "$alvo" 2>/dev/null)" != "$raiz" ]] || dono=1
@@ -876,7 +967,9 @@ jangada_git_da_pasta() {
   fi
   if [[ "$gitdir" != "$comum" ]]; then
     ramo="$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR
-      jangada_git_seguro -C / --git-dir="$gitdir" symbolic-ref -q HEAD 2>/dev/null)" || ramo=""
+      "$executor_git" "${mensagem_git[@]}" -C / --git-dir="$gitdir" symbolic-ref -q HEAD)" || {
+        rc=$?; jangada_git_interrompido "$rc" && return 1; ramo=""
+      }
     [[ "$ramo" == refs/heads/* ]] || ramo=""
   fi
   JANGADA_GIT_RAIZ="$raiz"; JANGADA_GIT_DIR="$gitdir"; JANGADA_GIT_COMUM="$comum"; JANGADA_GIT_RAMO="$ramo"
@@ -891,15 +984,18 @@ _jangada_git_recusa() {
 # Imprime, separados por nulo, os arquivos de PASTA marcados assume-unchanged ou
 # skip-worktree no índice, que o git dá por iguais sem olhar. Com "ausentes",
 # só os que o sparse-checkout deixou fora da pasta; sem ele, todos os outros.
-jangada_indice_marcas() {
-  local pasta="$1" quais="${2:-}" linha arq esparso fora_do_cone
-  esparso="$(jangada_git_seguro -C "$pasta" config --type=bool --get core.sparseCheckout 2>/dev/null || true)"
+jangada_indice_marcas() (
+  set -o pipefail
+  local pasta="$1" quais="${2:-}" linha arq esparso fora_do_cone rc=0
+  esparso="$(jangada_git_consulta -C "$pasta" config --type=bool --get core.sparseCheckout)" || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
+  jangada_git_seguro -C "$pasta" ls-files -v -z | awk -v RS='\0' -v ORS='\0' '/^[a-zS] /' |
   while IFS= read -r -d '' linha; do
     arq="${linha#* }"; fora_do_cone=""
     [[ "$esparso" != true || "${linha:0:1}" != [Ss] || -e "$pasta/$arq" || -L "$pasta/$arq" ]] || fora_do_cone=ausentes
     [[ "$fora_do_cone" != "$quais" ]] || printf '%s\0' "$arq"
-  done < <(jangada_git_seguro -C "$pasta" ls-files -v -z | awk -v RS='\0' -v ORS='\0' '/^[a-zS] /')
-}
+  done
+)
 
 # git sobre os arquivos de PASTA, com o índice de TMP e os objetos de OBJETOS, sem
 # os de PASTA. As opções que fariam o git confiar no índice em vez do arquivo
@@ -907,8 +1003,13 @@ jangada_indice_marcas() {
 # arquivo vira blob. Sem o sparse-checkout, o add não pula arquivo fora do cone.
 # Uso: jangada_git_refeito PASTA TMP OBJETOS COMANDO...
 jangada_git_refeito() {
+  local executor_git=jangada_git_seguro
+  if [[ "${4:-}" == --consulta ]]; then
+    executor_git=jangada_git_consulta
+    set -- "${@:1:3}" "${@:5}"
+  fi
   GIT_INDEX_FILE="$2/indice" GIT_OBJECT_DIRECTORY="$3" GIT_ALTERNATE_OBJECT_DIRECTORIES='' \
-    jangada_git_seguro -C "$1" -c core.sparseCheckout=false -c core.splitIndex=false -c core.untrackedCache=false \
+    "$executor_git" -C "$1" -c core.sparseCheckout=false -c core.splitIndex=false -c core.untrackedCache=false \
     -c core.ignoreStat=false -c core.trustctime=true -c core.checkStat=default "${@:4}"
 }
 
@@ -916,8 +1017,10 @@ jangada_git_refeito() {
 # unpack-objects recalcula cada hash: um objeto trocado chega com outro nome, e
 # quem precisar do nome pedido falha.
 _jangada_levar_objetos() {
+  local -
+  set -o pipefail
   local nomes
-  nomes="$(jangada_git_seguro -C "$1" cat-file --batch-check='%(objectname) %(objecttype)' | awk '$2 ~ /^(blob|tree|commit)$/ { print $1 }')"
+  nomes="$(jangada_git_seguro -C "$1" cat-file --batch-check='%(objectname) %(objecttype)' | awk '$2 ~ /^(blob|tree|commit)$/ { print $1 }')" || return 1
   [[ -n "$nomes" ]] || return 0
   jangada_git_seguro -C "$1" pack-objects -q --stdout <<<"$nomes" | jangada_git_refeito "$1" "$2" "$3" unpack-objects -q
 }
@@ -937,7 +1040,9 @@ _jangada_levar_objetos() {
 # OBJETOS, vale TMP/objetos, com o commit, as árvores e os links de CABECA.
 # Uso: jangada_indice_refazer PASTA TMP CABECA [OBJETOS]
 jangada_indice_refazer() {
-  local pasta="$1" tmp="$2" cabeca="$3" objetos="${4:-}" dados arq modo modo_novo blob tipo
+  local -
+  set -o pipefail
+  local pasta="$1" tmp="$2" cabeca="$3" objetos="${4:-}" dados arq modo modo_novo blob tipo indice rc=0
   local -A unidos=()
   : >"$tmp/lista"; : >"$tmp/mudados"; : >"$tmp/iguais"
   if [[ -z "$objetos" ]]; then
@@ -948,34 +1053,42 @@ jangada_indice_refazer() {
         | _jangada_levar_objetos "$pasta" "$tmp" "$objetos" || return 1
     fi
   fi
-  if [[ -e "$(jangada_git_seguro -C "$pasta" rev-parse --path-format=absolute --git-path index)" ]]; then
+  indice="$(jangada_git_seguro -C "$pasta" rev-parse --path-format=absolute --git-path index)" || return 1
+  if [[ -e "$indice" ]]; then
+    jangada_indice_marcas "$pasta" ausentes >"$tmp/ausentes" || return 1
     jangada_git_seguro -C "$pasta" ls-files -s -z >"$tmp/lista" \
       && jangada_git_refeito "$pasta" "$tmp" "$objetos" update-index -z --index-info <"$tmp/lista" \
       && jangada_git_refeito "$pasta" "$tmp" "$objetos" update-index -z --skip-worktree --stdin \
-        < <(jangada_indice_marcas "$pasta" ausentes) || return 1
+        <"$tmp/ausentes" || return 1
   elif [[ -n "$cabeca" ]]; then
     jangada_git_refeito "$pasta" "$tmp" "$objetos" read-tree "$cabeca" || return 1
   fi
   # Além dos que não estão em CABECA, o git lê o blob do link, para comparar, e o
   # do .gitignore e do .gitattributes que o sparse-checkout deixou fora da pasta.
+  : >"$tmp/arvore"
+  [[ -z "$cabeca" ]] || jangada_git_refeito "$pasta" "$tmp" "$objetos" ls-tree -r -z \
+    --format='%(objectmode) %(objectname) 0%x09%(path)' "$cabeca" >"$tmp/arvore" || return 1
   { tr '\n\0' ' \n' <"$tmp/lista" | awk '$1 == "120000" || ($1 != "160000" && /[\t\/]\.git(ignore|attributes)$/) { print $2 }'
     [[ -z "$cabeca" ]] || LC_ALL=C comm -z -23 <(LC_ALL=C sort -z "$tmp/lista") \
-      <(jangada_git_refeito "$pasta" "$tmp" "$objetos" ls-tree -r -z --format='%(objectmode) %(objectname) 0%x09%(path)' "$cabeca" \
-        | LC_ALL=C sort -z) | tr '\n\0' ' \n' | awk '$1 != "160000" { print $2 }'
+      <(LC_ALL=C sort -z "$tmp/arvore") | tr '\n\0' ' \n' | awk '$1 != "160000" { print $2 }'
   } | sort -u | _jangada_levar_objetos "$pasta" "$tmp" "$objetos" || return 1
   # Grava os tempos de quem confere pelo conteúdo; os demais saem no diff-files.
-  jangada_git_refeito "$pasta" "$tmp" "$objetos" update-index -q --refresh >/dev/null || true
+  jangada_git_refeito "$pasta" "$tmp" "$objetos" update-index -q --refresh >/dev/null || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
+  jangada_git_refeito "$pasta" "$tmp" "$objetos" diff-files -z --no-renames >"$tmp/diferencas" || return 1
   while IFS= read -r -d '' dados && IFS= read -r -d '' arq; do
     read -r modo modo_novo blob _ tipo <<<"${dados#:}"
     [[ "$tipo" != U ]] || unidos["$arq"]=1
     [[ "$tipo" == M && "$modo" == 100* && "$modo" == "$modo_novo" && -z "${unidos["$arq"]:-}" ]] || continue
     printf '%s %s\0' "$blob" "$arq" >>"$tmp/mudados"
-  done < <(jangada_git_refeito "$pasta" "$tmp" "$objetos" diff-files -z --no-renames)
+  done <"$tmp/diferencas"
   tr '\n\0' ' \n' <"$tmp/mudados" | cut -d' ' -f1 | sort -u | _jangada_levar_objetos "$pasta" "$tmp" "$objetos" || return 1
   while IFS= read -r -d '' dados; do
     blob="${dados%% *}"; arq="${dados#* }"
-    if jangada_git_refeito "$pasta" "$tmp" "$objetos" cat-file --filters --path="$arq" "$blob" >"$tmp/blob" 2>/dev/null \
-       && cmp -s -- "$tmp/blob" "$pasta/$arq"; then
+    rc=0
+    jangada_git_refeito "$pasta" "$tmp" "$objetos" --consulta cat-file --filters --path="$arq" "$blob" >"$tmp/blob" || rc=$?
+    jangada_git_interrompido "$rc" && return "$rc"
+    if ((rc == 0)) && cmp -s -- "$tmp/blob" "$pasta/$arq"; then
       printf '%s\0' "$arq" >>"$tmp/iguais"
     fi
   done <"$tmp/mudados"
@@ -1146,17 +1259,21 @@ _jangada_agy_worktree_da_raiz() {
     jangada_alternates_regular "$linha" || return 1
   done
   for linha in "$raiz" "$worktree"; do
-    topo="$(jangada_git_seguro -C "$linha" rev-parse --show-toplevel 2>/dev/null)" || return 1
+    if [[ "$linha" == "$raiz" ]]; then
+      topo="$(jangada_git_do_dono -C "$linha" rev-parse --show-toplevel 2>/dev/null)" || return 1
+    else
+      topo="$(jangada_git_consulta -C "$linha" rev-parse --show-toplevel)" || return 1
+    fi
     [[ "$(realpath -e -- "$topo" 2>/dev/null)" == "$linha" ]] || return 1
   done
-  comum_r="$(jangada_git_seguro -C "$raiz" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
-  comum_w="$(jangada_git_seguro -C "$worktree" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  comum_r="$(jangada_git_do_dono -C "$raiz" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || return 1
+  comum_w="$(jangada_git_consulta -C "$worktree" rev-parse --path-format=absolute --git-common-dir)" || return 1
   comum_r="$(realpath -e -- "$comum_r" 2>/dev/null)" && comum_w="$(realpath -e -- "$comum_w" 2>/dev/null)" || return 1
   [[ "$comum_r" == "$comum_w" ]] || return 1
   while IFS= read -r -d '' linha; do
     [[ "$linha" == "worktree "* ]] || continue
     [[ "$(realpath -e -- "${linha#worktree }" 2>/dev/null)" == "$worktree" ]] && achou=1
-  done < <(jangada_git_seguro -C "$raiz" worktree list --porcelain -z 2>/dev/null)
+  done < <(jangada_git_do_dono -C "$raiz" worktree list --porcelain -z 2>/dev/null)
   ((achou))
 }
 
@@ -1173,14 +1290,25 @@ _jangada_agy_worktree_da_raiz() {
 # alternates é conferido antes do único git que roda no clone: devolve 2, com
 # JANGADA_GIT_MOTIVO, se ele não passa, e 1 se WORKTREE não é clone de RAIZ.
 jangada_clone_da_raiz() {
-  local raiz="$1" worktree="$2" dito
+  local raiz="$1" worktree="$2" dito topo rc=0
   _jangada_pasta_de_clone "$worktree" || return 1
   [[ -d "$worktree/.git" && ! -L "$worktree/.git" ]] || return 1
-  dito="$(git -C / config --file "$worktree/.git/config" --get jangada.raiz 2>/dev/null)" || return 1
+  dito="$(jangada_git_consulta --pasta-mensagem "$worktree" -C / config --file "$worktree/.git/config" --get jangada.raiz)" || {
+    rc=$?
+    if jangada_git_interrompido "$rc"; then
+      JANGADA_GIT_MOTIVO="a leitura de $worktree não terminou (código $rc)"
+      return 2
+    fi
+    return 1
+  }
   [[ "$(realpath -e -- "$dito" 2>/dev/null)" == "$raiz" ]] || return 1
   jangada_clone_alternates "$worktree" "$raiz" || return 2
   jangada_alternates_regular "$worktree" || { JANGADA_GIT_MOTIVO="$JANGADA_ALTERNATES_MOTIVO"; return 2; }
-  [[ "$(realpath -e -- "$(jangada_git_seguro -C "$worktree" rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null)" == "$worktree" ]]
+  topo="$(jangada_git_consulta -C "$worktree" rev-parse --show-toplevel)" || {
+    JANGADA_GIT_MOTIVO="não foi possível ler o git de $worktree"
+    return 2
+  }
+  [[ "$(realpath -e -- "$topo" 2>/dev/null)" == "$worktree" ]]
 }
 
 # Diz se PASTA (resolvida) é JANGADA_WORKTREES/REPO/NOME, nem acima nem abaixo:
@@ -1196,7 +1324,7 @@ _jangada_pasta_de_clone() {
 # da raiz, que pode estar fora dela (worktree, submódulo) se o destino a
 # registra. A mesma conta vale na criação do clone e em cada abertura.
 jangada_objetos_da_raiz() (
-  raiz="$(realpath -e -- "$1" 2>/dev/null)" && jangada_git_da_pasta "$raiz" sem-varredura || exit 1
+  raiz="$(realpath -e -- "$1" 2>/dev/null)" && jangada_git_da_pasta "$raiz" sem-varredura dono || exit 1
   objetos="$JANGADA_GIT_COMUM/objects"
   [[ -n "$JANGADA_GIT_COMUM" && "$JANGADA_GIT_RAIZ" == "$raiz" && -d "$objetos" \
      && "$(realpath -e -- "$objetos" 2>/dev/null)" == "$objetos" ]] || exit 1
@@ -1376,7 +1504,7 @@ jangada_clone_criar() {
   git -C / config --file "$destino/.git/config" jangada.raiz "$raiz" || return 1
   # Identidade local da raiz, que o worktree herdava do config comum.
   for chave in user.name user.email; do
-    valor="$(git -C / config --file "$(jangada_git_seguro -C "$raiz" rev-parse --path-format=absolute --git-path config)" --get "$chave" 2>/dev/null)" \
+    valor="$(git -C / config --file "$(jangada_git_do_dono -C "$raiz" rev-parse --path-format=absolute --git-path config)" --get "$chave" 2>/dev/null)" \
       && git -C / config --file "$destino/.git/config" "$chave" "$valor"
   done
   if [[ -s "$objetos/info/alternates" ]]; then

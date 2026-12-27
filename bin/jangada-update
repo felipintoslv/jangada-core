@@ -55,7 +55,7 @@ fi
 
 # O git roda fora do isolamento sobre a cópia instalada: sem fsmonitor nem
 # ganchos, que viriam da configuração do repositório.
-g() { jangada_git_seguro -C "$JANGADA_CORE_PATH" "$@"; }
+g() { jangada_git_do_dono -C "$JANGADA_CORE_PATH" "$@"; }
 
 # Com ~/.config/jangada/allowed_signers, todo commit de $1 até $2 precisa de
 # assinatura válida por esse arquivo; o jangada-assinar assina, fora do

@@ -31,7 +31,7 @@ assinantes="$JANGADA_CONFIG/allowed_signers"
 # repositório rodaria aqui, fora do isolamento. As opções valem também para o
 # git commit que o rebase chama.
 g() {
-  jangada_git_seguro -C "$repo" -c gpg.format=ssh -c user.signingkey="$chave" \
+  jangada_git_do_dono -C "$repo" -c gpg.format=ssh -c user.signingkey="$chave" \
     -c gpg.ssh.program=ssh-keygen -c gpg.ssh.allowedSignersFile="$assinantes" "$@"
 }
 sem_controle() { tr -d '\000-\010\013-\037\177'; }
@@ -49,7 +49,7 @@ base="$(g rev-parse --verify --quiet '@{upstream}^{commit}')" || erro "o ramo de
 # Commit enviado sem assinatura fica fora do alcance daqui, que só olha depois
 # da origem, e dentro do que se confere, da cópia instalada em diante: a
 # conferência recusa toda vez e este comando responde "nada a assinar".
-instalada="$(jangada_git_seguro -C "$JANGADA_CORE_PATH" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || instalada=""
+instalada="$(jangada_git_do_dono -C "$JANGADA_CORE_PATH" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || instalada=""
 if [[ -n "$instalada" ]] && g merge-base --is-ancestor "$instalada" "$base" 2>/dev/null; then
   enviados="$(g log --format='%G? %h %s' "$instalada..$base" | grep -v '^G ' | sem_controle)" || true
   if [[ -n "$enviados" ]]; then
