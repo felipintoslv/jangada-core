@@ -50,7 +50,11 @@ DATA = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d')
 LISTAR_CONTAS = r'''
 source "$1" || exit 1
 contas="$(jangada_contas_agy)" || exit 3
-pasta="$(git -c core.fsmonitor=false -c core.hooksPath=/dev/null rev-parse --show-toplevel 2>/dev/null || pwd)"
+jangada_git_conferir "$PWD" || exit "$?"
+rc=0
+pasta="$(jangada_git_consulta rev-parse --show-toplevel)" || rc=$?
+jangada_git_interrompido "$rc" && exit "$rc"
+[[ -n "$pasta" ]] || pasta="$PWD"
 catalogo=0
 [[ ! -f "$JANGADA_ESTADO/contas/agy.json" ]] || catalogo=1
 while IFS=$'\t' read -r n p a; do

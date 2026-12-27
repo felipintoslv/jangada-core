@@ -23,6 +23,7 @@ from processos import Processo
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from nucleo.roteamento import decidir, MODOS
+from nucleo.git_seguro import git as git_seguro, ler_regular, conferir_pasta
 
 
 def interromper_execucao(*_):
@@ -32,7 +33,7 @@ def interromper_execucao(*_):
 
 
 def especificacoes(caminho, projeto):
-    tarefas = json.loads(pathlib.Path(caminho).read_text(encoding='utf-8'))
+    tarefas = json.loads(ler_regular(None, caminho))
     if not isinstance(tarefas, list):
         raise ValueError('plano deve ser uma lista de tarefas')
     resultado = []
@@ -47,7 +48,7 @@ def especificacoes(caminho, projeto):
             fonte = (projeto / nome).resolve()
             if not fonte.is_relative_to(projeto) or not fonte.is_file():
                 raise ValueError(f'fonte ausente ou fora do projeto: {nome}')
-            return str(fonte), hashlib.sha256(fonte.read_bytes()).hexdigest()
+            return str(fonte), hashlib.sha256(ler_regular(None, fonte)).hexdigest()
 
         contexto = tarefa.get('contexto', [])
         if not isinstance(contexto, list):
@@ -223,8 +224,8 @@ def main():
     if args.projeto:
         projeto = args.projeto.resolve()
     else:
-        git = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
-                              'rev-parse', '--show-toplevel'], capture_output=True, text=True, check=False)
+        conferir_pasta(pathlib.Path.cwd())
+        git = git_seguro(pathlib.Path.cwd(), 'rev-parse', '--show-toplevel', text=True, consulta=True)
         projeto = pathlib.Path(git.stdout.strip()).resolve() if git.returncode == 0 else pathlib.Path.cwd().resolve()
     if not projeto.is_dir():
         raise ValueError('projeto não existe')

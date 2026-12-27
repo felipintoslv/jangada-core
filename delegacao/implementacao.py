@@ -17,6 +17,10 @@ import tempfile
 from urllib.parse import urlsplit
 import uuid
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from nucleo.git_seguro import git as git_seguro, conferir_pasta  # noqa: E402
+
 MODELO = "gemini-4-neon-high"
 LIMITE = 2 * 1024 * 1024
 PAPEL_PRIVADO = """---
@@ -93,7 +97,7 @@ def regular(raiz, nome, ausente=False):
 
 def ler(raiz, nome):
     alvo = regular(raiz, nome)
-    fd = os.open(alvo, os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(alvo, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
@@ -139,8 +143,9 @@ def gravar(raiz, nome, dados, novo=False):
 def git(raiz, *args):
     ambiente = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     ambiente.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_NO_REPLACE_OBJECTS="1")
-    return subprocess.check_output(["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-                                    "-C", str(raiz), *args], env=ambiente, stderr=subprocess.DEVNULL)
+    resultado = git_seguro(raiz, *args, env=ambiente, consulta=True)
+    resultado.check_returncode()
+    return resultado.stdout
 
 
 def base_exata(raiz, base):
@@ -232,6 +237,7 @@ def conferir_entrega(pasta, contrato):
 
 
 def executar(args, raiz):
+    conferir_pasta(raiz)
     base_exata(raiz, args.base)
     permitidos = sorted(set(map(caminho, args.permitidos)))
     novos = sorted(set(map(caminho, args.novos)))

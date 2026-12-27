@@ -14,6 +14,9 @@ import tempfile
 import time
 import unicodedata
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from git_seguro import git as git_seguro  # noqa: E402
+
 CORE = Path(__file__).resolve().parents[1]
 PROIBIDOS = {'agents.md', 'claude.md', 'gemini.md', '.claude', '.codex',
              '.gemini', '.agents', '.jangada'}
@@ -109,11 +112,8 @@ class Espelho:
                 raise ValueError('objeto não é commit')
 
     def git(self, *args):
-        p = subprocess.run(['git', '--no-replace-objects', '-c', 'core.hooksPath=/dev/null',
-                            '-c', 'core.fsmonitor=false', '-c', 'core.commitGraph=false',
-                            '-c', 'safe.bareRepository=explicit', '--git-dir=' + str(self.caminho),
-                            *args], cwd='/', env=ambiente(), stdin=subprocess.DEVNULL,
-                           capture_output=True, timeout=self.restante(60))
+        p = git_seguro('/', '--git-dir=' + str(self.caminho), *args,
+                       env=ambiente(), prazo=self.restante(60), mensagem=self.caminho, consulta=True)
         if p.returncode:
             raise ValueError('erro de leitura do espelho: ' + p.stderr.decode('utf-8', 'replace'))
         return p.stdout
@@ -538,10 +538,7 @@ def suite_com_prazo(espelho, estado):
                           str(espelho.caminho), espelho.base, espelho.cabeca),
                          ('update-ref', '--no-deref', 'HEAD', espelho.cabeca),
                          ('read-tree', espelho.cabeca)):
-                git = subprocess.run(['git', '-c', 'core.hooksPath=/dev/null',
-                                      '-c', 'core.fsmonitor=false', *args],
-                                     env=env, cwd=copia, stdin=subprocess.DEVNULL,
-                                     capture_output=True, timeout=espelho.restante())
+                git = git_seguro(copia, *args, env=env, prazo=espelho.restante(), consulta=True)
                 if git.returncode:
                     raise ValueError('não foi possível preparar o Git da cópia')
             locais = [(nome, p, str(Path(p) / raiz.relative_to(reais['ESTADO']))

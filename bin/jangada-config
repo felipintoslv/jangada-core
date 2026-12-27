@@ -777,6 +777,8 @@ def head_valido(arquivo):
     except OSError:
         return False
     with open(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
         dados = f.read(255)
     if dados.startswith(b"ref:"):
         return dados[4:].lstrip(b" \t\r\n").startswith(b"refs/")
@@ -1520,6 +1522,32 @@ jangada_pasta_conferir() {
   return "$rc"
 }
 
+# Dentro do isolamento, revisoes/ e a raiz do clone ficam ocultas. A cadeia
+# local ainda é conferida; fora dele, a cópia protegida também é obrigatória.
+jangada_git_conferir() {
+  local rc=0
+  if [[ -n "${JANGADA_ISOLADO:-}" ]]; then
+    jangada_alternates_regular "$1" || { echo "$JANGADA_ALTERNATES_MOTIVO" >&2; return 1; }
+  else
+    jangada_pasta_conferir "$1" "${JANGADA_SESSAO:-}" "${2:-}" || rc=$?
+    if ((rc != 0 && rc != 2)); then
+      printf 'jangada: operação recusada em %q: %s\n' "$1" "$JANGADA_GIT_MOTIVO" >&2
+      return "$rc"
+    fi
+  fi
+}
+
+# Usa o leitor binário existente, por descritor, com teto de 64 MiB.
+jangada_ler_regular() {
+  python3 -I -B -c 'import sys
+sys.path.insert(0, sys.argv[1] + "/nucleo")
+from retencao import ler
+try:
+    sys.stdout.buffer.write(ler(None, sys.argv[2]))
+except (OSError, ValueError) as erro:
+    sys.exit(str(erro))' "$JANGADA_CORE_PY" "$1"
+}
+
 # Imprime a cópia protegida da sessão; 3 se ela não existe e 1 se é link, está
 # ilegível, é de outra sessão ou não traz raiz e worktree como texto.
 _jangada_copia_ler() {
@@ -1817,7 +1845,8 @@ jangada_alterar_estado() {
   shift 2
   local rc=0
   _aplicar_jq() {
-    jq "$@" "$arq" >"$tmp" 2>/dev/null && mv "$tmp" "$arq"
+    local texto
+    texto="$(jangada_ler_regular "$arq")" && jq "$@" <<<"$texto" >"$tmp" 2>/dev/null && mv "$tmp" "$arq"
   }
   jangada_com_trava_dir "$(dirname "$arq")" _aplicar_jq "$@" || rc=$?
   if ((rc == 0)); then
@@ -1895,7 +1924,7 @@ jangada_ler_da_sessao() {
   if _jangada_pasta_propria "$1" "$2"; then
     python3 -I -B "$JANGADA_CORE_PY/nucleo/pasta_sessao.py" "$JANGADA_ESTADO" "$2" "$3" 2>/dev/null
   else
-    cat -- "$1/$3" 2>/dev/null
+    jangada_ler_regular "$1/$3" 2>/dev/null
   fi
 }
 
@@ -1924,7 +1953,7 @@ jangada_regravar_registro() {
     return
   fi
   tmp="$(mktemp "$arq.XXXXXX")" || return 1
-  { jq "$@" "$arq" >"$tmp" 2>/dev/null && mv "$tmp" "$arq"; } || rc=1
+  { texto="$(jangada_ler_regular "$arq")" && jq "$@" <<<"$texto" >"$tmp" 2>/dev/null && mv "$tmp" "$arq"; } || rc=1
   rm -f "$tmp"
   return "$rc"
 }
