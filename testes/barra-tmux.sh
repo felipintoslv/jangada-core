@@ -165,11 +165,18 @@ conferir "nenhum #( do nome ou das opções rodou" [ ! -e "$sock/executou" ]
 echo "== situação na barra do tmux"
 conferir "status-interval é 5 s" [ "$(ta show-options -gv status-interval)" = 5 ]
 
-# Chamada direta ao jangada-barra-tmux com o estado temporário do teste.
+# Chamada direta ao jangada-barra-tmux com o estado temporário do teste e
+# limite de 2 s para detectar travamento (por exemplo, em FIFO).
 barra_cmd() {
-  env "${env_limpo[@]}" \
+  timeout 2 env "${env_limpo[@]}" \
     XDG_CONFIG_HOME="$cfg_barra" XDG_STATE_HOME="$state_barra" \
     "$repo_jangada/bin/jangada-barra-tmux" "$@"
+}
+# Exige código de saída 0 (recusa 124 de timeout e 127 de ausente) e saída exata.
+barra_igual() {
+  local esp="$1" out
+  shift
+  out="$(barra_cmd "$@")" && [[ "$out" == "$esp" ]]
 }
 
 agora_iso="$(date -Iseconds)"
@@ -272,7 +279,8 @@ gravar_autor sit-perm-prazo "$(jq -nc --arg a "$agora_perm" \
 
 # Desenha a barra num cliente pty real (display-message -p não executa #()) e
 # confere o texto e a cor de cada sessão, mais os casos negativos.
-python3 - "$sock/tmux-$(id -u)/atual" "$id_hostil" "$tmp/situacao.res" <<'PYTEST'
+py_rc=0
+python3 - "$sock/tmux-$(id -u)/atual" "$id_hostil" "$tmp/situacao.res" <<'PYTEST' || py_rc=$?
 import fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
 
 sock, id_hostil, saida = sys.argv[1:]
@@ -406,32 +414,42 @@ with open(saida, 'w', encoding='utf-8') as f:
         f.write(f'{st}\t{nome}\t{det}\n')
 PYTEST
 
-while IFS=$'\t' read -r st desc det; do
-  if [[ "$st" == ok ]]; then
-    ok "$desc"
-  else
-    falha "$desc ($det)"
-  fi
-done <"$tmp/situacao.res"
+esperadas_sit=$((2 + ${#positivos_autor[@]} + ${#positivos_coord[@]} + ${#negativos_autor[@]} + ${#negativos_coord[@]} + 1))
+conferir "desenho da barra no pty terminou sem erro (código $py_rc)" [ "$py_rc" -eq 0 ]
+conferir "desenho da barra gerou todas as $esperadas_sit conferências" \
+  bash -c '[[ -f "$1" && "$(wc -l <"$1")" -eq "$2" ]]' _ "$tmp/situacao.res" "$esperadas_sit"
+if [[ -f "$tmp/situacao.res" ]]; then
+  while IFS=$'\t' read -r st desc det; do
+    if [[ "$st" == ok ]]; then
+      ok "$desc"
+    else
+      falha "$desc ($det)"
+    fi
+  done <"$tmp/situacao.res"
+fi
 
-# Confere também a saída síncrona direta do comando (palavra pura nos positivos
-# e vazio sem travar nos negativos).
-conferir "comando direto autor trabalhando" [ "$(barra_cmd --papel autor -- sit-trab)" = "trabalhando" ]
-conferir "comando direto autor aguardando" [ "$(barra_cmd --papel autor -- sit-esp)" = "esperando você" ]
-conferir "comando direto autor concluido" [ "$(barra_cmd --papel autor -- sit-term)" = "terminou" ]
-conferir "comando direto autor interrompido" [ "$(barra_cmd --papel autor -- sit-int)" = "interrompido" ]
-conferir "comando direto permissão pendente (> 5 s)" [ "$(barra_cmd --papel autor -- sit-perm-alerta)" = "esperando você" ]
+# Confere também a saída síncrona direta do comando (exigindo código 0 e saída
+# exata; positivos e negativos passam pelo mesmo barra_cmd com timeout 2).
+conferir "comando direto (--tmux) autor trabalhando" \
+  barra_igual " #[fg=colour252 bg=colour238] trabalhando #[default]" --tmux --papel autor -- sit-trab
+conferir "comando direto (--tmux) coordenador trabalhando" \
+  barra_igual " #[fg=colour252 bg=colour238] trabalhando #[default]" --tmux --papel coordenador -- sit-c-trab--coordenador
+conferir "comando direto autor trabalhando" barra_igual "trabalhando" --papel autor -- sit-trab
+conferir "comando direto autor aguardando" barra_igual "esperando você" --papel autor -- sit-esp
+conferir "comando direto autor concluido" barra_igual "terminou" --papel autor -- sit-term
+conferir "comando direto autor interrompido" barra_igual "interrompido" --papel autor -- sit-int
+conferir "comando direto permissão pendente (> 5 s)" barra_igual "esperando você" --papel autor -- sit-perm-alerta
 # Atualiza o instante da permissão pendente no prazo antes de conferir de novo.
 agora_perm="$(date -Iseconds)"
 gravar_autor sit-perm-prazo "$(jq -nc --arg a "$agora_perm" \
   '{sessao:"sit-perm-prazo", estado:"trabalhando", atualizado:$a, ferramenta_pendente:{nome:"run_command", resumo:"make", desde:$a, fora_da_lista:true}}')"
-conferir "comando direto permissão pendente (no prazo)" [ "$(barra_cmd --papel autor -- sit-perm-prazo)" = "trabalhando" ]
-conferir "comando direto coordenador trabalhando" [ "$(barra_cmd --papel coordenador -- sit-c-trab--coordenador)" = "trabalhando" ]
+conferir "comando direto permissão pendente (no prazo)" barra_igual "trabalhando" --papel autor -- sit-perm-prazo
+conferir "comando direto coordenador trabalhando" barra_igual "trabalhando" --papel coordenador -- sit-c-trab--coordenador
 for s in "${negativos_autor[@]}"; do
-  conferir "$s: comando direto devolve vazio sem travar" [ -z "$(timeout 2 barra_cmd --tmux --papel autor -- "$s")" ]
+  conferir "$s: comando direto devolve vazio com código 0 sem travar" barra_igual "" --tmux --papel autor -- "$s"
 done
 for s in "${negativos_coord[@]}"; do
-  conferir "$s: comando direto devolve vazio sem travar" [ -z "$(timeout 2 barra_cmd --tmux --papel coordenador -- "$s")" ]
+  conferir "$s: comando direto devolve vazio com código 0 sem travar" barra_igual "" --tmux --papel coordenador -- "$s"
 done
 conferir "estado com #() não executou comando" [ ! -e "$sock/estado_executou" ]
 conferir "nome hostil com papel válido: nada executou no shell" [ ! -e "$sock/shell_pwn" ]
@@ -465,7 +483,8 @@ printf 'info  custo por chamada (5 sessões, 15 medições): %s\n' "$custo_ms"
 # Mudança automática da barra em até 10 s quando o registro muda.
 gravar_autor sit-muda "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-muda", estado:"trabalhando", atualizado:$a}')"
 nova ta sit-muda autor claude
-python3 - "$sock/tmux-$(id -u)/atual" "sit-muda" "$estado_barra/sessoes/sit-muda/sit-muda.json" "$tmp/muda.out" <<'PYTEST'
+py_rc=0
+python3 - "$sock/tmux-$(id -u)/atual" "sit-muda" "$estado_barra/sessoes/sit-muda/sit-muda.json" "$tmp/muda.out" <<'PYTEST' || py_rc=$?
 import datetime, fcntl, json, os, pty, select, struct, subprocess, sys, termios, time
 sock, alvo, reg, saida = sys.argv[1:]
 pid, fd = pty.fork()
@@ -509,14 +528,16 @@ with open(saida, 'w', encoding='utf-8') as f:
     else:
         f.write(f'FALHA trocado={trocado}\n')
 PYTEST
-conferir "barra muda sozinha em até 10 s quando o registro muda ($(cat "$tmp/muda.out"))" \
-  grep -q '^OK ' "$tmp/muda.out"
+conferir "teste de mudança automática terminou sem erro (código $py_rc)" [ "$py_rc" -eq 0 ]
+conferir "barra muda sozinha em até 10 s quando o registro muda ($(cat "$tmp/muda.out" 2>/dev/null || echo sem saída))" \
+  bash -c '[[ -f "$1" ]] && grep -q "^OK " "$1"' _ "$tmp/muda.out"
 
 # Servidor real sem jangada-barra-tmux no PATH: barra desenhada como hoje, sem erro.
 t_sem_cmd new-session -d -s sem-cmd-init sleep 600
 nova t_sem_cmd sit-trab autor claude
 nova t_sem_cmd sit-c-trab--coordenador coordenador codex
-python3 - "$sock/tmux-$(id -u)/sem-cmd" "$tmp/sem-cmd.res" <<'PYTEST'
+py_rc=0
+python3 - "$sock/tmux-$(id -u)/sem-cmd" "$tmp/sem-cmd.res" <<'PYTEST' || py_rc=$?
 import fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
 sock, saida = sys.argv[1:]
 ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>]')
@@ -556,13 +577,18 @@ with open(saida, 'w', encoding='utf-8') as f:
               and 'trabalhando' not in txt)
         f.write(('ok' if ok else 'FALHA') + '\t' + nome + '\t' + repr(txt[:160]) + '\n')
 PYTEST
-while IFS=$'\t' read -r st nome det; do
-  if [[ "$st" == ok ]]; then
-    ok "sem o comando no PATH ($nome): barra desenhada como hoje, sem erro"
-  else
-    falha "sem o comando no PATH ($nome): barra desenhada como hoje, sem erro ($det)"
-  fi
-done <"$tmp/sem-cmd.res"
+conferir "desenho sem comando no PATH terminou sem erro (código $py_rc)" [ "$py_rc" -eq 0 ]
+conferir "desenho sem comando no PATH gerou as 2 conferências" \
+  bash -c '[[ -f "$1" && "$(wc -l <"$1")" -eq 2 ]]' _ "$tmp/sem-cmd.res"
+if [[ -f "$tmp/sem-cmd.res" ]]; then
+  while IFS=$'\t' read -r st nome det; do
+    if [[ "$st" == ok ]]; then
+      ok "sem o comando no PATH ($nome): barra desenhada como hoje, sem erro"
+    else
+      falha "sem o comando no PATH ($nome): barra desenhada como hoje, sem erro ($det)"
+    fi
+  done <"$tmp/sem-cmd.res"
+fi
 t_sem_cmd kill-server
 
 ta kill-server; tb kill-server
