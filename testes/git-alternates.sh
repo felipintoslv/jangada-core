@@ -293,7 +293,7 @@ done
 # com a sessão já parada.
 clone_novo morto
 printf 'echo "%s" >"%s"\n' "$alheio/.git/objects" "$alt" >"$tmp/ao-matar"
-fim "$s"; rc=$?
+resposta=s fim "$s"; rc=$?
 rm "$tmp/ao-matar"
 if sem_autoridade; then
   conferir "troca antes do kill-session: preservação exige controlador ($rc)" bash -c '[ "$1" = 1 ] && grep -q "AUTORIZACAO_RECUSADA" "$2"' _ "$rc" "$tmp/saida"

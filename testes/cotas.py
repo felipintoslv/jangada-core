@@ -68,7 +68,7 @@ class Casa:
         self.runtime.mkdir(mode=0o700)
         for nome in FERRAMENTAS:
             executavel(self.bin, nome)
-        for nome in ('bash', 'python3', 'git', 'jq', 'sqlite3'):
+        for nome in ('bash', 'python3', 'git', 'jq', 'sqlite3', 'timeout'):
             (self.bin / nome).unlink()
             (self.bin / nome).symlink_to(shutil.which(nome))
         self.agy_corpo = 'echo agy >> %s; exit 1' % (base / 'marca-agy')

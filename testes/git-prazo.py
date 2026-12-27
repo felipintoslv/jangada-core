@@ -4,6 +4,7 @@ import ambiente
 import isolamento
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zlib
 
 CORE = Path(__file__).resolve().parents[1]
 REAL = '--tmux-real' in sys.argv
@@ -136,6 +138,20 @@ class Ambiente:
         if self.real:
             subprocess.run([*self.tmux, 'kill-server'], capture_output=True, env=self.env)
         self.tmp.cleanup()
+
+    def core_falso(self):
+        core = self.pasta / 'core'
+        for nome in ('bin', 'nucleo', 'orquestracao', 'delegacao', 'provedores', 'agentes'):
+            shutil.copytree(CORE / nome, core / nome, ignore=shutil.ignore_patterns('__pycache__'))
+        for nome, texto in (
+                ('jangada-projeto', '#!/bin/sh\necho "{\\"execucao\\":\\"exe-0123456789abcdef\\"}"\n'),
+                ('jangada-isolar', '#!/bin/sh\nexit 1\n')):
+            (core / 'bin' / nome).write_text(texto)
+        for nome in ('orquestracao/confianca.py', 'nucleo/hook_agy.py'):
+            p = core / nome
+            p.write_text(re.sub(r'(?m)^(def isolado\(.*\):\n)', r'\1    return False\n', p.read_text()))
+        self.env['JANGADA_CORE_PATH'] = str(core)
+        return core
 
 
 def medir():
@@ -405,15 +421,12 @@ class Prazos(unittest.TestCase):
                 p = self.a.rodar([str(CORE / 'bin/jangada-agentes'), '--lista'], prazo=5)
                 self.assertEqual(p.returncode, 0, p.stderr)
                 self.assertIn(s.encode(), p.stdout)
+                arquivos_antes = set((self.a.estado / 'revisoes/arquivo').glob('*.json'))
                 p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), s], entrada=b'n\n', prazo=12)
-                if p.returncode:
-                    self.assertTrue((self.a.estado / 'agentes' / (s + '.json')).exists())
-                    p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), s], entrada=b's\n', prazo=12)
-                else:
-                    self.assertEqual(lugar, 'objeto')
-                    self.assertIn('evidências preservadas'.encode(), p.stdout)
-                    self.assertIn('não foi possível levar'.encode(), p.stderr)
-                    self.assertNotIn('será mantida inteira'.encode(), p.stderr)
+                self.assertNotEqual(p.returncode, 0, (p.stdout, p.stderr))
+                self.assertTrue((self.a.estado / 'agentes' / (s + '.json')).exists())
+                self.assertEqual(set((self.a.estado / 'revisoes/arquivo').glob('*.json')), arquivos_antes)
+                p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), s], entrada=b's\n', prazo=12)
                 if isolamento.sem_autoridade() and b'AUTORIZACAO_RECUSADA' in p.stderr:
                     self.assertNotEqual(p.returncode, 0)
                     self.assertTrue(clone.is_dir())
@@ -485,26 +498,300 @@ class Prazos(unittest.TestCase):
         git = self.a.pasta / 'bin/git'
         git.write_text('#!/bin/bash\ncat\n')
         git.chmod(0o700)
-        for comando in ('status', 'add', 'fetch', 'pack-objects', 'unpack-objects',
-                        'rebase', 'read-tree', 'rev-parse', 'cat-file', 'ls-files'):
+        comandos = ('status', 'add', 'fetch', 'pack-objects', 'unpack-objects', 'rebase', 'read-tree',
+                    'update-index', 'reset', 'diff-files', 'cat-file', 'rev-list', 'log', 'ls-files', 'desconhecido',
+                    'rev-parse', 'symbolic-ref', 'show-ref', 'config', 'check-ref-format', 'version', 'var')
+        for comando in comandos:
             p = self.a.shell('jangada_git_seguro -c x.y=z -C "$2" "$3"',
                              self.a.raiz, comando, entrada=b'entrada preservada\n')
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertEqual(p.stdout, b'entrada preservada\n')
         prazos = (self.a.pasta / 'casa/prazos').read_text().splitlines()
-        self.assertEqual(prazos, ['19'] * 7 + ['60'] * 3)
+        self.assertEqual(prazos, ['19'] * 15 + ['60'] * 7)
         p = self.a.shell('jangada_git_do_dono -C "$2" status', self.a.raiz, entrada=b'dono\n')
         self.assertEqual(p.stdout, b'dono\n')
         self.assertEqual((self.a.pasta / 'casa/prazos').read_text().splitlines(), prazos)
 
-    def funcoes_do_fim(self):
+    def funcoes_do_fim(self, nomes=('dir_comum', 'fonte_git', 'alternates_da_raiz', 'espelho_git',
+                                  'levar_ao_espelho', 'preparar_ramo', 'guardar_ramo'), chamar=True):
         texto = (CORE / 'bin/jangada-agente-fim').read_text()
         funcoes = []
-        for nome in ('dir_comum', 'fonte_git', 'guardar_ramo'):
+        for nome in nomes:
             inicio = texto.index('\n' + nome + '() {')
             fim = texto.index('\n}', inicio) + 2
             funcoes.append(texto[inicio:fim])
-        return '\n'.join(funcoes) + '\nraiz="$2"; fonte="$3"; ramo="$4"; s="$5"; modo_clone=1; guardar_ramo'
+        texto = '\n'.join(funcoes)
+        return texto + ('\nraiz="$2"; fonte="$3"; worktree="$3"; ramo="$4"; s="$5"; modo_clone=1; guardar_ramo' if chamar else '')
+
+    def test_r1_classes_pesadas_por_padrao(self):
+        self.prazo_curto()
+        self.a.configurar('19')
+        git = self.a.pasta / 'bin/git'
+        git.write_text('#!/bin/sh\nexit 0\n')
+        git.chmod(0o700)
+        pesadas = ('update-index', 'reset', 'diff-files', 'cat-file', 'rev-list', 'log', 'desconhecido')
+        for comando in pesadas:
+            self.assertEqual(self.a.shell('jangada_git_seguro -C "$2" "$3"', self.a.raiz, comando).returncode, 0)
+        self.assertEqual((self.a.pasta / 'casa/prazos').read_text().splitlines(), ['19'] * len(pesadas))
+
+    def test_r1_worktree_ref_com_prazo(self):
+        _, pasta = self.a.sessao('ref', antiga=True)
+        ref = self.a.raiz / '.git/refs/heads/agente/ref'
+        ref.unlink()
+        os.mkfifo(ref)
+        self.prazo_curto()
+        for executor in ('fonte_git', 'fonte_consulta'):
+            with self.subTest(executor=executor):
+                texto = self.funcoes_do_fim((executor,), False)
+                p = self.a.shell(texto + f'\nmodo_clone=0; fonte="$2"; worktree="$3"; '
+                                 f'{executor} rev-parse --verify refs/heads/agente/ref', self.a.raiz, pasta, prazo=4)
+                self.assertIn(p.returncode, (124, 137), p.stderr)
+                self.assertIn(str(pasta).encode(), p.stderr)
+
+    def test_worktree_com_quebra_de_linha_nao_forja_registro(self):
+        s, falso = self.a.sessao('falso', antiga=True)
+        verdadeiro = self.a.pasta / 'registrado'
+        self.a.git(self.a.raiz, 'worktree', 'move', str(falso), str(verdadeiro))
+        shutil.copytree(verdadeiro, falso)
+        com_quebra = self.a.pasta / ('nome\nworktree ' + str(falso))
+        self.a.git(self.a.raiz, 'worktree', 'add', '--detach', str(com_quebra), 'main')
+        for pasta, codigo in ((com_quebra, 0), (falso, 1)):
+            with self.subTest(pasta=pasta):
+                p = self.a.shell('_jangada_agy_worktree_da_raiz "$2" "$3"', self.a.raiz, pasta)
+                self.assertEqual(p.returncode, codigo, (p.stdout, p.stderr))
+        p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), s], prazo=5)
+        self.assertNotEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertIn('não é worktree registrado'.encode(), p.stderr)
+        self.assertTrue(falso.is_dir())
+        self.assertTrue((self.a.estado / 'revisoes' / (s + '.json')).exists())
+        self.assertFalse((self.a.pasta / 'casa/mortas').exists())
+
+    def test_listagem_de_worktrees_mantem_codigo_do_git(self):
+        _, pasta = self.a.sessao('listagem', antiga=True)
+        real_git = shutil.which('git')
+        git = self.a.pasta / 'bin/git'
+        for codigo in (128, 124, 130):
+            with self.subTest(codigo=codigo):
+                git.write_text('#!/usr/bin/python3\nimport os, subprocess, sys\n'
+                               'if "worktree" in sys.argv and "list" in sys.argv:\n'
+                               ' subprocess.run([' + repr(real_git) + '] + sys.argv[1:])\n'
+                               ' sys.exit(' + str(codigo) + ')\n'
+                               'os.execv(' + repr(real_git) + ', [' + repr(real_git) + '] + sys.argv[1:])\n')
+                git.chmod(0o700)
+                p = self.a.shell('_jangada_agy_worktree_da_raiz "$2" "$3"', self.a.raiz, pasta)
+                self.assertEqual(p.returncode, 0 if codigo == 128 else codigo, p.stderr)
+
+    def test_r1_worktree_objeto_intermediario_com_prazo(self):
+        s, pasta = self.a.sessao('objeto', antiga=True)
+        base = self.a.git(self.a.raiz, 'rev-parse', 'main')
+        for n in (1, 2):
+            (pasta / str(n)).write_text(str(n))
+            self.a.git(pasta, 'add', '-A')
+            self.a.git(pasta, 'commit', '-qm', str(n))
+        cabeca = self.a.git(pasta, 'rev-parse', 'HEAD')
+        pai = self.a.git(pasta, 'rev-parse', 'HEAD^')
+        objeto = self.a.raiz / '.git/objects' / pai[:2] / pai[2:]
+        objeto.unlink()
+        os.mkfifo(objeto)
+        self.prazo_curto()
+        nomes = ('dir_comum', 'alternates_da_raiz', 'espelho_git', 'levar_ao_espelho')
+        texto = self.funcoes_do_fim(nomes, False)
+        p = self.a.shell(texto + '\nmodo_clone=0; raiz="$2"; fonte="$2"; worktree="$3"; '
+                         's="$4"; ponta_base="$5"; cabeca="$6"; espelho=""; chave=""; levar_ao_espelho',
+                         self.a.raiz, pasta, s, base, cabeca, prazo=4)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(b'prazo', p.stderr)
+        self.assertIn(str(pasta).encode(), p.stderr)
+
+    def test_r1_clone_independente_com_base_avancada(self):
+        objetos = self.a.pasta / 'objetos-emprestados'
+        objetos.mkdir()
+        alt = self.a.raiz / '.git/objects/info/alternates'
+        alt.write_text(str(objetos) + '\n')
+        s, clone = self.a.sessao('independente')
+        self.assertEqual((clone / '.git/objects/info/alternates').read_text(), '')
+        (clone / 'autor').write_text('autor')
+        self.a.git(clone, 'add', '-A')
+        self.a.git(clone, 'commit', '-qm', 'autor')
+        cabeca = self.a.git(clone, 'rev-parse', 'HEAD')
+        self.a.git(clone, 'tag', 'mesmo-commit', 'HEAD')
+        (self.a.raiz / 'dono').write_text('dono')
+        self.a.git(self.a.raiz, 'add', '-A')
+        self.a.git(self.a.raiz, 'commit', '-qm', 'dono')
+        p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), s], entrada=b'n\n')
+        self.assertNotIn('não foi possível ler os commits'.encode(), p.stderr)
+        self.assertNotIn('não foi possível ler refs'.encode(), p.stderr)
+        self.assertIn(b'autor', p.stdout)
+        self.assertNotIn('descartar esses commits'.encode(), p.stdout + p.stderr)
+        if not isolamento.sem_autoridade():
+            self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+            self.assertEqual(self.a.git(self.a.raiz, 'rev-parse', 'agente/independente'), cabeca)
+            self.assertFalse(clone.exists())
+
+    def test_r1_semeia_espelho_antes_do_clone(self):
+        s, clone = self.a.sessao('semente')
+        (clone / 'novo').write_text('novo')
+        self.a.git(clone, 'add', '-A')
+        self.a.git(clone, 'commit', '-qm', 'novo')
+        real_git = shutil.which('git')
+        git = self.a.pasta / 'bin/git'
+        git.write_text('#!/usr/bin/python3\nimport json, os, sys\n'
+                       'with open(os.environ["HOME"] + "/chamadas", "a") as f:\n'
+                       ' f.write(json.dumps(sys.argv[1:]) + "\\n")\n'
+                       'os.execv(' + repr(real_git) + ', [' + repr(real_git) + '] + sys.argv[1:])\n')
+        git.chmod(0o700)
+        p = self.a.shell(self.funcoes_do_fim(), self.a.raiz, clone, 'agente/semente', s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        chamadas = [json.loads(l) for l in (self.a.pasta / 'casa/chamadas').read_text().splitlines()]
+        fetches = [c for c in chamadas if 'fetch' in c]
+        self.assertEqual(len(fetches), 3)
+        self.assertIn(str(self.a.raiz / '.git'), fetches[0])
+        self.assertIn(str(clone), fetches[1])
+        self.assertNotIn(str(clone), fetches[2])
+
+    def raiz_rasa(self):
+        origem = self.a.pasta / 'origem'
+        self.a.git(self.a.raiz, 'clone', '-q', str(self.a.raiz), str(origem))
+        for n in (1, 2):
+            (origem / 'dado').write_text(str(n))
+            self.a.git(origem, 'commit', '-am', str(n))
+        shutil.rmtree(self.a.raiz)
+        self.a.raiz.mkdir()
+        self.a.git(origem, 'clone', '-q', '--depth=1', origem.as_uri(), str(self.a.raiz))
+        self.a.git(self.a.raiz, 'config', 'maintenance.auto', 'false')
+        return self.a.sessao('rasa')
+
+    def test_r1_raiz_rasa_com_espelho_vazio(self):
+        s, clone = self.raiz_rasa()
+        (clone / 'autor').write_text('autor')
+        self.a.git(clone, 'add', '-A')
+        self.a.git(clone, 'commit', '-qm', 'autor')
+        p = self.a.shell(self.funcoes_do_fim(), self.a.raiz, clone, 'agente/rasa', s)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.a.git(self.a.raiz, 'rev-parse', 'agente/rasa'), self.a.git(clone, 'rev-parse', 'HEAD'))
+        self.assertFalse((self.a.estado / 'revisoes/espelhos').exists())
+
+    def test_r1_raiz_rasa_fetch_com_prazo(self):
+        s, clone = self.raiz_rasa()
+        antes = self.a.git(self.a.raiz, 'rev-parse', 'agente/rasa')
+        self.plantar('objeto', clone)
+        self.prazo_curto()
+        p = self.a.shell(self.funcoes_do_fim(), self.a.raiz, clone, 'agente/rasa', s, prazo=5)
+        self.assertIn(p.returncode, (124, 137), p.stderr)
+        self.assertIn(str(clone).encode(), p.stderr)
+        self.assertEqual(self.a.git(self.a.raiz, 'rev-parse', 'agente/rasa'), antes)
+        self.assertTrue(clone.is_dir())
+        self.assertFalse(list((self.a.raiz / '.git').rglob('*.lock')))
+
+    def test_r1_encerramento_raiz_rasa_normal(self):
+        s, clone = self.raiz_rasa()
+        (clone / 'autor').write_text('autor')
+        self.a.git(clone, 'add', '-A')
+        self.a.git(clone, 'commit', '-qm', 'autor')
+        cabeca = self.a.git(clone, 'rev-parse', 'HEAD')
+        p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), s])
+        self.assertEqual(self.a.git(self.a.raiz, 'rev-parse', 'agente/rasa'), cabeca)
+        if isolamento.sem_autoridade() and b'AUTORIZACAO_RECUSADA' in p.stderr:
+            self.assertTrue(clone.is_dir())
+            self.skipTest('arquivamento da raiz rasa exige o controlador de fora')
+        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertFalse(clone.exists())
+        self.assertFalse((self.a.estado / 'revisoes' / (s + '.json')).exists())
+
+    def test_r1_encerramento_raiz_rasa_prazo_exige_confirmacao(self):
+        s, clone = self.raiz_rasa()
+        antes = self.a.git(self.a.raiz, 'rev-parse', 'agente/rasa')
+        (clone / 'autor').write_text('autor')
+        self.a.git(clone, 'add', '-A')
+        self.a.git(clone, 'commit', '-qm', 'autor')
+        sha = self.a.git(clone, 'rev-parse', 'HEAD:autor')
+        objeto = clone / '.git/objects' / sha[:2] / sha[2:]
+        tmux = self.a.pasta / 'bin/tmux'
+        tmux.write_text('#!/bin/bash\ncase " $* " in\n'
+                        ' *" has-session "*) exit 1 ;;\n'
+                        ' *" list-sessions "*) exit 0 ;;\n'
+                        ' *" kill-session "*) rm -f ' + shlex.quote(str(objeto)) + '; mkfifo '
+                        + shlex.quote(str(objeto)) + ' ;;\nesac\n')
+        self.prazo_curto()
+        p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), s], entrada=b'n\n', prazo=8)
+        self.assertNotEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertIn('a transferência foi interrompida'.encode(), p.stderr)
+        self.assertIn(str(clone).encode(), p.stderr)
+        self.assertIn(b'encerramento adiado: pasta e registros mantidos', p.stderr)
+        self.assertFalse(list((self.a.estado / 'revisoes/arquivo').glob('*.json')))
+        self.assertTrue((self.a.estado / 'revisoes' / (s + '.json')).exists())
+        self.assertTrue((self.a.estado / 'agentes' / (s + '.json')).exists())
+        self.assertTrue(clone.is_dir())
+        self.assertEqual(self.a.git(self.a.raiz, 'rev-parse', 'agente/rasa'), antes)
+        self.assertFalse(list((self.a.raiz / '.git').rglob('*.lock')))
+
+    def test_r1_abertura_direta_sem_commits(self):
+        core = self.a.core_falso()
+        pasta = self.a.pasta / 'vazio'
+        pasta.mkdir()
+        self.a.git(pasta, 'init', '-q', '-b', 'main')
+        p = self.a.rodar([str(core / 'bin/jangada-agente'), '--direto', '--projeto', str(pasta),
+                         '--agente', 'claude', '--revisor', 'codex', '--delegacao', 'local'])
+        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+        dados = json.loads((self.a.estado / 'sessoes/vazio/vazio.json').read_text())
+        self.assertEqual(dados.get('inicio', ''), '')
+
+    def test_r1_abertura_gitdir_nu(self):
+        core = self.a.core_falso()
+        pasta = self.a.pasta / 'nu'
+        pasta.mkdir()
+        self.a.git(pasta, 'init', '-q', '--bare', str(pasta / '.bare'))
+        (pasta / '.git').write_text('gitdir: ./.bare\n')
+        p = self.a.rodar([str(core / 'bin/jangada-agente'), '--direto', '--projeto', str(pasta),
+                         '--agente', 'claude', '--revisor', 'codex', '--delegacao', 'local'])
+        self.assertEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertTrue((self.a.estado / 'sessoes/nu/nu.json').exists())
+
+    def test_r1_fetch_recusado_nao_arquiva_nem_encerra(self):
+        s, clone = self.a.sessao('adulterado')
+        (clone / 'novo').write_text('conteúdo original\n')
+        self.a.git(clone, 'add', 'novo')
+        self.a.git(clone, 'commit', '-qm', 'autor')
+        sha = self.a.git(clone, 'rev-parse', 'HEAD:novo')
+        dados = b'adulterado\n'
+        objeto = clone / '.git/objects' / sha[:2] / sha[2:]
+        objeto.unlink()
+        objeto.write_bytes(
+            zlib.compress(b'blob ' + str(len(dados)).encode() + b'\0' + dados))
+        p = self.a.rodar([str(CORE / 'bin/jangada-agente-fim'), s], entrada=b's\n')
+        self.assertNotEqual(p.returncode, 0, (p.stdout, p.stderr))
+        self.assertNotIn('evidências preservadas'.encode(), p.stdout)
+        self.assertFalse(list((self.a.estado / 'revisoes/arquivo').glob('*.json')))
+        self.assertTrue((self.a.estado / 'revisoes' / (s + '.json')).exists())
+        self.assertTrue((self.a.estado / 'agentes' / (s + '.json')).exists())
+        self.assertTrue(clone.is_dir())
+
+    def test_r1_consultas_auxiliares_toleram_so_falha_comum(self):
+        real_git = shutil.which('git')
+        for comando, texto in (
+                ('ls-files', 'jangada_indice_marcas "$2"'),
+                ('cat-file', '_jangada_levar_objetos "$2" "$3" "$3/objetos"'),
+                ('rev-parse', 'jangada_indice_refazer "$2" "$3" ""'),
+                ('diff-files', 'jangada_indice_refazer "$2" "$3" ""')):
+            for codigo in (128, 124):
+                with self.subTest(comando=comando, codigo=codigo):
+                    git = self.a.pasta / 'bin/git'
+                    git.write_text('#!/usr/bin/python3\nimport os, sys\n'
+                                   'if ' + repr(comando) + ' in sys.argv: sys.exit(' + str(codigo) + ')\n'
+                                   'os.execv(' + repr(real_git) + ', [' + repr(real_git) + '] + sys.argv[1:])\n')
+                    git.chmod(0o700)
+                    with tempfile.TemporaryDirectory(dir=self.a.pasta) as indice:
+                        p = self.a.shell(texto, self.a.raiz, indice, entrada=b'')
+                    self.assertEqual(p.returncode, 124 if codigo == 124 else 0, p.stderr)
+
+    def test_r1_aviso_de_marcas_tolera_so_falha_comum(self):
+        origem = (CORE / 'bin/jangada-validar').read_text()
+        inicio = origem.index('\navisar_marcas() {')
+        fim = origem.index('\n}', inicio) + 2
+        for codigo in (128, 124):
+            p = self.a.shell('set -o pipefail; origem_dir="$2"; jangada_indice_marcas() { return ' + str(codigo) + '; };'
+                             + origem[inicio:fim] + '\navisar_marcas', self.a.raiz)
+            self.assertEqual(p.returncode, 124 if codigo == 124 else 0, p.stderr)
 
     def test_fetch_para_raiz_recebe_so_do_espelho(self):
         s, clone = self.a.sessao('transferir')
@@ -524,10 +811,10 @@ class Prazos(unittest.TestCase):
         self.assertEqual(self.a.git(self.a.raiz, 'rev-parse', 'agente/transferir'), cabeca)
         chamadas = [json.loads(l) for l in (self.a.pasta / 'casa/git-chamadas').read_text().splitlines()]
         fetches = [c for c in chamadas if 'fetch' in c]
-        self.assertEqual(len(fetches), 2)
-        self.assertIn(str(clone), fetches[0])
-        self.assertNotIn(str(clone), fetches[1])
-        self.assertTrue(any(str(self.a.estado / 'revisoes/espelhos') in arg for arg in fetches[1]))
+        self.assertEqual(len(fetches), 3)
+        self.assertIn(str(clone), fetches[1])
+        self.assertNotIn(str(clone), fetches[2])
+        self.assertTrue(any(str(self.a.estado / 'revisoes/espelhos') in arg for arg in fetches[2]))
 
     def test_fetch_preso_nao_grava_na_raiz(self):
         s, clone = self.a.sessao('transferir')
