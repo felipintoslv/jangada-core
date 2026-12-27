@@ -590,8 +590,74 @@ especificacoes(sys.argv[2], Path(sys.argv[3]))
                     python.write_text('LISTAR_CONTAS = ' + repr(linha) if linguagem == 'python' else '')
                     with mock.patch.object(git_prazo, 'CORE', raiz), self.assertRaises(AssertionError):
                         regra.test_demais_git_passam_pelos_executores()
+        for expressao in ("['git', 'status']", "('git', 'status')"):
+            for fonte in ('comando = ' + expressao,
+                          'def chamar():\n    return ' + expressao,
+                          'config = {"comando": ' + expressao + '}'):
+                with self.subTest(fonte=fonte):
+                    shell.write_text('# sem Git\n')
+                    python.write_text(fonte)
+                    with mock.patch.object(git_prazo, 'CORE', raiz), self.assertRaises(AssertionError):
+                        regra.test_demais_git_passam_pelos_executores()
         for linha in ('echo "git status"', 'printf "%s" \'git rev-parse HEAD\'', 'find . -name .git -prune', 'command -v git'):
             self.assertEqual(git_prazo.git_em_shell(linha), [], linha)
+
+    def test_aceitar_confere_fifo_antes_do_git_e_preserva_destino(self):
+        spec = importlib.util.spec_from_file_location('implementacao_aceite', CORE / 'delegacao/implementacao.py')
+        implementacao = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(implementacao)
+        base = self.a.git(self.a.raiz, 'rev-parse', 'HEAD')
+        identificador = '00000000-0000-0000-0000-000000000001'
+        with mock.patch.dict(os.environ, JANGADA_ESTADO=str(self.a.estado)):
+            execucao = implementacao.pasta_execucoes(self.a.raiz) / identificador
+        (execucao / 'arquivos').mkdir(parents=True)
+        original = (self.a.raiz / 'dado').read_bytes()
+        contrato = dict(id=identificador, raiz=str(self.a.raiz), base=base, fontes=['dado'],
+                        permitidos=['dado'], novos=[], hashes_fontes={'dado': implementacao.resumo(original)})
+        (execucao / 'contrato.json').write_bytes(implementacao.codificar(contrato))
+        (execucao / 'estado.json').write_text('{"estado":"aguarda_autor"}')
+        proposta = execucao / 'arquivos/dado'
+        proposta.write_text('alteração proposta\n')
+        proposta.chmod(0o600)
+        entrega = implementacao.conferir_entrega(execucao, contrato)
+        (execucao / 'entrega.json').write_bytes(implementacao.codificar(entrega))
+        real = shutil.which('git')
+        self.git_falso('import os, sys\n'
+                       'open(os.environ["HOME"]+"/git.pid", "w").write(str(os.getpid()))\n'
+                       f'os.execv({real!r}, [{real!r}]+sys.argv[1:])\n')
+        os.mkfifo(self.a.raiz / '.git/objects/info/alternates')
+        comando = [sys.executable, '-I', '-B', str(CORE / 'delegacao/implementacao.py'), '--base', base]
+        pid = self.a.pasta / 'casa/git.pid'
+        try:
+            p = self.a.rodar([*comando, '--aceitar', identificador, '--entrega',
+                              implementacao.resumo(implementacao.codificar(entrega))], prazo=3)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn(b'regular', p.stderr)
+            self.assertEqual((self.a.raiz / 'dado').read_bytes(), original)
+            self.assertEqual(json.loads((execucao / 'estado.json').read_text())['estado'], 'aguarda_autor')
+            self.assertFalse(pid.exists(), 'o Git não deve ser iniciado antes da conferência')
+            p = self.a.rodar([*comando, '--devolver', identificador, '--motivo', 'não aceitar'], prazo=3)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertFalse(pid.exists(), 'devolver não consulta o Git')
+        finally:
+            if pid.exists() and vivo(int(pid.read_text())):
+                try:
+                    os.killpg(os.getpgid(int(pid.read_text())), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+    def test_mapa_nome_latin1_igual_a_base(self):
+        nome = os.fsencode(self.a.raiz) + b'/caf\xe9.txt'
+        fd = os.open(nome, os.O_WRONLY | os.O_CREAT, 0o600)
+        os.close(fd)
+        self.a.git(self.a.raiz, 'config', 'core.quotePath', 'false')
+        self.a.git(self.a.raiz, 'add', '-A')
+        resultados = []
+        for core in (self.base(), CORE):
+            p = self.a.rodar([str(core / 'bin/jangada-mapa'), '--apenas-arvore', str(self.a.raiz)])
+            resultados.append((p.returncode, p.stdout, p.stderr))
+        self.assertEqual(resultados[0], resultados[1])
+        self.assertEqual(resultados[1][0], 0)
 
     def test_config_link_e_ilegivel_mantem_paridade(self):
         arquivo = self.a.config / 'jangada.conf'

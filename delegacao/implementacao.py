@@ -375,6 +375,7 @@ def decidir(args, raiz):
         if args.devolver:
             atual.update(estado="devolvida", motivo=args.motivo)
         else:
+            conferir_pasta(raiz)
             base_exata(raiz, args.base)
             entrega = json.loads(ler(execucao, "entrega.json"))
             if resumo(codificar(entrega)) != args.entrega or conferir_entrega(execucao, contrato) != entrega:

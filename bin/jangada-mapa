@@ -84,9 +84,9 @@ if eh_git:
         res = git(alvo, "ls-files", text=True, consulta=True)
         if res.returncode == 0 and res.stdout.strip():
             arquivos = sorted([f for f in res.stdout.splitlines() if f.strip()])
-    except (TimeoutError, InterruptedError, ValueError) as erro:
+    except (TimeoutError, InterruptedError) as erro:
         sys.exit(str(erro))
-    except OSError:
+    except (OSError, ValueError):
         arquivos = []
 
 ignorar_dirs = {".git", ".cache", "node_modules", "venv", ".venv", "__pycache__", "tmp"}

@@ -739,6 +739,10 @@ class Prazos(unittest.TestCase):
             'bin/jangada-assinar': (r'--exec ',),  # rebase da cópia do dono
         }
         falhas = []
+        excecoes_python = {
+            # Cópia instalada do dono, prazo próprio de 5 s e morte do grupo.
+            'orquestracao/doctor.py': "comando = ['git', '--no-pager', '--no-optional-locks', '-C', str(self.core)]",
+        }
         for arquivo in sorted((CORE / 'bin').glob('jangada*')):
             if not arquivo.is_file():
                 continue
@@ -755,16 +759,17 @@ class Prazos(unittest.TestCase):
             for arquivo in sorted((CORE / pasta).glob('*.py')):
                 if arquivo == CORE / 'nucleo/git_seguro.py':
                     continue  # executor único do Python
-                arvore = ast.parse(arquivo.read_text())
+                texto = arquivo.read_text()
+                linhas = texto.splitlines()
+                arvore = ast.parse(texto)
                 docstrings = {id(no.value) for no in ast.walk(arvore)
                               if isinstance(no, ast.Expr) and isinstance(no.value, ast.Constant)}
                 for no in ast.walk(arvore):
-                    if (isinstance(no, ast.Call) and isinstance(no.func, ast.Attribute)
-                            and no.func.attr in {'run', 'Popen', 'check_output', 'call', 'check_call'}
-                            and no.args and isinstance(no.args[0], (ast.List, ast.Tuple))
-                            and no.args[0].elts and isinstance(no.args[0].elts[0], ast.Constant)
-                            and no.args[0].elts[0].value == 'git'):
-                        falhas.append(f'{arquivo.relative_to(CORE)}:{no.lineno}: Git direto em Python')
+                    if (isinstance(no, (ast.List, ast.Tuple)) and no.elts
+                            and isinstance(no.elts[0], ast.Constant) and no.elts[0].value == 'git'):
+                        nome = str(arquivo.relative_to(CORE))
+                        if linhas[no.lineno - 1].strip() != excecoes_python.get(nome):
+                            falhas.append(f'{nome}:{no.lineno}: Git direto em Python')
                     if (isinstance(no, ast.Constant) and isinstance(no.value, str)
                             and id(no) not in docstrings and re.search(r'\s|\$\(', no.value)):
                         for linha in git_em_shell(no.value):
