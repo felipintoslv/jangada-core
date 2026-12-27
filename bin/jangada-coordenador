@@ -201,7 +201,11 @@ abrir() {
     || erro "provedor $provedor sem a função $funcao no registro"
   [[ -d "$projeto" ]] || erro "diretório não encontrado: $projeto"
   raiz="$(realpath "$projeto")"
-  raiz="$(git -C "$raiz" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$raiz")"
+  jangada_git_conferir "$raiz" || erro "git recusado em $raiz"
+  rc=0
+  repo="$(jangada_git_consulta -C "$raiz" rev-parse --show-toplevel)" || rc=$?
+  jangada_git_interrompido "$rc" && return "$rc"
+  [[ -z "$repo" ]] || raiz="$repo"
   repo="$(slug "$(basename "$raiz")")"
   [[ -n "$repo" ]] || repo="projeto-$(printf '%s' "$raiz" | md5sum | cut -c1-8)"
   sessao="$repo--coordenador"

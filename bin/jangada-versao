@@ -19,7 +19,7 @@ set -euo pipefail
 # shellcheck source=bin/jangada-config
 source "$(dirname "${BASH_SOURCE[0]}")/jangada-config"
 
-repo=""
+repo=""; conferida=""
 if [[ "${1:-}" == -C ]]; then
   [[ -n "${2:-}" ]] || { echo "jangada-versao: -C pede uma pasta" >&2; exit 1; }
   repo="$2"; shift 2
@@ -29,14 +29,31 @@ case "${1:-}" in
   -h|--ajuda|--help) sed -n '2,18s/^# \{0,1\}//p' "$0"; exit 0 ;;
 esac
 if [[ -z "$repo" ]]; then
-  repo="$(git rev-parse --show-toplevel 2>/dev/null || echo "$JANGADA_CORE_PATH")"
+  jangada_git_conferir "$PWD" || exit "$?"
+  conferida="$PWD"
+  rc=0
+  repo="$(jangada_git_consulta rev-parse --show-toplevel)" || rc=$?
+  jangada_git_interrompido "$rc" && exit "$rc"
+  [[ -n "$repo" ]] || repo="$JANGADA_CORE_PATH"
 fi
-g() { git -C "$repo" "$@"; }
-g rev-parse --git-dir >/dev/null 2>&1 || { echo "jangada-versao: $repo não é um repositório git" >&2; exit 1; }
+[[ "$repo" == "$conferida" ]] || jangada_git_conferir "$repo" || exit "$?"
+g() {
+  case "$1" in
+    add|commit) jangada_git_do_dono -C "$repo" "$@" ;;
+    tag)
+      if [[ "${2:-}" == -a ]]; then jangada_git_do_dono -C "$repo" "$@"
+      else jangada_git_seguro -C "$repo" "$@"; fi ;;
+    *) jangada_git_seguro -C "$repo" "$@" ;;
+  esac
+}
+rc=0
+jangada_git_consulta -C "$repo" rev-parse --git-dir >/dev/null || rc=$?
+jangada_git_interrompido "$rc" && exit "$rc"
+((rc == 0)) || { echo "jangada-versao: $repo não é um repositório git" >&2; exit 1; }
 
 # Tags de versão, da mais nova para a mais velha.
 versoes() { g tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname; }
-ultima() { versoes | head -n1; }
+ultima() { versoes | sed -n '1p'; }
 
 # Mudanças no intervalo, em grupos. Sem argumento DE, desde o início.
 mudancas() {
@@ -56,6 +73,7 @@ mudancas() {
       outras+="- $assunto"$'\n'
     fi
   done < <(g log --no-merges --format=%s "$intervalo" | tr -d '\000-\010\013-\037\177')
+  wait "$!" || return "$?"
   local sep=""
   [[ -n "$novas" ]] && { printf '### Novidades\n\n%s' "$novas"; sep=1; }
   [[ -n "$correcoes" ]] && { [[ -n "$sep" ]] && echo; printf '### Correções\n\n%s' "$correcoes"; sep=1; }
@@ -68,6 +86,7 @@ mudancas() {
 registro() {
   local nova="${1:-}" tags=() i corpo topo
   mapfile -t tags < <(versoes)
+  wait "$!" || return "$?"
   printf '# Registro de mudanças\n\n'
   printf 'Gerado das mensagens de commit por `jangada-versao --lancar`; não edite\n'
   printf 'à mão. A versão instalada aparece em `jangada-versao`.\n'
@@ -94,10 +113,13 @@ maior() {  # maior A B: A > B, em versão X.Y.Z
 
 case "${1:-}" in
   "")
-    if v="$(g describe --tags --match 'v[0-9]*' 2>/dev/null)"; then
+    if v="$(jangada_git_consulta -C "$repo" describe --tags --match 'v[0-9]*')"; then
       echo "${v#v}"
     else
-      echo "sem versão ($(g rev-parse --short HEAD))"
+      rc=$?
+      jangada_git_interrompido "$rc" && exit "$rc"
+      cabeca="$(g rev-parse --short HEAD)" || exit "$?"
+      echo "sem versão ($cabeca)"
     fi
     ;;
   --novidades)
@@ -110,8 +132,12 @@ case "${1:-}" in
   --lancar)
     nova="${2:-}"
     [[ "$nova" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "jangada-versao: versão inválida: '$nova' (use X.Y.Z)" >&2; exit 1; }
-    [[ -z "$(g status --porcelain)" ]] || { echo "jangada-versao: há mudanças sem commit em $repo" >&2; exit 1; }
-    ! g rev-parse -q --verify "refs/tags/v$nova" >/dev/null || { echo "jangada-versao: a tag v$nova já existe" >&2; exit 1; }
+    estado="$(g status --porcelain)" || exit "$?"
+    [[ -z "$estado" ]] || { echo "jangada-versao: há mudanças sem commit em $repo" >&2; exit 1; }
+    rc=0
+    g rev-parse -q --verify "refs/tags/v$nova" >/dev/null || rc=$?
+    jangada_git_interrompido "$rc" && exit "$rc"
+    ((rc != 0)) || { echo "jangada-versao: a tag v$nova já existe" >&2; exit 1; }
     anterior="$(ultima)"
     if [[ -n "$anterior" ]] && ! maior "$nova" "${anterior#v}"; then
       echo "jangada-versao: $nova não é maior que ${anterior#v}" >&2; exit 1

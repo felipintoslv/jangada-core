@@ -294,7 +294,7 @@ conferir_estado() {
       || recusar "worktree ($comum_wt) e raiz ($comum_raiz) são de repositórios diferentes"
     while IFS= read -r -d '' linha; do
       [[ "$linha" == "worktree "* && "$(realpath -m -- "${linha#worktree }")" == "$real" ]] && registrado=1
-    done < <(jangada_git_consulta --pasta-mensagem "$worktree" -C "$raiz" worktree list --porcelain -z)
+    done < <(jangada_raiz_ler "$raiz" "$worktree" --consulta worktree list --porcelain -z)
     wait "$!" || leitura_rc=$?
     if jangada_git_interrompido "$leitura_rc"; then
       preservar_por_falha "a leitura dos worktrees foi interrompida em $worktree (código $leitura_rc)" && return 0

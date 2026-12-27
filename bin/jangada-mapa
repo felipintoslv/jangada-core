@@ -48,12 +48,13 @@ if ((usar_repomix)); then
   fi
 fi
 
-python3 - "$alvo" "$max_linhas" "$com_arvore" "$apenas_arvore" <<'PY'
+python3 -I -B - "$(dirname "${BASH_SOURCE[0]}")/.." "$alvo" "$max_linhas" "$com_arvore" "$apenas_arvore" <<'PY'
 import sys
 import os
 import re
 import ast
-import subprocess
+sys.path.insert(0, sys.argv.pop(1))
+from nucleo.git_seguro import git, conferir_pasta
 
 alvo = sys.argv[1]
 max_linhas = int(sys.argv[2])
@@ -70,27 +71,22 @@ def adicionar(linha):
 arquivos = []
 eh_git = False
 try:
-    res = subprocess.run(
-        ["git", "-C", alvo, "rev-parse", "--is-inside-work-tree"],
-        capture_output=True,
-        text=True,
-        check=False
-    )
+    conferir_pasta(alvo)
+    res = git(alvo, "rev-parse", "--is-inside-work-tree", text=True, consulta=True)
     eh_git = (res.returncode == 0 and res.stdout.strip() == "true")
-except Exception:
+except (TimeoutError, ValueError) as erro:
+    sys.exit(str(erro))
+except OSError:
     eh_git = False
 
 if eh_git:
     try:
-        res = subprocess.run(
-            ["git", "-C", alvo, "ls-files"],
-            capture_output=True,
-            text=True,
-            check=False
-        )
+        res = git(alvo, "ls-files", text=True, consulta=True)
         if res.returncode == 0 and res.stdout.strip():
             arquivos = sorted([f for f in res.stdout.splitlines() if f.strip()])
-    except Exception:
+    except (TimeoutError, ValueError) as erro:
+        sys.exit(str(erro))
+    except OSError:
         arquivos = []
 
 ignorar_dirs = {".git", ".cache", "node_modules", "venv", ".venv", "__pycache__", "tmp"}

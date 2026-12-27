@@ -128,6 +128,8 @@ reflink_provavel() {
   fi
 }
 
+jangada_git_conferir "$raiz" || exit "$?"
+jangada_git_conferir "$worktree" "$raiz" || exit "$?"
 copiados=0; ligados=0
 
 # 1. Cópia do que o .worktreeinclude pede.
@@ -136,15 +138,21 @@ if [[ -f "$raiz/.worktreeinclude" ]]; then
   # ("dados/"), em vez de listar arquivo por arquivo. Sem -z, o git põe entre
   # aspas e em octal todo nome com acento ("dados \303\241rea/"), e o
   # check-ignore abaixo descartava a pasta sem aviso.
-  mapfile -d '' -t candidatos < <(git -C "$raiz" ls-files -z --others --ignored --directory \
-    --exclude-from="$raiz/.worktreeinclude" 2>/dev/null || true)
+  mapfile -d '' -t candidatos < <(jangada_git_consulta -C "$raiz" ls-files -z --others --ignored --directory \
+    --exclude-from="$raiz/.worktreeinclude")
+  rc_git=0
+  wait "$!" || rc_git=$?
+  jangada_git_interrompido "$rc_git" && exit "$rc_git"
   itens=()
   for c in "${candidatos[@]}"; do
     c="${c%/}"
     caminho_seguro "$c" || { avisar "caminho recusado: $c"; continue; }
     # Só o que o próprio git ignora. Arquivo novo ainda não commitado não é
     # assunto do worktree.
-    git -C "$raiz" check-ignore -q -- "$c" || continue
+    rc_git=0
+    jangada_git_seguro -C "$raiz" check-ignore -q -- "$c" || rc_git=$?
+    jangada_git_interrompido "$rc_git" && exit "$rc_git"
+    ((rc_git == 0)) || continue
     [[ -e "$worktree/$c" || -L "$worktree/$c" ]] && continue
     itens+=("$c")
   done
@@ -182,6 +190,7 @@ fi
 
 # 2. Links simbólicos para o que é grande demais para copiar.
 if [[ -f "$raiz/.jangada/links" ]]; then
+  links="$(jangada_ler_regular "$raiz/.jangada/links")" || exit "$?"
   while IFS= read -r c || [[ -n "$c" ]]; do
     c="${c%%#*}"
     c="$(sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' <<<"$c")"
@@ -198,15 +207,18 @@ if [[ -f "$raiz/.jangada/links" ]]; then
       # Um padrão só de pasta ("dados/") não cobre o link, que para o git é
       # arquivo: o link apareceria como novo no worktree e o agente poderia
       # fazer commit dele. Nesse caso o link sai e fica o aviso.
-      if ! git -C "$worktree" check-ignore -q -- "$c"; then
+      rc_git=0
+      jangada_git_seguro -C "$worktree" check-ignore -q -- "$c" || rc_git=$?
+      if ((rc_git)); then
         rm -f -- "$worktree/$c"
+        jangada_git_interrompido "$rc_git" && exit "$rc_git"
         avisar "$c não é ignorado como arquivo no worktree; link desfeito."
         avisar "no .gitignore, escreva \"/$c\" (sem a barra final) em vez de \"$c/\"."
         continue
       fi
     fi
     ligados=$((ligados + 1))
-  done <"$raiz/.jangada/links"
+  done <<<"$links"
 fi
 
 ((copiados + ligados)) && echo "preparar: $copiados copiado(s), $ligados link(s) em $worktree"

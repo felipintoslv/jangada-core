@@ -195,11 +195,19 @@ registro_ferramentas=""; cotas_modelos='[]'
 artefato=""; cortado=false
 tentativas="${JANGADA_DELEGAR_TENTATIVAS:-[]}"
 roteamento_id="${JANGADA_DELEGAR_ROTEAMENTO_ID:-$delegacao_id}"
-pasta="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-projeto="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+jangada_git_conferir "$PWD" || exit "$?"
+rc_git=0
+pasta="$(jangada_git_consulta rev-parse --show-toplevel)" || rc_git=$?
+jangada_git_interrompido "$rc_git" && exit "$rc_git"
+[[ -n "$pasta" ]] || pasta="$PWD"
+rc_git=0
+projeto="$(jangada_git_consulta rev-parse --path-format=absolute --git-common-dir)" || rc_git=$?
+jangada_git_interrompido "$rc_git" && exit "$rc_git"
 projeto="$(basename "$(dirname "${projeto:-$pasta/.}")")"
 # No clone da sessão o nome é o da raiz gravada no config dele.
-raiz_clone="$(git config --local --get jangada.raiz 2>/dev/null || true)"
+rc_git=0
+raiz_clone="$(jangada_git_consulta config --local --get jangada.raiz)" || rc_git=$?
+jangada_git_interrompido "$rc_git" && exit "$rc_git"
 [[ "$raiz_clone" != /* ]] || projeto="$(basename "$raiz_clone")"
 
 if [[ "$destino" == local ]]; then
@@ -1081,7 +1089,11 @@ conferir_conta() {
     # tarefa, fora do isolamento.
     principal="$raiz_clone"
     [[ "$principal" == /* ]] \
-      || principal="$(jangada_git_seguro -C "$pasta" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p' || true)"
+      || { rc_git=0
+         principal="$(jangada_git_consulta -C "$pasta" worktree list --porcelain | sed -n '1s/^worktree //p')" || rc_git=$?
+         jangada_git_interrompido "$rc_git" && exit "$rc_git"
+         :
+       }
     retomar="fora da sessão isolada, rode jangada-agentes --confianca ${JANGADA_SESSAO:-SESSAO}"
     if [[ -n "$principal" && "$principal" != "$pasta" ]]; then
       if jangada_agy_confia "$principal"; then
