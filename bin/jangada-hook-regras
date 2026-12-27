@@ -34,44 +34,56 @@ responder() { # evento, texto
   jq -nc --arg e "$1" --arg t "$2" '{hookSpecificOutput: {hookEventName: $e, additionalContext: $t}}'
 }
 
-# Até MAX_LINHAS números de linha da saída do grep -n, separados por vírgula.
-linhas() { cut -d: -f1 | head -n "$MAX_LINHAS" | paste -sd, -; }
-
 conferir_arquivo() { # caminho absoluto, caminho para exibir
-  local f="$1" nome="$2" achado saida
-  [[ -f "$f" && ! -L "$f" && -r "$f" ]] || return 0
-  (( $(stat -c %s -- "$f" 2>/dev/null || echo "$LIMITE_ARQUIVO") < LIMITE_ARQUIVO )) || return 0
-  # grep -I trata arquivo binário como sem ocorrência.
-  if [[ -n "${HOME:-}" && "$HOME" != / ]]; then
-    achado="$(LC_ALL=C timeout 5 grep -I -n -F -- "$HOME" "$f" 2>/dev/null | linhas)"
-    [[ -z "$achado" ]] || printf -- '- %s: caminho pessoal (o valor de $HOME) na linha %s; use ~ ou caminho relativo\n' "$nome" "$achado"
-  fi
-  if [[ "$f" == *.md ]]; then
-    achado="$(LC_ALL=C.UTF-8 timeout 5 grep -I -n -F -- $'\xe2\x80\x94' "$f" 2>/dev/null | linhas)"
-    [[ -z "$achado" ]] || printf -- '- %s: travessão na linha %s; use vírgula, dois-pontos ou frase nova\n' "$nome" "$achado"
-  fi
-  if [[ "$f" == *.sh ]] || head -n1 -- "$f" 2>/dev/null | grep -qE '^#!.*[/ ]bash([[:space:]]|$)'; then
-    if command -v shellcheck >/dev/null 2>&1; then
-      # Só linha e código: a mensagem pode citar trechos do arquivo.
-      saida="$(cd "$cwd" && timeout 5 shellcheck -x -S warning -f gcc -- "$f" 2>/dev/null \
-        | sed -nE 's/^.*:([0-9]+):[0-9]+: [a-z]+: .*\[(SC[0-9]+)\]$/linha \1: \2/p' | head -n "$MAX_LINHAS")"
-      [[ -z "$saida" ]] || printf -- '- %s: shellcheck -S warning:\n%s\n' "$nome" "$saida"
-    fi
-  fi
-  if [[ "$f" == *.py ]]; then
-    # compile() sobre os bytes no lugar de py_compile: respeita a declaração de
-    # codificação e não grava __pycache__. Só linha e tipo do erro, sem trecho.
-    saida="$(timeout 5 python3 -B -I -c '
-import sys
+  timeout --kill-after=2 5 python3 -I -B -c '
+import os, re, shutil, subprocess, sys
+sys.path.insert(0, sys.argv[1] + "/nucleo")
+from retencao import ler
+f, nome, cwd, limite, max_linhas = sys.argv[2:]
 try:
-    compile(open(sys.argv[1], "rb").read(), "arquivo", "exec")
-except SyntaxError as e:
-    print(f"linha {e.lineno or 0}: {type(e).__name__}")
-except (ValueError, OSError) as e:
-    print(type(e).__name__)
-' "$f" 2>/dev/null | head -n 1)"
-    [[ -z "$saida" ]] || printf -- '- %s: erro de sintaxe Python:\n%s\n' "$nome" "$saida"
-  fi
+    dados = ler(None, f)
+except (OSError, ValueError):
+    sys.exit(0)
+if len(dados) >= int(limite):
+    sys.exit(0)
+
+def linhas(padrao):
+    return ",".join(
+        [str(i) for i, linha in enumerate(dados.split(b"\n"), 1) if padrao in linha][:int(max_linhas)])
+
+casa = os.environ.get("HOME", "")
+if b"\0" not in dados:
+    if casa and casa != "/":
+        achado = linhas(os.fsencode(casa))
+        if achado:
+            print(f"- {nome}: caminho pessoal (o valor de $HOME) na linha {achado}; use ~ ou caminho relativo")
+    if f.endswith(".md"):
+        try:
+            dados.decode("utf-8")
+        except UnicodeDecodeError:
+            pass
+        else:
+            achado = linhas("\u2014".encode())
+            if achado:
+                print(f"- {nome}: travessão na linha {achado}; use vírgula, dois-pontos ou frase nova")
+if f.endswith(".sh") or re.match(rb"^#!.*[/ ]bash(?:[\t\r ]|$)", dados.split(b"\n", 1)[0]):
+    if shutil.which("shellcheck"):
+        # SCRIPTDIR e a busca de .shellcheckrc dependem do caminho original.
+        p = subprocess.run(["shellcheck", "-x", "-S", "warning", "-f", "gcc", "--", f],
+                           cwd=cwd, capture_output=True, timeout=5)
+        saida = re.findall(rb"^.*:([0-9]+):[0-9]+: [a-z]+: .*\[(SC[0-9]+)\]$", p.stdout, re.M)
+        if saida:
+            print(f"- {nome}: shellcheck -S warning:")
+            for linha, codigo in saida[:int(max_linhas)]:
+                print("linha " + linha.decode() + ": " + codigo.decode())
+if f.endswith(".py"):
+    try:
+        compile(dados, "arquivo", "exec")
+    except SyntaxError as erro:
+        print(f"- {nome}: erro de sintaxe Python:\nlinha {erro.lineno or 0}: {type(erro).__name__}")
+    except ValueError as erro:
+        print(f"- {nome}: erro de sintaxe Python:\n{type(erro).__name__}")
+' "$(dirname "${BASH_SOURCE[0]}")/.." "$1" "$2" "$cwd" "$LIMITE_ARQUIVO" "$MAX_LINHAS" 2>/dev/null
 }
 
 # 0 quando o arquivo está num projeto de pesquisa: a marca .jangada/pesquisa
@@ -208,7 +220,18 @@ coordenacao() {
   if [[ -f "$cwd/.jangada/coordenacao.md" ]]; then
     arq="$cwd/.jangada/coordenacao.md"
   else
-    raiz="$(timeout 5 git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)"
+    raiz="$(timeout --kill-after=2 5 python3 -I -B -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from nucleo.git_seguro import conferir_pasta, git
+try:
+    conferir_pasta(sys.argv[2])
+    p = git(sys.argv[2], "rev-parse", "--show-toplevel", consulta=True, prazo=4)
+    if p.returncode == 0:
+        sys.stdout.buffer.write(p.stdout)
+except (OSError, ValueError):
+    pass
+' "$(dirname "${BASH_SOURCE[0]}")/.." "$cwd" 2>/dev/null)"
     [[ -n "$raiz" && -f "$raiz/.jangada/coordenacao.md" ]] && arq="$raiz/.jangada/coordenacao.md"
   fi
   [[ -n "$arq" ]] || return 0

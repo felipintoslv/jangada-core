@@ -1253,9 +1253,7 @@ previa() {
     # O jangada-validar roda no processo do agente, e o parecer fica numa pasta
     # que ele pode gravar: é o que a sessão registrou, não prova de revisão.
     echo "(gravado pela própria sessão; o --integrar só aceita o parecer gravado fora do isolamento)"
-    if [[ "$pasta" == "$estado_dir" ]]; then
-      head -60 "$validacao"
-    elif registro="$(jangada_ler_da_sessao "$pasta" "$s" "${validacao##*/}")"; then
+    if registro="$(jangada_ler_da_sessao "$pasta" "$s" "${validacao##*/}")"; then
       head -60 <<<"$registro"
     else
       echo "(parecer ilegível: link, FIFO ou acima de 1 MiB)"
