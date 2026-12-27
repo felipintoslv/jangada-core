@@ -245,12 +245,16 @@ if [[ -n "$atendido" ]]; then
     || { echo "jangada-validar: a cópia protegida da sessão não traz pasta e ramo válidos" >&2; exit 1; }
   conferir_clone "$pasta_atendida"
   # No clone da sessão o ramo mora nele; num worktree antigo, na raiz.
-  if [[ "$(jangada_git_seguro -C "$(jangada_repo_do_ramo "$raiz_atendida" "$worktree_atendido")" \
-           rev-parse --verify --quiet "refs/heads/$ramo_atendido^{commit}" 2>/dev/null)" != "$atendido" ]]; then
+  cabeca_atendida="$(jangada_git_consulta -C "$(jangada_repo_do_ramo "$raiz_atendida" "$worktree_atendido")" \
+           rev-parse --verify --quiet "refs/heads/$ramo_atendido^{commit}")" \
+    || { echo "jangada-validar: não foi possível ler o ramo em $pasta_atendida" >&2; exit 1; }
+  if [[ "$cabeca_atendida" != "$atendido" ]]; then
     echo "jangada-validar: pedido recusado: $atendido não é a cabeça do ramo $ramo_atendido da sessão" >&2
     exit 1
   fi
-  if [[ "$(jangada_git_seguro -C "$pasta_atendida" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" != "$atendido" ]]; then
+  cabeca_atendida="$(jangada_git_consulta -C "$pasta_atendida" rev-parse --verify --quiet 'HEAD^{commit}')" \
+    || { echo "jangada-validar: não foi possível ler HEAD em $pasta_atendida" >&2; exit 1; }
+  if [[ "$cabeca_atendida" != "$atendido" ]]; then
     echo "jangada-validar: pedido recusado: a pasta da sessão não está na cabeça do ramo $ramo_atendido" >&2
     exit 1
   fi
@@ -405,7 +409,7 @@ resumo_subagentes() {
 }
 
 dir="$(realpath "${1:-$PWD}")"
-jangada_git_seguro -C "$dir" rev-parse --show-toplevel >/dev/null 2>&1 \
+jangada_git_consulta -C "$dir" rev-parse --show-toplevel >/dev/null \
   || { echo "jangada-validar: $dir não é um repositório git" >&2; exit 1; }
 dir="$(jangada_git_seguro -C "$dir" rev-parse --show-toplevel)"
 conferir_clone "$dir"
@@ -420,7 +424,7 @@ origem_dir="$dir"
 # ao espelho por espelhar, e lá se calculam o ponto de partida e a entrega.
 origem_git() { jangada_git_seguro -C "$origem_dir" "$@"; }
 espelho=""
-espelho_git() { jangada_git_seguro -C / --git-dir="$espelho" "$@"; }
+espelho_git() { jangada_git_do_dono -C / --git-dir="$espelho" "$@"; }
 # No worktree de um agente, a pasta tem o nome da tarefa; o repositório vem
 # da pasta .git comum.
 comum="$(origem_git rev-parse --path-format=absolute --git-common-dir)"
@@ -582,16 +586,25 @@ if [[ -n "$pasta_revisor" && -d "$pasta_revisor" && ! -w "$pasta_revisor" ]]; th
 fi
 if [[ -z "$base" ]]; then
   for r in main master; do
-    jangada_git_seguro -C "${raiz_clone:-$dir}" rev-parse --verify --quiet "refs/heads/$r" >/dev/null && { base="$r"; break; }
+    rc=0
+    if [[ -n "$raiz_clone" ]]; then
+      jangada_git_do_dono -C "$raiz_clone" rev-parse --verify --quiet "refs/heads/$r" >/dev/null || rc=$?
+    else
+      origem_git rev-parse --verify --quiet "refs/heads/$r" >/dev/null || rc=$?
+    fi
+    jangada_git_interrompido "$rc" && exit "$rc"
+    ((rc)) || { base="$r"; break; }
   done
 fi
 # No clone, a base é a da raiz: o ramo base do clone é do agente, que o move.
 base_sha=""
 if [[ -n "$raiz_clone" && -n "$base" ]]; then
-  base_sha="$(jangada_git_seguro -C "$raiz_clone" rev-parse --verify --quiet "refs/heads/$base^{commit}")" \
+  base_sha="$(jangada_git_do_dono -C "$raiz_clone" rev-parse --verify --quiet "refs/heads/$base^{commit}")" \
     || { echo "jangada-validar: a base $base não existe em $raiz_clone" >&2; exit 1; }
 elif [[ -n "$base" ]]; then
-  base_sha="$(origem_git rev-parse --verify --quiet "$base^{commit}" || true)"
+  rc=0
+  base_sha="$(origem_git rev-parse --verify --quiet "$base^{commit}")" || rc=$?
+  jangada_git_interrompido "$rc" && exit "$rc"
 fi
 cabeca="$(origem_git rev-parse --verify 'HEAD^{commit}')"
 
@@ -604,18 +617,24 @@ cabeca="$(origem_git rev-parse --verify 'HEAD^{commit}')"
 espelhar() {
   # O agente pode ter trocado o alternates desde a primeira conferência.
   conferir_clone "$origem_dir"
-  local comum_base trocas=()
-  comum_base="$(realpath -e -- "$(jangada_git_seguro -C "${raiz_clone:-$origem_dir}" rev-parse --path-format=absolute --git-common-dir)")" \
-    && espelho="$(jangada_espelho "$comum_base")" || return 1
+  local comum_base origem_base="" substituicoes trocas=()
+  if [[ -n "$raiz_clone" ]]; then
+    comum_base="$(jangada_git_do_dono -C "$raiz_clone" rev-parse --path-format=absolute --git-common-dir)" || return 1
+    origem_base=dono
+  else
+    comum_base="$(origem_git rev-parse --path-format=absolute --git-common-dir)" || return 1
+  fi
+  comum_base="$(realpath -e -- "$comum_base")" && espelho="$(jangada_espelho "$comum_base")" || return 1
   chave="$(printf '%s' "$rotulo" | sha256sum | cut -c1-16)"
-  if ! { { [[ -z "$base_sha" ]] || trazer "$comum_base" "$base_sha" base; } && trazer "$comum" "$cabeca" cabeca; }; then
+  if ! { { [[ -z "$base_sha" ]] || trazer "$comum_base" "$base_sha" base "$origem_base"; } && trazer "$comum" "$cabeca" cabeca; }; then
     if [[ -e "$comum_base/shallow" ]]; then
       echo "jangada-validar: ${raiz_clone:-$origem_dir} é um repositório raso, e a revisão precisa da história inteira: git -C ${raiz_clone:-$origem_dir} fetch --unshallow" >&2
     fi
     echo "jangada-validar: o espelho recusou os objetos da entrega (objeto adulterado ou repositório corrompido)" >&2
     return 1
   fi
-  [[ -z "$(origem_git for-each-ref --count=1 refs/replace)" ]] || trocas+=(refs/replace)
+  substituicoes="$(origem_git for-each-ref --count=1 refs/replace)" || return 1
+  [[ -z "$substituicoes" ]] || trocas+=(refs/replace)
   [[ ! -e "$comum/info/grafts" ]] || trocas+=(info/grafts)
   [[ ! -e "$comum/shallow" ]] || trocas+=(shallow)
   if ((${#trocas[@]})); then
@@ -626,8 +645,13 @@ espelhar() {
 # por causa do shallow sai com 0.
 trazer() {
   local ref="refs/jangada/$chave/$3"
-  espelho_git fetch -q --no-tags --upload-pack "$JANGADA_GIT_ENVIO" "$1" "+$2:$ref" \
-    && [[ "$(espelho_git rev-parse --verify --quiet "$ref")" == "$2" ]]
+  if [[ "${4:-}" == dono ]]; then
+    espelho_git fetch -q --no-tags --upload-pack "$JANGADA_GIT_ENVIO" "$1" "+$2:$ref" || return 1
+  else
+    jangada_git_seguro -C "$origem_dir" --git-dir="$espelho" fetch -q --no-tags \
+      --upload-pack "$JANGADA_GIT_ENVIO" "$1" "+$2:$ref" || return 1
+  fi
+  [[ "$(espelho_git rev-parse --verify --quiet "$ref")" == "$2" ]]
 }
 if ! espelhar; then
   echo "jangada-validar: não foi possível congelar a entrega para a revisão" >&2
@@ -710,7 +734,8 @@ trap limpar_fotos EXIT
 pasta_git() { jangada_git_refeito "$origem_dir" "$indice" "$espelho/objects" "$@"; }
 avisar_marcas() {
   local marcados
-  marcados="$(jangada_indice_marcas "$origem_dir" | tr '\0' ' ' | tr -d '\000-\037\177' | head -c 300)"
+  marcados="$(jangada_indice_marcas "$origem_dir" | tr '\0' ' ' | tr -d '\000-\037\177')" || return 1
+  marcados="${marcados:0:300}"
   if [[ -n "$marcados" ]]; then
     echo "jangada-validar: aviso: marca assume-unchanged ou skip-worktree no índice, que a revisão ignora: $marcados" >&2
   fi
@@ -724,7 +749,7 @@ commit_da_arvore() (
 congelar() {
   local indice arvore_rastreados fotos rc=0
   indice="$(mktemp -d)" || return 1
-  avisar_marcas
+  avisar_marcas || return 1
   { jangada_indice_refazer "$origem_dir" "$indice" "$cabeca" "$espelho/objects" \
       && pasta_git add -u && arvore_rastreados="$(pasta_git write-tree)" \
       && pasta_git add -A && arvore_candidato="$(pasta_git write-tree)"; } || rc=1

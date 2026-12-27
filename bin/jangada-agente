@@ -422,7 +422,10 @@ listar_projetos() {
 escolher_projeto() {
   [[ -z "$projeto" ]] || return 0
   projeto="$(listar_projetos | fzf --prompt 'projeto > ' --height 60% --reverse \
-    --preview 'timeout 5 git -C {} log --oneline -8 2>/dev/null; echo; ls {}' )" || true
+    --preview 'bash -c '\''source "$JANGADA_CORE_PATH/bin/jangada-config"; rc=0;
+      jangada_pasta_conferir "$1" || rc=$?;
+      ((rc == 0 || rc == 2)) && jangada_git_consulta -C "$1" log --oneline -8;
+      echo; ls -- "$1"'\'' _ {}' )" || true
   [[ -n "$projeto" ]] || exit 0
 }
 
@@ -436,7 +439,8 @@ localizar_projeto() {
   jangada_pasta_conferir "$projeto" || clone_rc=$?
   ((clone_rc == 0 || clone_rc == 2)) || return 1
   jangada_git_da_pasta "$projeto" || return 1
-  if [[ -n "$JANGADA_GIT_DIR" ]] && jangada_git_seguro -C "$projeto" rev-parse --show-toplevel >/dev/null 2>&1; then
+  if [[ -n "$JANGADA_GIT_DIR" ]]; then
+    jangada_git_consulta -C "$projeto" rev-parse --show-toplevel >/dev/null || return 1
     eh_git=1
     raiz="$JANGADA_GIT_RAIZ"
   fi
@@ -774,7 +778,7 @@ desfazer_worktree() {
   if ((worktree_criado)); then
     rm -rf -- "$worktree" || true
   fi
-  if ((ramo_novo)); then git -C "$raiz" branch -d "$ramo" || true; fi
+  if ((ramo_novo)); then jangada_git_do_dono -C "$raiz" branch -d "$ramo" || true; fi
 }
 
 # A pasta da sessão é um clone próprio (jangada_clone_criar), com o ramo na
@@ -789,9 +793,9 @@ criar_clone() {
     desfazer_worktree
     exit 1
   fi
-  inicio="$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "refs/heads/$1^{commit}")" \
+  inicio="$(jangada_git_do_dono -C "$raiz" rev-parse --verify --quiet "refs/heads/$1^{commit}")" \
     || { echo "jangada-agente: o ramo $1 não tem commit em $raiz" >&2; desfazer_worktree; exit 1; }
-  [[ "$base" == HEAD ]] || ponta="$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "refs/heads/$base^{commit}" || true)"
+  [[ "$base" == HEAD ]] || ponta="$(jangada_git_do_dono -C "$raiz" rev-parse --verify --quiet "refs/heads/$base^{commit}" || true)"
   # Conferência de existência e criação rodam sob trava da pasta pai: uma
   # abertura simultânea para o mesmo nome falha sem remover o clone da outra.
   _criar_clone_sob_trava() {
@@ -918,7 +922,7 @@ desambiguar_e_criar_clone() {
   while true; do
     novo_nome="$nome-$idx"
     cand_sessao="$repo--$novo_nome"
-    if git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" \
+    if jangada_git_do_dono -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" \
       || [[ -e "$JANGADA_WORKTREES/$repo/$novo_nome" || -L "$JANGADA_WORKTREES/$repo/$novo_nome" ]] \
       || [[ -e "$JANGADA_ESTADO/sessoes/$cand_sessao" || -L "$JANGADA_ESTADO/sessoes/$cand_sessao" ]] \
       || [[ -e "$JANGADA_ESTADO/agentes/$cand_sessao.json" || -L "$JANGADA_ESTADO/agentes/$cand_sessao.json" ]] \
@@ -927,7 +931,7 @@ desambiguar_e_criar_clone() {
       continue
     fi
     adquirir_trava_abertura "$cand_sessao"
-    if git -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" \
+    if jangada_git_do_dono -C "$raiz" show-ref --verify --quiet "refs/heads/agente/$novo_nome" \
       || [[ -e "$JANGADA_WORKTREES/$repo/$novo_nome" || -L "$JANGADA_WORKTREES/$repo/$novo_nome" ]] \
       || [[ -e "$JANGADA_ESTADO/sessoes/$cand_sessao" || -L "$JANGADA_ESTADO/sessoes/$cand_sessao" ]] \
       || [[ -e "$JANGADA_ESTADO/agentes/$cand_sessao.json" || -L "$JANGADA_ESTADO/agentes/$cand_sessao.json" ]] \
@@ -943,7 +947,7 @@ desambiguar_e_criar_clone() {
     nome="$novo_nome"
     ramo="agente/$nome"
     worktree="$JANGADA_WORKTREES/$repo/$nome"
-    git -C "$raiz" branch "$ramo" HEAD
+    jangada_git_do_dono -C "$raiz" branch "$ramo" HEAD
     ramo_novo=1
     criar_clone "$ramo"
     return 0
@@ -973,9 +977,9 @@ fi
 if ((eh_git)) && [[ -n "$nome" ]]; then
   worktree="$JANGADA_WORKTREES/$repo/$nome"
   ramo="agente/$nome"
-  base="$(jangada_git_seguro -C "$raiz" rev-parse --abbrev-ref HEAD)"
+  base="$(jangada_git_do_dono -C "$raiz" rev-parse --abbrev-ref HEAD)"
   # Remove registros de worktrees cujas pastas foram apagadas à mão.
-  ((anexar)) || git -C "$raiz" worktree prune --expire now
+  ((anexar)) || jangada_git_do_dono -C "$raiz" worktree prune --expire now
   if ((anexar)); then
     :
   elif [[ -d "$worktree" && ( -e "$worktree/.git" || -L "$worktree/.git" ) ]]; then
@@ -988,13 +992,13 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
     # segue assim até ser encerrado; não é convertido por baixo da sessão.
     [[ ! -f "$worktree/.git" ]] \
       || echo "aviso: $worktree é worktree antigo, que divide os objetos e as refs com $raiz; encerre-o com jangada-agente-fim para a próxima sessão vir em clone próprio" >&2
-  elif git -C "$raiz" show-ref --verify --quiet "refs/heads/$ramo"; then
-    if git -C "$raiz" merge-base --is-ancestor "refs/heads/$ramo" "$base" 2>/dev/null; then
+  elif jangada_git_do_dono -C "$raiz" show-ref --verify --quiet "refs/heads/$ramo"; then
+    if jangada_git_do_dono -C "$raiz" merge-base --is-ancestor "refs/heads/$ramo" "$base" 2>/dev/null; then
       echo "ramo $ramo já estava integrado em $base; reiniciado a partir do HEAD"
-      git -C "$raiz" branch -f "$ramo" HEAD
+      jangada_git_do_dono -C "$raiz" branch -f "$ramo" HEAD
       criar_clone "$ramo"
     else
-      novos="$(git -C "$raiz" log --oneline "$base..$ramo" 2>/dev/null | head -10 || true)"
+      novos="$(jangada_git_do_dono -C "$raiz" log --oneline "$base..$ramo" 2>/dev/null | head -10 || true)"
       if [[ -t 0 ]]; then
         echo "aviso: o ramo $ramo já existe e tem commits não integrados em $base:" >&2
         printf '%s\n' "$novos" >&2
@@ -1019,7 +1023,7 @@ if ((eh_git)) && [[ -n "$nome" ]]; then
       fi
     fi
   else
-    git -C "$raiz" branch "$ramo" HEAD
+    jangada_git_do_dono -C "$raiz" branch "$ramo" HEAD
     ramo_novo=1
     criar_clone "$ramo"
   fi
@@ -1313,11 +1317,16 @@ if ((sessao_nova)); then
   if ! [[ "$coordenador_sessao" =~ ^[A-Za-z0-9_.-]{1,255}$ && -f "$JANGADA_ESTADO/coordenadores/$coordenador_sessao.json" ]]; then
     coordenador_sessao=""
   fi
+  inicio_registro=""
+  if ((eh_git)); then
+    inicio_registro="$(jangada_git_consulta -C "$dir" rev-parse HEAD)" \
+      || { desfazer_abertura; exit 1; }
+  fi
   registro="$(jq -n --arg sessao "$sessao" --arg dir "$dir" --arg raiz "$raiz" --arg worktree "$worktree" \
     --arg ramo "$ramo" --arg base "$base" --arg agente "$agente" \
     --argjson modelos "$modelos_tarefa" --argjson modo "$modo" \
     --arg agora "$(jangada_data_iso)" \
-    --arg inicio "$( ((eh_git)) && jangada_git_seguro -C "$dir" rev-parse HEAD 2>/dev/null || true)" \
+    --arg inicio "$inicio_registro" \
     --arg tarefa "$prompt" --arg perfil "$perfil" --arg comando "$cmd_base" \
     --arg atividade "$atividade" --arg tarefa_id "$tarefa_id" --arg execucao "$execucao" \
     --arg revisor "$revisor_efetivo" --arg delegar "$delegar" --arg coordenador "${coordenador:-dono}" \

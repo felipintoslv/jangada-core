@@ -160,8 +160,8 @@ aviso_unico() {
   base="$(jq -r '.base // "" | tostring' "$copia" 2>/dev/null || true)"
   if [[ "$ramo" =~ ^agente/[a-z0-9_][a-z0-9_-]*$ && "$raiz" == /* && -d "$raiz" && -n "$base" ]] \
      && jangada_alternates_regular "$raiz"; then
-    candidato="$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "$ramo^{commit}" 2>/dev/null || true)"
-    base_sha="$(jangada_git_seguro -C "$raiz" rev-parse --verify --quiet "$base^{commit}" 2>/dev/null || true)"
+    candidato="$(jangada_git_do_dono -C "$raiz" rev-parse --verify --quiet "$ramo^{commit}" 2>/dev/null || true)"
+    base_sha="$(jangada_git_do_dono -C "$raiz" rev-parse --verify --quiet "$base^{commit}" 2>/dev/null || true)"
   fi
   provedor_unico aviso "$1" "$candidato" "$base_sha"
 }
@@ -516,7 +516,7 @@ pasta_restauravel() {
     p="$(realpath -m -- "$p")"
     [[ "$real" == "$p" || "$real" == "$p"/* ]] && return 1
   done
-  raiz="$(jangada_git_seguro -C "$real" rev-parse --show-toplevel 2>/dev/null)" || return 1
+  raiz="$(jangada_git_consulta -C "$real" rev-parse --show-toplevel)" || return 1
   [[ "$(realpath -m -- "$raiz")" == "$real" ]] || return 1
   printf '%s\n' "$real"
 }
@@ -1213,13 +1213,13 @@ previa() {
     cabeca=""
     [[ "$ramo_s" =~ ^agente/[a-z0-9_][a-z0-9_-]*$ && "$raiz_s" == /* && -d "$raiz_s" ]] \
       && jangada_alternates_regular "$raiz_s" \
-      && cabeca="$(jangada_git_seguro -C "$raiz_s" rev-parse --verify --quiet "$ramo_s^{commit}" 2>/dev/null || true)"
+      && cabeca="$(jangada_git_do_dono -C "$raiz_s" rev-parse --verify --quiet "$ramo_s^{commit}" 2>/dev/null || true)"
     [[ -f "$revisoes/validacao-$s.aprovado" ]] \
       && IFS=$'\t' read -r c l i v t b < <(jq -r 'objects | [.candidate_sha, .limpo, .independent, .local_verified, .candidate_tree, .base_sha] | map(tostring) | @tsv' \
         "$revisoes/validacao-$s.aprovado" 2>/dev/null)
     if [[ -n "$c" && "$c" == "$cabeca" ]] && { [[ "$v" != true ]] \
-       || [[ "$t" != "$(jangada_git_seguro -C "$raiz_s" rev-parse --verify --quiet "$cabeca^{tree}" 2>/dev/null || true)" ]] \
-       || [[ -z "$base_s" || "$b" != "$(jangada_git_seguro -C "$raiz_s" rev-parse --verify --quiet "$base_s^{commit}" 2>/dev/null || true)" ]]; }; then
+       || [[ "$t" != "$(jangada_git_do_dono -C "$raiz_s" rev-parse --verify --quiet "$cabeca^{tree}" 2>/dev/null || true)" ]] \
+       || [[ -z "$base_s" || "$b" != "$(jangada_git_do_dono -C "$raiz_s" rev-parse --verify --quiet "$base_s^{commit}" 2>/dev/null || true)" ]]; }; then
       echo "(aprovação incompleta ou inválida para a árvore e a base atuais)"
     elif [[ -n "$c" && "$c" == "$cabeca" && "$l" == true && "$i" != true ]]; then
       echo "(autorrevisão do commit atual do ramo, ${c:0:12}: não vale como revisão independente)"
@@ -1256,11 +1256,11 @@ previa_integracao() {
   raiz="$(jq -er '.raiz' "$meta")" && ramo="$(jq -er '.ramo' "$meta")" \
     && base="$(jq -er '.base' "$meta")" || return 1
   [[ "$raiz" == /* && "$ramo" =~ ^agente/[a-z0-9_][a-z0-9_-]*$ ]] || return 1
-  jangada_git_seguro -C / check-ref-format --branch "$base" >/dev/null || return 1
+  jangada_git_do_dono -C / check-ref-format --branch "$base" >/dev/null || return 1
   jangada_alternates_regular "$raiz" || { echo "$JANGADA_ALTERNATES_MOTIVO" >&2; return 1; }
-  candidato="$(jangada_git_seguro -C "$raiz" rev-parse --verify "$ramo^{commit}")" \
-    && base_sha="$(jangada_git_seguro -C "$raiz" rev-parse --verify "$base^{commit}")" || return 1
-  resumo="$(jangada_git_seguro -c core.quotePath=false -C "$raiz" diff --no-renames --numstat "$base_sha" "$candidato" \
+  candidato="$(jangada_git_do_dono -C "$raiz" rev-parse --verify "$ramo^{commit}")" \
+    && base_sha="$(jangada_git_do_dono -C "$raiz" rev-parse --verify "$base^{commit}")" || return 1
+  resumo="$(jangada_git_do_dono -c core.quotePath=false -C "$raiz" diff --no-renames --numstat "$base_sha" "$candidato" \
     | while IFS=$'\t' read -r adicoes remocoes caminho; do
         if [[ "$adicoes" == - ]]; then
           printf '[binário] %s\n' "$caminho"
