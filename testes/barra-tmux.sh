@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Marca de papel na barra do tmux das sessões de agente
-# (agentes/tmux/agentes.conf e marca_papel em bin/).
+# Marca de papel e situação na barra do tmux das sessões de agente
+# (agentes/tmux/agentes.conf, bin/jangada-barra-tmux e marca_papel em bin/).
 #
 # Parte 1, com o tmux real em servidores próprios do teste (TMUX_TMPDIR
 # temporário, nunca o -L jangada do dono): a barra expandida com e sem as
-# opções, comparada à da base num segundo servidor com a configuração de
-# BASE_COMMIT. Parte 2: a marca_papel só grava valores da lista fechada.
+# opções e registros, comparada à da base num segundo servidor com a
+# configuração de BASE_COMMIT, mais atualização automática e servidor sem o
+# comando no PATH. Parte 2: a marca_papel só grava valores da lista fechada.
 # Parte 3, com tmux falso gravando o argv: o new-session e o attach dos três
 # comandos que criam sessão ficam iguais aos da base, fora as opções novas.
 #
@@ -38,10 +39,31 @@ erros_dos_pulados "$tmp"
 # O socket tem limite de 108 bytes, e o caminho entra num nome de sessão, em
 # que o tmux troca "." e ":" por "_": pasta curta e sem ponto.
 sock="$(mktemp -d /tmp/jangada-barra-XXXXXX)"
+state_barra="$tmp/state-barra"
+estado_barra="$state_barra/jangada"
+cfg_barra="$tmp/cfg-barra"
+path_sem_cmd="$tmp/path-sem-cmd"
+mkdir -p "$estado_barra" "$cfg_barra" "$path_sem_cmd"
+ln -s "$(command -v sleep)" "$path_sem_cmd/sleep"
 conf="$repo_jangada/agentes/tmux/agentes.conf"
-ta() { env -u TMUX TMUX_TMPDIR="$sock" tmux -L atual -f "$conf" "$@"; }
+_env_limpo() {
+  local v
+  env_limpo=(-u TMUX)
+  for v in $(compgen -e); do [[ "$v" == JANGADA_* ]] && env_limpo+=(-u "$v"); done
+}
+_env_limpo
+ta() {
+  env "${env_limpo[@]}" \
+    XDG_CONFIG_HOME="$cfg_barra" XDG_STATE_HOME="$state_barra" \
+    PATH="$repo_jangada/bin:$PATH" TMUX_TMPDIR="$sock" tmux -L atual -f "$conf" "$@"
+}
+t_sem_cmd() {
+  env "${env_limpo[@]}" \
+    XDG_CONFIG_HOME="$cfg_barra" XDG_STATE_HOME="$state_barra" \
+    PATH="$path_sem_cmd" TMUX_TMPDIR="$sock" "$(command -v tmux)" -L sem-cmd -f "$conf" "$@"
+}
 tb() { env -u TMUX TMUX_TMPDIR="$sock" tmux -L base -f "$tmp/base.conf" "$@"; }
-trap 'ta kill-server >/dev/null 2>&1; tb kill-server >/dev/null 2>&1; rm -rf "$tmp" "$sock"' EXIT
+trap 'ta kill-server >/dev/null 2>&1; tb kill-server >/dev/null 2>&1; t_sem_cmd kill-server >/dev/null 2>&1; rm -rf "$tmp" "$sock"' EXIT
 
 if ! git -C "$repo_jangada" show "$BASE_COMMIT:agentes/tmux/agentes.conf" >"$tmp/base.conf" 2>/dev/null; then
   echo "FALHA sem o commit $BASE_COMMIT no repositório: a barra da base não pode ser comparada"
@@ -139,6 +161,410 @@ sem_vermelho() { grep -qF "#[fg=red]y" "$1" && ! grep -qF $'\e[31m' "$1"; }
 conferir "nome com #( e #[: a barra não muda o estilo" sem_vermelho "$tmp/desenho"
 sleep 1
 conferir "nenhum #( do nome ou das opções rodou" [ ! -e "$sock/executou" ]
+
+echo "== situação na barra do tmux"
+conferir "status-interval é 5 s" [ "$(ta show-options -gv status-interval)" = 5 ]
+
+# Chamada direta ao jangada-barra-tmux com o estado temporário do teste.
+barra_cmd() {
+  env "${env_limpo[@]}" \
+    XDG_CONFIG_HOME="$cfg_barra" XDG_STATE_HOME="$state_barra" \
+    "$repo_jangada/bin/jangada-barra-tmux" "$@"
+}
+
+agora_iso="$(date -Iseconds)"
+ha_20s="$(date -Iseconds -d '20 seconds ago')"
+velho_25h="$(date -Iseconds -d '25 hours ago')"
+velho_169h="$(date -Iseconds -d '169 hours ago')"
+mkdir -p "$estado_barra/sessoes" "$estado_barra/agentes" "$estado_barra/coordenadores"
+
+gravar_autor() {
+  local s="$1" json="$2"
+  mkdir -p "$estado_barra/sessoes/$s"
+  printf '%s\n' "$json" >"$estado_barra/sessoes/$s/$s.json"
+}
+gravar_coord() {
+  local s="$1" json="$2"
+  printf '%s\n' "$json" >"$estado_barra/coordenadores/$s.json"
+}
+
+# Cada palavra da lista fechada, em sessoes/SESSAO/SESSAO.json.
+gravar_autor sit-trab "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-trab", estado:"trabalhando", atualizado:$a}')"
+gravar_autor sit-esp "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-esp", estado:"aguardando", atualizado:$a}')"
+gravar_autor sit-esp-ask "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-esp-ask", estado:"aguardando", motivo_espera:"ask_question", atualizado:$a}')"
+gravar_autor sit-esp-coord "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-esp-coord", estado:"aguardando", motivo_espera:"pergunta_coordenador", atualizado:$a}')"
+gravar_autor sit-term "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-term", estado:"concluido", atualizado:$a}')"
+gravar_autor sit-int "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-int", estado:"interrompido", atualizado:$a}')"
+
+# Permissão pendente (ferramenta_pendente): válida (> 5 s), dentro do prazo, na lista e malformada.
+gravar_autor sit-perm-alerta "$(jq -nc --arg a "$agora_iso" --arg d "$ha_20s" \
+  '{sessao:"sit-perm-alerta", estado:"trabalhando", atualizado:$a, ferramenta_pendente:{nome:"run_command", resumo:"make", desde:$d, fora_da_lista:true}}')"
+gravar_autor sit-perm-prazo "$(jq -nc --arg a "$agora_iso" \
+  '{sessao:"sit-perm-prazo", estado:"trabalhando", atualizado:$a, ferramenta_pendente:{nome:"run_command", resumo:"make", desde:$a, fora_da_lista:true}}')"
+gravar_autor sit-perm-lista "$(jq -nc --arg a "$agora_iso" --arg d "$ha_20s" \
+  '{sessao:"sit-perm-lista", estado:"trabalhando", atualizado:$a, ferramenta_pendente:{nome:"run_command", resumo:"git status", desde:$d, fora_da_lista:false}}')"
+gravar_autor sit-perm-ruim "$(jq -nc --arg a "$agora_iso" --arg d "$ha_20s" \
+  '{sessao:"sit-perm-ruim", estado:"trabalhando", atualizado:$a, ferramenta_pendente:{nome:"run_command", resumo:"make", desde:$d, fora_da_lista:"sim"}}')"
+
+# Sessão antiga (agentes/SESSAO.json, sem pasta em sessoes/).
+jq -nc --arg a "$agora_iso" '{sessao:"sit-antiga", estado:"aguardando", atualizado:$a}' \
+  >"$estado_barra/agentes/sit-antiga.json"
+
+# Coordenador (coordenadores/SESSAO.json).
+gravar_coord sit-c-trab--coordenador "$(jq -nc --arg a "$agora_iso" \
+  '{sessao:"sit-c-trab--coordenador", projeto:"/p", provedor:"codex", ciclo:"aberta", estado:"trabalhando", atualizado:$a}')"
+gravar_coord sit-c-esp--coordenador "$(jq -nc --arg a "$agora_iso" \
+  '{sessao:"sit-c-esp--coordenador", projeto:"/p", provedor:"codex", ciclo:"aberta", estado:"aguardando", atualizado:$a}')"
+gravar_coord sit-c-term--coordenador "$(jq -nc --arg a "$agora_iso" \
+  '{sessao:"sit-c-term--coordenador", projeto:"/p", provedor:"codex", ciclo:"aberta", estado:"concluido", atualizado:$a}')"
+gravar_coord sit-c-enc--coordenador "$(jq -nc --arg a "$agora_iso" \
+  '{sessao:"sit-c-enc--coordenador", projeto:"/p", provedor:"codex", ciclo:"encerrada", estado:"concluido", encerrado:$a, atualizado:$a}')"
+
+# Estados que não podem aparecer na barra: ausente, iniciado, velho,
+# desconhecido, malformado, com #(), #[], quebra de linha, outra sessão, link e FIFO.
+gravar_autor sit-ausente "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-ausente", atualizado:$a}')"
+gravar_autor sit-iniciado "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-iniciado", estado:"iniciado", atualizado:$a}')"
+gravar_autor sit-velho "$(jq -nc --arg a "$velho_25h" '{sessao:"sit-velho", estado:"trabalhando", atualizado:$a}')"
+gravar_autor sit-int-velho "$(jq -nc --arg a "$velho_169h" '{sessao:"sit-int-velho", estado:"interrompido", atualizado:$a}')"
+gravar_autor sit-sem-data '{"sessao":"sit-sem-data","estado":"trabalhando"}'
+gravar_autor sit-desc "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-desc", estado:"qualquer", atualizado:$a}')"
+gravar_autor sit-malform '{quebrado'
+gravar_autor sit-inj-cmd "$(jq -nc --arg a "$agora_iso" --arg e "#(touch $sock/estado_executou)" '{sessao:"sit-inj-cmd", estado:$e, atualizado:$a}')"
+gravar_autor sit-inj-cor "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-inj-cor", estado:"#[fg=red]trabalhando", atualizado:$a}')"
+gravar_autor sit-quebra "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-quebra", estado:"trabalhando\naguardando", atualizado:$a}')"
+gravar_autor sit-outra "$(jq -nc --arg a "$agora_iso" '{sessao:"outra", estado:"trabalhando", atualizado:$a}')"
+mkdir -p "$estado_barra/sessoes/sit-link"
+ln -s "$estado_barra/sessoes/sit-trab/sit-trab.json" "$estado_barra/sessoes/sit-link/sit-link.json"
+ln -s "$estado_barra/sessoes/sit-trab" "$estado_barra/sessoes/sit-link-pasta"
+mkdir -p "$estado_barra/sessoes/sit-fifo"
+mkfifo "$estado_barra/sessoes/sit-fifo/sit-fifo.json"
+ln -s "$estado_barra/coordenadores/sit-c-trab--coordenador.json" "$estado_barra/coordenadores/sit-c-link--coordenador.json"
+mkfifo "$estado_barra/coordenadores/sit-c-fifo--coordenador.json"
+
+positivos_autor=(sit-trab sit-esp sit-esp-ask sit-esp-coord sit-term sit-int
+                 sit-perm-alerta sit-perm-prazo sit-perm-lista sit-antiga)
+negativos_autor=(sit-perm-ruim sit-ausente sit-iniciado sit-velho sit-int-velho sit-sem-data
+                 sit-desc sit-malform sit-inj-cmd sit-inj-cor sit-quebra sit-outra
+                 sit-link sit-link-pasta sit-fifo)
+positivos_coord=(sit-c-trab--coordenador sit-c-esp--coordenador sit-c-term--coordenador)
+negativos_coord=(sit-c-enc--coordenador sit-c-link--coordenador sit-c-fifo--coordenador)
+
+for s in "${positivos_autor[@]}" "${negativos_autor[@]}"; do
+  nova ta "$s" autor claude
+done
+for s in "${positivos_coord[@]}" "${negativos_coord[@]}"; do
+  nova ta "$s" coordenador codex
+done
+
+# Nome de sessão hostil com papel válido: o shell nunca interpreta o nome.
+nome_hostil="a'\$(touch $sock/shell_pwn)';b"
+ta new-session -d -s hostil-papel sleep 600 \
+  \; set-option -t =hostil-papel: @jangada_papel autor \
+  \; set-option -t =hostil-papel: @jangada_provedor claude \
+  \; rename-session -t =hostil-papel: "$nome_hostil"
+id_hostil="$(ta list-sessions -F '#{session_id} #{session_name}' | awk -v n="$nome_hostil" 'substr($0, index($0, " ") + 1) == n {print $1}')"
+
+# Renova a marca de sit-perm-prazo logo antes de abrir o cliente para não
+# estourar o prazo de 5 s durante a criação das sessões acima.
+agora_perm="$(date -Iseconds)"
+gravar_autor sit-perm-prazo "$(jq -nc --arg a "$agora_perm" \
+  '{sessao:"sit-perm-prazo", estado:"trabalhando", atualizado:$a, ferramenta_pendente:{nome:"run_command", resumo:"make", desde:$a, fora_da_lista:true}}')"
+
+# Desenha a barra num cliente pty real (display-message -p não executa #()) e
+# confere o texto e a cor de cada sessão, mais os casos negativos.
+python3 - "$sock/tmux-$(id -u)/atual" "$id_hostil" "$tmp/situacao.res" <<'PYTEST'
+import fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
+
+sock, id_hostil, saida = sys.argv[1:]
+ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>]')
+
+def limpar(dados):
+    return ANSI.sub('', dados.decode('utf-8', 'replace'))
+
+def ler_por(fd, duracao, parar_se=None):
+    buf = b''
+    fim = time.monotonic() + duracao
+    while time.monotonic() < fim:
+        resta = max(0.01, min(0.05, fim - time.monotonic()))
+        pronto, _, _ = select.select([fd], [], [], resta)
+        if pronto:
+            try:
+                buf += os.read(fd, 65536)
+            except OSError:
+                break
+            if parar_se and parar_se(buf):
+                break
+    return buf
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ.pop('TMUX', None)
+    os.environ['TERM'] = 'xterm-256color'
+    os.execvp('tmux', ['tmux', '-S', sock, 'attach', '-t', '=proj--tarefa'])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 10, 120, 0, 0))
+
+def trocar(alvo):
+    subprocess.run(['tmux', '-S', sock, 'switch-client', '-t', alvo], check=True)
+
+resultados = []
+def anotar(nome, ok, detalhe=''):
+    resultados.append(('ok' if ok else 'FALHA', nome, detalhe))
+
+# Aguarda o cliente anexar em proj--tarefa (sem registro).
+buf = ler_por(fd, 1.5, lambda b: b'proj--tarefa' in b)
+buf += ler_por(fd, 0.25)
+txt = limpar(buf)
+anotar('sem registro (autor): barra desenhada igual à de hoje',
+       ' autor claude  proj--tarefa ' in txt and not any(p in txt for p in ('trabalhando', 'esperando você', 'terminou', 'interrompido')),
+       repr(txt[:160]))
+
+trocar('=proj--coordenador')
+buf = ler_por(fd, 1.5, lambda b: b'proj--coordenador' in b)
+buf += ler_por(fd, 0.25)
+txt = limpar(buf)
+anotar('sem registro (coordenador): barra desenhada igual à de hoje',
+       ' coordenador codex  proj--coordenador ' in txt and not any(p in txt for p in ('trabalhando', 'esperando você', 'terminou', 'interrompido')),
+       repr(txt[:160]))
+
+positivos = [
+    ('sit-perm-prazo', 'autor claude', 'trabalhando', b'48;5;238'),
+    ('sit-trab', 'autor claude', 'trabalhando', b'48;5;238'),
+    ('sit-esp', 'autor claude', 'esperando você', b'48;5;208'),
+    ('sit-esp-ask', 'autor claude', 'esperando você', b'48;5;208'),
+    ('sit-esp-coord', 'autor claude', 'esperando você', b'48;5;208'),
+    ('sit-term', 'autor claude', 'terminou', b'48;5;114'),
+    ('sit-int', 'autor claude', 'interrompido', b'48;5;124'),
+    ('sit-perm-alerta', 'autor claude', 'esperando você', b'48;5;208'),
+    ('sit-perm-lista', 'autor claude', 'trabalhando', b'48;5;238'),
+    ('sit-antiga', 'autor claude', 'esperando você', b'48;5;208'),
+    ('sit-c-trab--coordenador', 'coordenador codex', 'trabalhando', b'48;5;238'),
+    ('sit-c-esp--coordenador', 'coordenador codex', 'esperando você', b'48;5;208'),
+    ('sit-c-term--coordenador', 'coordenador codex', 'terminou', b'48;5;114'),
+]
+for sessao, papel, palavra, cor in positivos:
+    trocar('=' + sessao)
+    alvo_b = palavra.encode('utf-8')
+    buf = ler_por(fd, 2.0, lambda b, p=alvo_b, s=sessao.encode(): p in b and s in b)
+    buf += ler_por(fd, 0.15)
+    txt = limpar(buf)
+    esperado = f' {papel}   {palavra}  {sessao} '
+    # Confere o último quadro desenhado (o primeiro após switch-client ainda pode
+    # trazer o resultado em cache da sessão anterior por alguns milissegundos).
+    ultimo_txt = ' ' + papel + ' ' + txt.rsplit(f' {papel} ', 1)[-1] if f' {papel} ' in txt else txt
+    ultimo_buf = buf.rsplit(papel.encode('utf-8'), 1)[-1]
+    anotar(f'{sessao}: mostra "{palavra}" com cor entre papel e nome',
+           esperado in ultimo_txt and cor in ultimo_buf,
+           f'esperado={esperado!r} em {ultimo_txt[:200]!r}')
+
+negativos = [
+    ('sit-perm-ruim', 'autor claude'),
+    ('sit-ausente', 'autor claude'),
+    ('sit-iniciado', 'autor claude'),
+    ('sit-velho', 'autor claude'),
+    ('sit-int-velho', 'autor claude'),
+    ('sit-sem-data', 'autor claude'),
+    ('sit-desc', 'autor claude'),
+    ('sit-malform', 'autor claude'),
+    ('sit-inj-cmd', 'autor claude'),
+    ('sit-inj-cor', 'autor claude'),
+    ('sit-quebra', 'autor claude'),
+    ('sit-outra', 'autor claude'),
+    ('sit-link', 'autor claude'),
+    ('sit-link-pasta', 'autor claude'),
+    ('sit-fifo', 'autor claude'),
+    ('sit-c-enc--coordenador', 'coordenador codex'),
+    ('sit-c-link--coordenador', 'coordenador codex'),
+    ('sit-c-fifo--coordenador', 'coordenador codex'),
+]
+for sessao, papel in negativos:
+    trocar('=' + sessao)
+    buf = ler_por(fd, 1.5, lambda b, s=sessao.encode(): s in b)
+    buf += ler_por(fd, 0.25)
+    txt = limpar(buf)
+    esperado = f' {papel}  {sessao} '
+    ultimo_txt = ' ' + papel + ' ' + txt.rsplit(f' {papel} ', 1)[-1] if f' {papel} ' in txt else txt
+    ultimo_buf = buf.rsplit(papel.encode('utf-8'), 1)[-1]
+    sem_sgr_vermelho = b'\x1b[31m' not in ultimo_buf
+    anotar(f'{sessao}: barra desenhada sem situação nem cor injetada',
+           esperado in ultimo_txt and sem_sgr_vermelho
+           and not any(p in ultimo_txt for p in ('trabalhando', 'esperando você', 'terminou', 'interrompido')),
+           f'esperado={esperado!r} em {ultimo_txt[:200]!r}')
+
+trocar(id_hostil)
+buf = ler_por(fd, 1.5, lambda b: b'shell_pwn' in b)
+buf += ler_por(fd, 0.25)
+txt = limpar(buf)
+anotar('nome hostil com papel válido: barra mostra só papel e nome literal',
+       ' autor claude ' in txt and 'shell_pwn' in txt
+       and not any(p in txt for p in ('trabalhando', 'esperando você', 'terminou', 'interrompido')),
+       repr(txt[:200]))
+
+subprocess.run(['tmux', '-S', sock, 'detach-client'], check=False)
+os.waitpid(pid, 0)
+with open(saida, 'w', encoding='utf-8') as f:
+    for st, nome, det in resultados:
+        f.write(f'{st}\t{nome}\t{det}\n')
+PYTEST
+
+while IFS=$'\t' read -r st desc det; do
+  if [[ "$st" == ok ]]; then
+    ok "$desc"
+  else
+    falha "$desc ($det)"
+  fi
+done <"$tmp/situacao.res"
+
+# Confere também a saída síncrona direta do comando (palavra pura nos positivos
+# e vazio sem travar nos negativos).
+conferir "comando direto autor trabalhando" [ "$(barra_cmd --papel autor -- sit-trab)" = "trabalhando" ]
+conferir "comando direto autor aguardando" [ "$(barra_cmd --papel autor -- sit-esp)" = "esperando você" ]
+conferir "comando direto autor concluido" [ "$(barra_cmd --papel autor -- sit-term)" = "terminou" ]
+conferir "comando direto autor interrompido" [ "$(barra_cmd --papel autor -- sit-int)" = "interrompido" ]
+conferir "comando direto permissão pendente (> 5 s)" [ "$(barra_cmd --papel autor -- sit-perm-alerta)" = "esperando você" ]
+# Atualiza o instante da permissão pendente no prazo antes de conferir de novo.
+agora_perm="$(date -Iseconds)"
+gravar_autor sit-perm-prazo "$(jq -nc --arg a "$agora_perm" \
+  '{sessao:"sit-perm-prazo", estado:"trabalhando", atualizado:$a, ferramenta_pendente:{nome:"run_command", resumo:"make", desde:$a, fora_da_lista:true}}')"
+conferir "comando direto permissão pendente (no prazo)" [ "$(barra_cmd --papel autor -- sit-perm-prazo)" = "trabalhando" ]
+conferir "comando direto coordenador trabalhando" [ "$(barra_cmd --papel coordenador -- sit-c-trab--coordenador)" = "trabalhando" ]
+for s in "${negativos_autor[@]}"; do
+  conferir "$s: comando direto devolve vazio sem travar" [ -z "$(timeout 2 barra_cmd --tmux --papel autor -- "$s")" ]
+done
+for s in "${negativos_coord[@]}"; do
+  conferir "$s: comando direto devolve vazio sem travar" [ -z "$(timeout 2 barra_cmd --tmux --papel coordenador -- "$s")" ]
+done
+conferir "estado com #() não executou comando" [ ! -e "$sock/estado_executou" ]
+conferir "nome hostil com papel válido: nada executou no shell" [ ! -e "$sock/shell_pwn" ]
+
+# Medição de custo por chamada com 5 sessões abertas (autor e coordenador).
+custo_ms="$(python3 - "$repo_jangada/bin/jangada-barra-tmux" "$cfg_barra" "$state_barra" <<'PYTEST'
+import os, subprocess, sys, time
+cmd, cfg, state = sys.argv[1:]
+env = {k: v for k, v in os.environ.items() if not k.startswith('JANGADA_') and k != 'TMUX'}
+env['XDG_CONFIG_HOME'] = cfg
+env['XDG_STATE_HOME'] = state
+alvos = [
+    ('--papel', 'autor', '--', 'sit-trab'),
+    ('--papel', 'autor', '--', 'sit-esp'),
+    ('--papel', 'autor', '--', 'sit-term'),
+    ('--papel', 'autor', '--', 'sit-perm-alerta'),
+    ('--papel', 'coordenador', '--', 'sit-c-trab--coordenador'),
+]
+tempos = []
+for _ in range(3):
+    for args in alvos:
+        t0 = time.perf_counter()
+        subprocess.run([cmd, '--tmux', *args], env=env, stdout=subprocess.PIPE, check=True)
+        tempos.append((time.perf_counter() - t0) * 1000)
+tempos.sort()
+print(f'min={tempos[0]:.1f}ms med={tempos[len(tempos)//2]:.1f}ms max={tempos[-1]:.1f}ms')
+PYTEST
+)"
+printf 'info  custo por chamada (5 sessões, 15 medições): %s\n' "$custo_ms"
+
+# Mudança automática da barra em até 10 s quando o registro muda.
+gravar_autor sit-muda "$(jq -nc --arg a "$agora_iso" '{sessao:"sit-muda", estado:"trabalhando", atualizado:$a}')"
+nova ta sit-muda autor claude
+python3 - "$sock/tmux-$(id -u)/atual" "sit-muda" "$estado_barra/sessoes/sit-muda/sit-muda.json" "$tmp/muda.out" <<'PYTEST'
+import datetime, fcntl, json, os, pty, select, struct, subprocess, sys, termios, time
+sock, alvo, reg, saida = sys.argv[1:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ.pop('TMUX', None)
+    os.environ['TERM'] = 'xterm-256color'
+    os.execvp('tmux', ['tmux', '-S', sock, 'attach', '-t', '=' + alvo])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 10, 120, 0, 0))
+lido = b''
+trocado = False
+t_troca = None
+achou = False
+fim = time.time() + 14
+while time.time() < fim:
+    pronto, _, _ = select.select([fd], [], [], 0.1)
+    if pronto:
+        try:
+            lido += os.read(fd, 65536)
+        except OSError:
+            break
+    if not trocado and b'trabalhando' in lido:
+        agora = datetime.datetime.now().astimezone().isoformat(timespec='seconds')
+        tmp_reg = reg + '.tmp'
+        with open(tmp_reg, 'w', encoding='utf-8') as f:
+            json.dump({'sessao': alvo, 'estado': 'aguardando', 'atualizado': agora}, f)
+        os.replace(tmp_reg, reg)
+        trocado = True
+        t_troca = time.monotonic()
+        lido = b''
+    elif trocado and 'esperando você'.encode('utf-8') in lido:
+        achou = True
+        duracao = time.monotonic() - t_troca
+        break
+    elif trocado and time.monotonic() - t_troca > 10.0:
+        break
+subprocess.run(['tmux', '-S', sock, 'detach-client', '-s', '=' + alvo], check=False)
+os.waitpid(pid, 0)
+with open(saida, 'w', encoding='utf-8') as f:
+    if achou:
+        f.write(f'OK {duracao:.2f}s\n')
+    else:
+        f.write(f'FALHA trocado={trocado}\n')
+PYTEST
+conferir "barra muda sozinha em até 10 s quando o registro muda ($(cat "$tmp/muda.out"))" \
+  grep -q '^OK ' "$tmp/muda.out"
+
+# Servidor real sem jangada-barra-tmux no PATH: barra desenhada como hoje, sem erro.
+t_sem_cmd new-session -d -s sem-cmd-init sleep 600
+nova t_sem_cmd sit-trab autor claude
+nova t_sem_cmd sit-c-trab--coordenador coordenador codex
+python3 - "$sock/tmux-$(id -u)/sem-cmd" "$tmp/sem-cmd.res" <<'PYTEST'
+import fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
+sock, saida = sys.argv[1:]
+ANSI = re.compile(r'\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>]')
+def ler_por(fd, duracao, parar_se=None):
+    buf = b''
+    fim = time.monotonic() + duracao
+    while time.monotonic() < fim:
+        resta = max(0.01, min(0.05, fim - time.monotonic()))
+        pronto, _, _ = select.select([fd], [], [], resta)
+        if pronto:
+            try:
+                buf += os.read(fd, 65536)
+            except OSError:
+                break
+            if parar_se and parar_se(buf):
+                break
+    return buf
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ.pop('TMUX', None)
+    os.environ['TERM'] = 'xterm-256color'
+    os.execvp('tmux', ['tmux', '-S', sock, 'attach', '-t', '=sit-trab'])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 10, 120, 0, 0))
+buf1 = ler_por(fd, 1.5, lambda b: b'sit-trab' in b) + ler_por(fd, 0.3)
+txt1 = ANSI.sub('', buf1.decode('utf-8', 'replace'))
+subprocess.run(['tmux', '-S', sock, 'switch-client', '-t', '=sit-c-trab--coordenador'], check=True)
+buf2 = ler_por(fd, 1.5, lambda b: b'sit-c-trab--coordenador' in b) + ler_por(fd, 0.3)
+txt2 = ANSI.sub('', buf2.decode('utf-8', 'replace'))
+subprocess.run(['tmux', '-S', sock, 'detach-client'], check=False)
+os.waitpid(pid, 0)
+with open(saida, 'w', encoding='utf-8') as f:
+    for nome, txt, esperado in [
+        ('autor', txt1, ' autor claude  sit-trab '),
+        ('coordenador', txt2, ' coordenador codex  sit-c-trab--coordenador '),
+    ]:
+        ok = (esperado in txt and 'not found' not in txt and 'jangada-barra-tmux' not in txt
+              and 'trabalhando' not in txt)
+        f.write(('ok' if ok else 'FALHA') + '\t' + nome + '\t' + repr(txt[:160]) + '\n')
+PYTEST
+while IFS=$'\t' read -r st nome det; do
+  if [[ "$st" == ok ]]; then
+    ok "sem o comando no PATH ($nome): barra desenhada como hoje, sem erro"
+  else
+    falha "sem o comando no PATH ($nome): barra desenhada como hoje, sem erro ($det)"
+  fi
+done <"$tmp/sem-cmd.res"
+t_sem_cmd kill-server
+
 ta kill-server; tb kill-server
 
 echo "== marca_papel só grava a lista fechada"
