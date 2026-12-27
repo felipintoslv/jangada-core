@@ -560,8 +560,17 @@ if [[ "$destino" == local ]]; then
 
   espera="${JANGADA_LOCAL_ESPERA:-30}"
   lock_file="$JANGADA_ESTADO/local.lock"
-  mkdir -p "${lock_file%/*}" 2>/dev/null || true
-  exec {lock_fd}>"$lock_file"
+  if [[ -z "${JANGADA_ISOLADO:-}" ]]; then
+    mkdir -p "${lock_file%/*}" 2>/dev/null || true
+    [[ ! -L "$lock_file" ]] || recusar "trava do modelo local inválida (link): $lock_file" indisponivel
+    [[ -e "$lock_file" ]] || (umask 077; set -o noclobber; : >"$lock_file") 2>/dev/null || true
+  fi
+  [[ -e "$lock_file" && ! -L "$lock_file" && -f "$lock_file" ]] \
+    || recusar "trava do modelo local ausente ou inválida: $lock_file" indisponivel
+  { exec {lock_fd}<"$lock_file"; } 2>/dev/null \
+    || recusar "não foi possível abrir a trava do modelo local: $lock_file" indisponivel
+  [[ "$(stat -Lc %h /proc/self/fd/"$lock_fd" 2>/dev/null)" == 1 ]] \
+    || recusar "trava do modelo local inválida (ligação física): $lock_file" indisponivel
   if ! flock -w "$espera" "$lock_fd" 2>/dev/null; then
     recusar "vaga ocupada no modelo local (espera de ${espera}s esgotada)" ocupado
   fi

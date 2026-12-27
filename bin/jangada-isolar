@@ -963,61 +963,91 @@ mkdir -p "$JANGADA_ESTADO/agentes" 2>/dev/null || true
 # ponto de montagem na pasta dela. Por isso nada segue link, e a montagem usa o
 # descritor conferido.
 registros_travas=(.agy-execucao.lock codex-economico.lock)
+registros_historicos=(validar.jsonl eventos-agentes.jsonl delegacoes.jsonl)
 registros_py='import os, stat, sys
 def recusar(motivo):
     sys.exit("jangada-isolar: " + motivo + ". Nada foi aberto.")
 def pasta(caminho):
     return os.open(caminho, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-def abrir(pasta_fd, caminho, criar=False, tipo=stat.S_ISREG):
+def abrir(pasta_fd, caminho, criar=False, tipo=stat.S_ISREG, rotulo="trava", exigir_nlink=True):
     nome = os.path.basename(caminho)
-    if criar:
-        try:
-            os.close(os.open(nome, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=pasta_fd))
-        except FileExistsError:
-            pass
-    fd = os.open(nome, os.O_PATH | os.O_NOFOLLOW, dir_fd=pasta_fd)
+    pasta_nome = os.path.dirname(caminho)
+    try:
+        if criar:
+            try:
+                os.close(os.open(nome, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=pasta_fd))
+            except FileExistsError:
+                pass
+        fd = os.open(nome, os.O_PATH | os.O_NOFOLLOW, dir_fd=pasta_fd)
+    except FileNotFoundError:
+        if criar:
+            recusar(f"{rotulo} ({nome}) não abre em {pasta_nome}: arquivo ausente")
+        raise
+    except OSError as erro:
+        recusar(f"{rotulo} ({nome}) não abre em {pasta_nome}: {erro}")
     info = os.fstat(fd)
     if tipo is stat.S_ISDIR:
         if not tipo(info.st_mode) or info.st_uid != os.geteuid():
             recusar("pasta da chamada inválida em " + caminho)
-    elif not tipo(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
-        recusar("trava inválida em " + caminho + ": precisa ser arquivo regular, do mesmo dono e com uma ligação")
+    elif not tipo(info.st_mode) or (exigir_nlink and info.st_nlink != 1) or info.st_uid != os.geteuid():
+        invalido = "trava inválida" if rotulo == "trava" else f"{rotulo} inválido"
+        recusar(f"{invalido} ({nome}) em {pasta_nome}: precisa ser arquivo regular, do mesmo dono e com uma ligação")
     return fd
 '
 # Os três descritores padrão passam ao comando: nenhum pode dar em sessoes/, em
-# encerradas/ nem, salvo na sessão antiga, em agentes/. Com um deles aberto numa
-# pasta, o próprio Python não inicia, e o isolamento não abre.
+# encerradas/ nem, salvo na sessão antiga, em agentes/ ou nos históricos comuns.
+# Com um deles aberto numa pasta, o próprio Python não inicia, e o isolamento
+# não abre.
 python3 -I -c "$registros_py"'
-estado, propria, criar = os.path.realpath(sys.argv[1]), sys.argv[2], sys.argv[3] == "1"
-ocultas = [estado + "/sessoes", estado + "/encerradas"] + ([estado + "/agentes"] if propria or sys.argv[4] == "1" else [])
+estado, propria, criar, vazios, aninhado = os.path.realpath(sys.argv[1]), sys.argv[2], sys.argv[3] == "1", sys.argv[4] == "1", sys.argv[5] == "1"
+criar_estado = criar and (not aninhado or os.access(estado, os.W_OK))
+travas = sys.argv[6].split()
+historicos = sys.argv[7].split()
+ocultas = [estado + "/sessoes", estado + "/encerradas"] + ([estado + "/agentes"] if propria or vazios else [])
+historicos_ocultos = {estado + "/" + n for n in historicos} if (propria or vazios) else set()
 for n in range(3):
     try:
         alvo = os.readlink(f"/proc/self/fd/{n}")
     except OSError:
         continue
-    if any(alvo.startswith(p + "/") for p in ocultas):
+    if any(alvo.startswith(p + "/") for p in ocultas) or alvo in historicos_ocultos:
         recusar("descritor padrão expõe os registros de outras sessões")
 try:
-    for caminho in ([estado + "/agentes", propria] if propria else []):
-        pasta_fd = pasta(caminho)
-        for nome in sys.argv[5:]:
-            try:
-                abrir(pasta_fd, caminho + "/" + nome, criar)
-            except FileNotFoundError:
-                if criar:
-                    raise
+    estado_fd = pasta(estado)
 except OSError as erro:
-    recusar("trava comum não abre: " + str(erro))' \
-  "$JANGADA_ESTADO" "$registros_proprios" "$((!mostrar))" "$registros_vazios" "${registros_travas[@]}"
-for p in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl local.lock; do
-  [[ -e "$JANGADA_ESTADO/$p" ]] || : 2>/dev/null >>"$JANGADA_ESTADO/$p" || true
-done
+    recusar(f"pasta de estado não abre em {estado}: {erro}")
+try:
+    os.close(abrir(estado_fd, estado + "/local.lock", criar_estado, rotulo="trava"))
+except FileNotFoundError:
+    if criar_estado:
+        raise
+for nome in historicos:
+    try:
+        os.close(abrir(estado_fd, estado + "/" + nome, criar_estado, rotulo="histórico", exigir_nlink=False))
+    except FileNotFoundError:
+        if criar_estado:
+            raise
+if propria:
+    for caminho, nomes, rotulo in ((estado + "/agentes", travas, "trava"),
+                                   (propria, travas, "trava"),
+                                   (propria, historicos, "histórico")):
+        try:
+            pasta_fd = pasta(caminho)
+        except OSError as erro:
+            recusar(f"pasta não abre em {caminho}: {erro}")
+        try:
+            for nome in nomes:
+                try:
+                    os.close(abrir(pasta_fd, caminho + "/" + nome, criar, rotulo=rotulo))
+                except FileNotFoundError:
+                    if criar:
+                        raise
+        finally:
+            os.close(pasta_fd)
+os.close(estado_fd)' \
+  "$JANGADA_ESTADO" "$registros_proprios" "$((!mostrar))" "$registros_vazios" "$aninhado" \
+  "${registros_travas[*]}" "${registros_historicos[*]}"
 [[ -n "$registros_proprios" ]] || ((registros_vazios)) || gravavel "$JANGADA_ESTADO/agentes"
-gravavel "$JANGADA_ESTADO/validar.jsonl"
-gravavel "$JANGADA_ESTADO/eventos-agentes.jsonl"
-gravavel "$JANGADA_ESTADO/delegacoes.jsonl"
-# Trava das delegações locais. O agente pode segurar a trava e causar negação de serviço local.
-gravavel "$JANGADA_ESTADO/local.lock"
 ((!mostrar)) && atualizar_marcas_host
 mkdir -p "$pasta_marcas" 2>/dev/null || true
 somente_leitura "$pasta_marcas"
@@ -1473,19 +1503,56 @@ somente_leitura "$JANGADA_CONFIG"
 # processo que chama o bwrap troca as montagens de registros_indices pelos
 # descritores, porque uma sessão grava onde elas estão.
 registros_indices=()
+historicos_efemeros=""
 if [[ -n "$registros_proprios" ]]; then
   args+=(--bind "$registros_proprios" "$JANGADA_ESTADO/agentes")
   registros_indices=("${#args[@]}" "$((${#args[@]} + 3))")
   args+=(--ro-bind "$JANGADA_ESTADO/agentes/${registros_travas[0]}" "$JANGADA_ESTADO/agentes/${registros_travas[0]}"
          --bind "$JANGADA_ESTADO/agentes/${registros_travas[1]}" "$JANGADA_ESTADO/agentes/${registros_travas[1]}")
+  for p in "${registros_historicos[@]}"; do
+    if ((mostrar)) || [[ -e "$JANGADA_ESTADO/$p" ]]; then
+      registros_indices+=("${#args[@]}")
+      args+=(--bind "$registros_proprios/$p" "$JANGADA_ESTADO/$p")
+    fi
+  done
 elif ((registros_vazios)); then
   args+=(--tmpfs "$JANGADA_ESTADO/agentes")
   for p in "${registros_chamada[@]}"; do
     registros_indices+=("${#args[@]}")
     args+=(--bind "$p" "$JANGADA_ESTADO/agentes/${p##*/}")
   done
+  if ((mostrar)); then
+    historicos_efemeros="/tmp/jangada-historicos-efemeros"
+  else
+    # Arquivos reais num diretório temporário (não --bind-data): o --bind-data
+    # desvincula o tmpfile e faz um bwrap aninhado falhar com ENOENT no destino.
+    historicos_efemeros="$(umask 077; mktemp -d "${TMPDIR:-/tmp}/jangada-historicos.XXXXXX")" \
+      || recusar_registros "não foi possível criar pasta temporária para históricos vazios"
+    trap '[[ -z "${historicos_efemeros:-}" ]] || rm -rf -- "$historicos_efemeros"' EXIT
+    for p in "${registros_historicos[@]}"; do
+      (umask 077; set -o noclobber; : >"$historicos_efemeros/$p") \
+        || recusar_registros "não foi possível criar histórico vazio $p"
+    done
+  fi
+  for p in "${registros_historicos[@]}"; do
+    if ((mostrar)) || [[ -e "$JANGADA_ESTADO/$p" ]]; then
+      registros_indices+=("${#args[@]}")
+      args+=(--bind "$historicos_efemeros/$p" "$JANGADA_ESTADO/$p")
+    fi
+  done
 else
   somente_leitura "$JANGADA_ESTADO/agentes/projetos"
+  for p in "${registros_historicos[@]}"; do
+    if ((mostrar)) || [[ -e "$JANGADA_ESTADO/$p" ]]; then
+      args+=(--bind "$JANGADA_ESTADO/$p" "$JANGADA_ESTADO/$p")
+    fi
+  done
+fi
+# Trava das delegações locais: comum entre sessões, mas somente leitura para o
+# agente (flock exclusivo vale em descritor de leitura, como .agy-execucao.lock).
+if ((mostrar)) || [[ -e "$JANGADA_ESTADO/local.lock" ]]; then
+  registros_indices+=("${#args[@]}")
+  args+=(--ro-bind "$JANGADA_ESTADO/local.lock" "$JANGADA_ESTADO/local.lock")
 fi
 # Repositório que não é clone de sessão: o alternates é do dono ou do agente, e
 # daqui não se sabe de quem. Nenhuma montagem sai dele. Cada alvo, resolvido,
@@ -1753,7 +1820,11 @@ limpar_monitor() {
     atendente_pid=""
   fi
   [[ -z "$atendente_pasta" ]] || rm -rf "$atendente_pasta"
-  # Dados efêmeros dos provedores: só depois que o bwrap saiu.
+  # Dados efêmeros dos provedores e históricos vazios: só depois que o bwrap saiu.
+  if [[ -n "$historicos_efemeros" ]] && { [[ -z "$bwrap_pid" ]] || ! kill -0 "$bwrap_pid" 2>/dev/null; }; then
+    rm -rf -- "$historicos_efemeros"
+    historicos_efemeros=""
+  fi
   if ((${#dados_efemeros[@]})) && { [[ -z "$bwrap_pid" ]] || ! kill -0 "$bwrap_pid" 2>/dev/null; }; then
     rm -rf -- "${dados_efemeros[@]}"
     dados_efemeros=()
@@ -1837,21 +1908,28 @@ fi
 python3 -I -c "$registros_py"'
 permitido = int(sys.argv[1]) if sys.argv[1] else -1
 chamada = [p for p in sys.argv[3].split(":") if p]
-args = sys.argv[4:]
+historicos = set(sys.argv[4].split())
+args = sys.argv[5:]
 for nome in os.listdir("/proc/self/fd"):
     fd = int(nome)
     if fd > 2 and fd != permitido:
         try: os.close(fd)
         except OSError: pass
 if sys.argv[2]:
-    try:
-        for i in map(int, sys.argv[2].split()):
-            fd = abrir(pasta(os.path.dirname(args[i + 1])), args[i + 1], tipo=stat.S_ISDIR if args[i + 1] in chamada else stat.S_ISREG)
-            os.set_inheritable(fd, True)
-            args[i:i + 2] = [args[i] + "-fd", str(fd)]
-    except OSError as erro:
-        recusar("trava comum ou pasta da chamada não abre: " + str(erro))
-os.execvp("bwrap", ["bwrap", *args])' "$dbus_sinc" "${registros_indices[*]}" "$(IFS=:; printf '%s' "${registros_chamada[*]}")" "${args[@]}" <&0 &
+    for i in map(int, sys.argv[2].split()):
+        src = args[i + 1]
+        rotulo = "histórico" if os.path.basename(src) in historicos else "trava"
+        try:
+            pasta_fd = pasta(os.path.dirname(src))
+        except OSError as erro:
+            recusar(f"{rotulo} ({os.path.basename(src)}) não abre em {os.path.dirname(src)}: {erro}")
+        try:
+            fd = abrir(pasta_fd, src, tipo=stat.S_ISDIR if src in chamada else stat.S_ISREG, rotulo=rotulo)
+        finally:
+            os.close(pasta_fd)
+        os.set_inheritable(fd, True)
+        args[i:i + 2] = [args[i] + "-fd", str(fd)]
+os.execvp("bwrap", ["bwrap", *args])' "$dbus_sinc" "${registros_indices[*]}" "$(IFS=:; printf '%s' "${registros_chamada[*]}")" "${registros_historicos[*]}" "${args[@]}" <&0 &
 bwrap_pid=$!
 
 while :; do

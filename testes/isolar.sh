@@ -123,14 +123,14 @@ for p in fotos integracoes; do
 done
 conferir "caso 1: termina com o comando" [ "$(tail -n1 "$tmp/args")" = true ]
 conferir "caso 1: sem sessão, agentes/ só em memória" seguidos --tmpfs "$casa/.local/state/jangada/agentes" ""
-conferir "caso 1: métricas do validar graváveis" \
-  seguidos --bind "$casa/.local/state/jangada/validar.jsonl" "$casa/.local/state/jangada/validar.jsonl"
-conferir "caso 1: histórico de estados gravável" \
-  seguidos --bind "$casa/.local/state/jangada/eventos-agentes.jsonl" "$casa/.local/state/jangada/eventos-agentes.jsonl"
-conferir "caso 1: registro de delegações gravável" \
-  seguidos --bind "$casa/.local/state/jangada/delegacoes.jsonl" "$casa/.local/state/jangada/delegacoes.jsonl"
-conferir "caso 1: trava local gravável" \
-  seguidos --bind "$casa/.local/state/jangada/local.lock" "$casa/.local/state/jangada/local.lock"
+conferir "caso 1: sem sessão, métricas do validar em arquivo vazio efêmero" \
+  seguidos --bind /tmp/jangada-historicos-efemeros/validar.jsonl "$casa/.local/state/jangada/validar.jsonl"
+conferir "caso 1: sem sessão, histórico de estados em arquivo vazio efêmero" \
+  seguidos --bind /tmp/jangada-historicos-efemeros/eventos-agentes.jsonl "$casa/.local/state/jangada/eventos-agentes.jsonl"
+conferir "caso 1: sem sessão, registro de delegações em arquivo vazio efêmero" \
+  seguidos --bind /tmp/jangada-historicos-efemeros/delegacoes.jsonl "$casa/.local/state/jangada/delegacoes.jsonl"
+conferir "caso 1: trava local somente leitura" \
+  seguidos --ro-bind "$casa/.local/state/jangada/local.lock" "$casa/.local/state/jangada/local.lock"
 conferir "caso 1: dispositivos de GPU não expostos" \
   bash -c '! grep -E -q "/dev/nvidia|/dev/dri" "$1"' _ "$tmp/args"
 conferir "caso 1: o resto do estado não é gravável" \

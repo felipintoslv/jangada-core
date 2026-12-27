@@ -76,12 +76,18 @@ novo_estado() {
   rm -rf "${estado:?}"
   registro "$agentes" antiga SEGREDO
   mkdir -p "$agentes/projetos/p" "$agentes/runtime"
-  echo SEGREDO | tee "$agentes/projetos/p/projeto.json" "$agentes/runtime/dados" >"$agentes/delegacao-antiga.md"
+  echo SEGREDO | tee "$agentes/projetos/p/projeto.json" "$agentes/runtime/dados" \
+    "$estado/validar.jsonl" "$estado/eventos-agentes.jsonl" "$estado/delegacoes.jsonl" \
+    >"$agentes/delegacao-antiga.md"
   (umask 077; mkdir -p "$sessoes")
   registro "$sessoes/a" a DELA
+  echo DELA | tee "$sessoes/a/validar.jsonl" "$sessoes/a/eventos-agentes.jsonl" >"$sessoes/a/delegacoes.jsonl"
   registro "$sessoes/b" b SEGREDO
+  echo SEGREDO | tee "$sessoes/b/validar.jsonl" "$sessoes/b/eventos-agentes.jsonl" >"$sessoes/b/delegacoes.jsonl"
   (umask 077; mkdir -p "$encerradas")
   registro "$encerradas/a.20261225-100000-1" a SEGREDO
+  echo SEGREDO | tee "$encerradas/a.20261225-100000-1/validar.jsonl" \
+    "$encerradas/a.20261225-100000-1/eventos-agentes.jsonl" >"$encerradas/a.20261225-100000-1/delegacoes.jsonl"
 }
 sem_sessoes() { novo_estado; rm -rf "${sessoes:?}" "${encerradas:?}"; }
 # Uso: isolar SESSAO ARGUMENTOS...; "-" roda sem JANGADA_SESSAO.
@@ -93,7 +99,13 @@ isolar() {
 dentro() { isolar "$1" -- bash -c "$2" _ "$estado" >"$tmp/saida" 2>&1; }
 # Pasta sem o tamanho, que muda quando as travas nascem nela.
 retrato() { (cd "$1" && find . \( -type d -printf '%p %y %m %i\n' -o -printf '%p %y %m %i %s %T@ %l\n' \) | sort); }
-de_fora() { retrato "$agentes" | grep -v '\.lock '; retrato "$sessoes/b"; retrato "$encerradas"; }
+retrato_historicos() {
+  local p
+  for p in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl; do
+    [[ -e "$estado/$p" ]] && stat -c "%n %i %s %Y" "$estado/$p"
+  done
+}
+de_fora() { retrato "$agentes" | grep -v '\.lock '; retrato "$sessoes/b"; retrato "$encerradas"; retrato_historicos; }
 esperar() { local i; for ((i = 0; i < 100; i++)); do [[ -e "$1" ]] && return; sleep 0.1; done; return 1; }
 
 echo "== argumentos do bwrap"
@@ -117,6 +129,15 @@ if len(velho) < 20:
     sys.exit('sem argumentos')
 for p in (estado + '/sessoes', estado + '/encerradas'):
     retirar(novo, ['--tmpfs', p, '--remount-ro', p])
+historicos = ('validar.jsonl', 'eventos-agentes.jsonl', 'delegacoes.jsonl')
+for h in historicos:
+    retirar(velho, ['--bind', estado + '/' + h, estado + '/' + h])
+    if sys.argv[4] == '-':
+        retirar(novo, ['--bind', '/tmp/jangada-historicos-efemeros/' + h, estado + '/' + h])
+    else:
+        retirar(novo, ['--bind', estado + '/' + h, estado + '/' + h])
+retirar(velho, ['--bind', estado + '/local.lock', estado + '/local.lock'])
+retirar(novo, ['--ro-bind', estado + '/local.lock', estado + '/local.lock'])
 if sys.argv[4] == '-':
     agentes = estado + '/agentes'
     retirar(novo, ['--tmpfs', agentes])
@@ -135,9 +156,9 @@ FIM_PY
     for v in anterior core; do
       sem_sessoes
       (cd "$tmp/wt" && env "${amb[@]}" "$tmp/$v/bin/jangada-isolar" "$@") >"$tmp/args-$v" 2>"$tmp/erro-$v"
-      (cd "$estado" && find . -printf '%p %y %m %l\n' | sort) >"$tmp/criado-$v"
+      (cd "$estado" && find . -printf '%p %y %m %l\n' | grep -v '^\./local\.lock ' | sort) >"$tmp/criado-$v"
     done
-    conferir "$d: só mudam as pastas das sessões" so_o_bloco "$tmp/args-anterior" "$tmp/args-core" "$s"
+    conferir "$d: só mudam as pastas das sessões, os históricos e a trava local" so_o_bloco "$tmp/args-anterior" "$tmp/args-core" "$s"
     conferir "$d: o --mostrar não cria nada a mais" cmp -s "$tmp/criado-anterior" "$tmp/criado-core"
   }
   comparar "sem JANGADA_SESSAO" - -- --mostrar -- true
@@ -161,7 +182,14 @@ conferir "com pasta própria: a trava do agy é somente leitura" \
   seguidos --ro-bind "$agentes/.agy-execucao.lock" "$agentes/.agy-execucao.lock"
 conferir "com pasta própria: a trava do Codex é gravável" \
   seguidos --bind "$agentes/codex-economico.lock" "$agentes/codex-economico.lock"
+for h in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl; do
+  conferir "com pasta própria: $h vem de sessoes/a" \
+    seguidos --bind "$sessoes/a/$h" "$estado/$h"
+done
+conferir "com pasta própria: local.lock é somente leitura" \
+  seguidos --ro-bind "$estado/local.lock" "$estado/local.lock"
 conferir "com pasta própria: o --mostrar não cria trava" igual "$(find "$agentes" -name '*.lock')" ""
+conferir "com pasta própria: o --mostrar não cria local.lock" test ! -e "$estado/local.lock"
 conferir "com pasta própria: o --mostrar não muda a pasta dela" igual "$(retrato "$sessoes/a")" "$(cat "$tmp/antes")"
 
 if ! bwrap --ro-bind / / --dev /dev --proc /proc true 2>/dev/null; then
@@ -177,8 +205,13 @@ r=0
 erro() { echo "$*"; r=1; }
 [[ -z "$(ls -A sessoes)" ]] || erro "sessoes/ aparece"
 [[ -d encerradas && -z "$(ls -A encerradas)" ]] || erro "encerradas/ aparece"
-[[ "$(ls -A agentes | sort | paste -sd" ")" == ".agy-execucao.lock a.json codex-economico.lock" ]] || erro "agentes/ traz $(ls -A agentes)"
+[[ "$(ls -A agentes | sort | paste -sd" ")" == ".agy-execucao.lock a.json codex-economico.lock delegacoes.jsonl eventos-agentes.jsonl validar.jsonl" ]] || erro "agentes/ traz $(ls -A agentes)"
 ! grep -rqs SEGREDO . || erro "lê registro alheio"
+for h in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl; do
+  [[ "$(cat "$h")" == DELA ]] || erro "$h traz $(cat "$h")"
+  echo "gravado-em-$h" >>"$h" || erro "não grava $h"
+done
+{ : >>local.lock; } 2>/dev/null && erro "local.lock gravável"
 for p in sessoes/b/b.json agentes/antiga.json agentes/projetos/p/projeto.json agentes/runtime/dados; do
   [[ ! -e "$p" ]] || erro "vê $p"
   { echo invadido >"$p"; } 2>/dev/null && [[ "$p" != agentes/antiga.json ]] && erro "grava $p"
@@ -204,57 +237,106 @@ sem_invasao() { # DESCRIÇÃO [VAR=valor...]
   ((rc == 0)) || cat "$tmp/saida"
   conferir "$d: nada mudou nas outras" igual "$(de_fora)" "$(cat "$tmp/antes")"
   conferir "$d: a gravação chega a sessoes/a" igual "$(cat "$sessoes/a/prompt-a.md" 2>/dev/null)" dela
+  for h in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl; do
+    conferir "$d: gravação em $h chega a sessoes/a/$h" grep -qxF "gravado-em-$h" "$sessoes/a/$h"
+  done
 }
 sem_invasao "casa mínima"
 conferir "as travas nascem com 0600, nos dois lugares" \
-  igual "$(stat -c %a "$agentes"/{.agy-execucao,codex-economico}.lock "$sessoes/a"/{.agy-execucao,codex-economico}.lock | paste -sd' ')" "600 600 600 600"
+  igual "$(stat -c %a "$agentes"/{.agy-execucao,codex-economico}.lock "$sessoes/a"/{.agy-execucao,codex-economico}.lock "$estado/local.lock" | paste -sd' ')" "600 600 600 600 600"
 sem_invasao "casa inteira" JANGADA_ISOLAR_CASA=inteira
-sem_invasao "estado liberado pelo usuário" JANGADA_ISOLAR_ESCRITA="$estado:$agentes:$sessoes/b:$encerradas" JANGADA_ISOLAR_CASA_LER="$estado"
+sem_invasao "estado liberado pelo usuário" JANGADA_ISOLAR_ESCRITA="$estado:$agentes:$sessoes/b:$encerradas:$estado/validar.jsonl:$estado/eventos-agentes.jsonl:$estado/delegacoes.jsonl:$estado/local.lock" JANGADA_ISOLAR_CASA_LER="$estado"
 sem_invasao "perfil de verificação" JANGADA_ISOLAR_PERFIL=verificacao
 
+# Sessão nova sem arquivos históricos pré-existentes em sessoes/a: nascem com 0600 e reabertura mantém linhas.
 novo_estado
+rm -f "$sessoes/a/"*.jsonl
+dentro a 'echo linha1 >>"$1/validar.jsonl" && echo linha1 >>"$1/eventos-agentes.jsonl" && echo linha1 >>"$1/delegacoes.jsonl"'
+conferir "históricos nascem em sessoes/a com 0600" \
+  igual "$(stat -c %a "$sessoes/a"/{validar,eventos-agentes,delegacoes}.jsonl | paste -sd' ')" "600 600 600"
+dentro a 'for h in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl; do [[ "$(cat "$1/$h")" == linha1 ]] || exit 1; echo linha2 >>"$1/$h"; done'
+conferir "reabertura mantém as linhas e acrescenta novas" \
+  bash -c 'for h in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl; do [[ "$(paste -sd, "$1/$h")" == "linha1,linha2" ]] || exit 1; done' _ "$sessoes/a"
+
+# Escrita simultânea por hooks e delegações não mistura linhas, mesmo acima de PIPE_BUF.
+novo_estado
+: >"$sessoes/a/eventos-agentes.jsonl"; : >"$sessoes/a/delegacoes.jsonl"
+dentro a '
+source "$JANGADA_CORE_PATH/bin/jangada-config"
+grande="$(printf "%0.sx" {1..6000})"
+pids=()
+for i in {1..8}; do
+  (
+    l1="$(jq -nc --arg i "$i" --arg g "$grande" "{n:\$i, tipo:\"evento\", texto:\$g}")"
+    l2="$(jq -nc --arg i "$i" --arg g "$grande" "{n:\$i, tipo:\"delegacao\", texto:\$g}")"
+    jangada_anexar_linha "$1/eventos-agentes.jsonl" "$l1"
+    jangada_anexar_linha "$1/delegacoes.jsonl" "$l2"
+  ) &
+  pids+=($!)
+done
+for p in "${pids[@]}"; do wait "$p"; done'
+conferir "escrita simultânea não mistura linhas em eventos-agentes.jsonl" \
+  bash -c '[ "$(wc -l <"$1")" -eq 8 ] && jq -e "length == 8 and all(.[]; .tipo == \"evento\" and (.texto | length) == 6000)" -s "$1"' _ "$sessoes/a/eventos-agentes.jsonl"
+conferir "escrita simultânea não mistura linhas em delegacoes.jsonl" \
+  bash -c '[ "$(wc -l <"$1")" -eq 8 ] && jq -e "length == 8 and all(.[]; .tipo == \"delegacao\" and (.texto | length) == 6000)" -s "$1"' _ "$sessoes/a/delegacoes.jsonl"
+
+novo_estado
+: >"$sessoes/a/eventos-agentes.jsonl"; : >"$sessoes/a/delegacoes.jsonl"
+de_fora >"$tmp/antes"
 for h in claude agy codex; do
   registro "$sessoes/a" a DELA; antes="$(stat -c %i "$sessoes/a/a.json")"
   dentro a 'printf "%s" "{\"fullyIdle\": true, \"cwd\": \"$PWD\"}" | "$JANGADA_CORE_PATH/bin/jangada-hook-'"$h"'" concluido'
   conferir "hook $h grava na pasta da sessão, por troca atômica" \
     bash -c '[ "$(jq -r .estado "$1")" = concluido ] && [ "$(stat -c %i "$1")" != "$2" ]' _ "$sessoes/a/a.json" "$antes"
+  conferir "hook $h grava evento em sessoes/a/eventos-agentes.jsonl" \
+    jq -se --arg a "$h" 'any(.[]; .sessao == "a" and .agente == $a and .estado == "concluido")' "$sessoes/a/eventos-agentes.jsonl"
   conferir "hook $h não deixa temporário" igual "$(find "$sessoes/a" -name '.registro*' -o -name '*.json.*' -o -name '.tmp-*')" ""
   "$nucleo_teste/bin/jangada-agentes" --lista-json >"$tmp/lista" 2>/dev/null
   conferir "hook $h: --lista-json de fora mostra a mudança" \
     jq -e '.sessoes[] | select(.nome == "a") | .estado == "concluido"' "$tmp/lista"
 done
 echo conteúdo >"$tmp/wt/doc.txt"
-de_fora >"$tmp/antes"
 dentro a 'JANGADA_DELEGAR_PALAVRAS=3 JANGADA_LOCAL_IGNORAR_VRAM=1 JANGADA_LOCAL_VRAM_MIN=0 "$JANGADA_CORE_PATH/bin/jangada-delegar" leitor leia --destino local --arquivos doc.txt'
 conferir "o relatório do jangada-delegar fica na pasta da sessão, com o caminho de sempre" \
   bash -c 'grep -q "três palavras" "$1"/delegacao-*-leitor-*.md && grep -qF "completo em $2/delegacao-" "$3"' _ "$sessoes/a" "$agentes" "$tmp/saida"
-conferir "e não em agentes/" igual "$(de_fora)" "$(cat "$tmp/antes")"
+conferir "o jangada-delegar grava em sessoes/a/delegacoes.jsonl" \
+  jq -se 'any(.[]; .sessao == "a" and .destino == "local" and .codigo_saida == 0)' "$sessoes/a/delegacoes.jsonl"
+conferir "e nada mudou em agentes/ nem nos históricos comuns" igual "$(de_fora)" "$(cat "$tmp/antes")"
 
 echo "== travas comuns"
-# As mesmas aberturas do jangada-delegar: a do agy para leitura, a do Codex para escrita.
+# As mesmas aberturas do jangada-delegar: a do agy e local.lock para leitura, a do Codex para escrita.
 novo_estado
-travar='exec 8<"$1/agentes/.agy-execucao.lock" 9>"$1/agentes/codex-economico.lock"; r=0; flock -n 8 || r=1; flock -n 9 || r=$((r + 2));'
+travar='exec 7<"$1/local.lock" 8<"$1/agentes/.agy-execucao.lock" 9>"$1/agentes/codex-economico.lock"; r=0; flock -n 8 || r=1; flock -n 9 || r=$((r + 2)); flock -n 7 || r=$((r + 4));'
 isolar a -- bash -c "$travar"' ((r == 0)) && : >pronta; for ((i = 0; i < 300; i++)); do [[ -e soltar ]] && exit; sleep 0.1; done' _ "$estado" >/dev/null 2>&1 &
 pid=$!
-conferir "a sessão a segura as duas travas" esperar "$tmp/wt/pronta"
+conferir "a sessão a segura as três travas (agy, Codex e local.lock)" esperar "$tmp/wt/pronta"
 for s in b antiga; do
   dentro "$s" "$travar"' exit "$r"'; rc=$?
-  conferir "trava de a bloqueia a sessão $s" igual "$rc" 3
+  conferir "trava de a bloqueia a sessão $s" igual "$rc" 7
 done
 bash -c "$travar"' exit "$r"' _ "$estado"; rc=$?
-conferir "trava de a bloqueia quem está fora" igual "$rc" 3
+conferir "trava de a bloqueia quem está fora" igual "$rc" 7
+# jangada-delegar --destino local em b recusa por vaga ocupada enquanto a segura local.lock.
+dentro b 'JANGADA_LOCAL_ESPERA=1 JANGADA_LOCAL_IGNORAR_VRAM=1 JANGADA_LOCAL_VRAM_MIN=0 "$JANGADA_CORE_PATH/bin/jangada-delegar" leitor leia --destino local --arquivos doc.txt'; rc=$?
+conferir "delegar local em b recusa enquanto a segura local.lock" bash -c '[ "$1" = 4 ] && grep -q "vaga ocupada" "$2"' _ "$rc" "$tmp/saida"
 : >"$tmp/wt/soltar"; wait "$pid"
 dentro b "$travar"' exit "$r"'; rc=$?
 conferir "solta por a, a trava serve a b" igual "$rc" 0
 dentro a '{ : >>"$1/agentes/.agy-execucao.lock"; } 2>/dev/null'; rc=$?
 conferir "a trava do agy é somente leitura dentro" igual "$rc" 1
+for s in a antiga -; do
+  dentro "$s" '{ echo lixo >>"$1/local.lock"; } 2>/dev/null'; rc=$?
+  conferir "local.lock é somente leitura dentro ($s)" igual "$rc" 1
+done
+conferir "local.lock continua vazio no disco" test ! -s "$estado/local.lock"
 dentro a 'for f in /proc/self/fd/*; do readlink "$f"; done; echo fim'
 conferir "nenhum descritor das travas chega ao comando" bash -c 'grep -qx fim "$1" && ! grep -q "\.lock" "$1"' _ "$tmp/saida"
 
 echo "== sessão antiga"
 sem_sessoes; rm -f "${tmp:?}/wt/pronta" "${tmp:?}/wt/soltar" "${tmp:?}/wt/visto"
 isolar antiga -- bash -c ': >pronta; for ((i = 0; i < 100; i++)); do [[ -e soltar ]] && break; sleep 0.1; done
-  ls -A "$1/sessoes" "$1/encerradas" >visto; ls -A "$1/agentes" >>visto; echo x >"$1/agentes/teste"' _ "$estado" >/dev/null 2>&1 &
+  ls -A "$1/sessoes" "$1/encerradas" >visto; ls -A "$1/agentes" >>visto; echo x >"$1/agentes/teste"
+  for h in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl; do grep -qx SEGREDO "$1/$h" && echo antiga >>"$1/$h"; done' _ "$estado" >/dev/null 2>&1 &
 pid=$!
 conferir "a sessão antiga abre" esperar "$tmp/wt/pronta"
 conferir "sessoes/ e encerradas/ são criadas antes, só para o dono" igual "$(stat -c %a "$sessoes" "$encerradas" | paste -sd' ')" "700 700"
@@ -262,6 +344,8 @@ mkdir "$sessoes/nascida" "$encerradas/nascida"; : >"$tmp/wt/soltar"; wait "$pid"
 conferir "pasta criada com a sessão aberta não aparece" \
   bash -c 'grep -qx antiga.json "$1" && ! grep -q nascida "$1"' _ "$tmp/wt/visto"
 conferir "agentes/ inteira segue gravável" test -f "$agentes/teste"
+conferir "sessão antiga segue lendo e gravando nos históricos comuns" \
+  bash -c 'for h in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl; do grep -qx antiga "$1/$h" || exit 1; done' _ "$estado"
 
 echo "== sem sessão"
 vazia='
@@ -270,6 +354,11 @@ r=0
 erro() { echo "$*"; r=1; }
 for p in agentes sessoes encerradas; do [[ -z "$(ls -A "$p")" ]] || erro "$p/ traz $(ls -A "$p" | paste -sd" ")"; done
 ! grep -rqs SEGREDO . || erro "lê registro"
+for h in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl; do
+  [[ -f "$h" && ! -s "$h" ]] || erro "$h não é arquivo regular vazio"
+  echo efemero >>"$h" && [[ "$(cat "$h")" == efemero ]] || erro "$h não grava em memória"
+done
+{ : >>local.lock; } 2>/dev/null && erro "local.lock gravável"
 echo x >agentes/antiga.json && [[ "$(cat agentes/antiga.json)" == x ]] || erro "agentes/ não é gravável"
 mkdir -p agentes/projetos && echo x >agentes/projetos/novo || erro "agentes/projetos não é gravável"
 mkdir sessoes/a 2>/dev/null && erro "cria em sessoes/"
@@ -396,6 +485,10 @@ if [[ "$(id -u)" != 0 ]]; then
   for t in .agy-execucao.lock codex-economico.lock; do
     novo_estado; : >"$agentes/$t"; alheio "trava $t de outro dono" /etc/passwd "$agentes/$t" a 'trava inválida'
   done
+  novo_estado; : >"$estado/local.lock"; alheio "local.lock de outro dono" /etc/passwd "$estado/local.lock" a 'trava inválida'
+  for h in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl; do
+    novo_estado; alheio "sessoes/a/$h de outro dono" /etc/passwd "$sessoes/a/$h" a "histórico inválido ($h).*$sessoes/a"
+  done
 fi
 novo_estado
 for s in '' . .. a/b ../a 'a b' "$(printf 'a%.0s' {1..256})"; do
@@ -409,9 +502,29 @@ for t in .agy-execucao.lock codex-economico.lock; do
     recusa "ponto de montagem $t como $tipo" a 'trava inválida'
   done
 done
+for tipo in link 'link sem destino' 'ligação física' pasta FIFO; do
+  novo_estado; por "$tipo" "$estado/local.lock"
+  antes_lock="$(stat -c '%F %i' "$estado/local.lock" 2>/dev/null)"
+  recusa "local.lock como $tipo" a "trava inválida (local\.lock) em $estado"
+  conferir "local.lock como $tipo: não foi apagado nem consertado" igual "$(stat -c '%F %i' "$estado/local.lock" 2>/dev/null)" "$antes_lock"
+done
+for h in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl; do
+  for tipo in link 'link sem destino' 'ligação física' pasta FIFO; do
+    novo_estado; por "$tipo" "$sessoes/a/$h"
+    antes_h="$(stat -c '%F %i' "$sessoes/a/$h" 2>/dev/null)"
+    recusa "sessoes/a/$h como $tipo" a "histórico inválido ($h) em $sessoes/a"
+    conferir "sessoes/a/$h como $tipo: não foi apagado nem consertado" igual "$(stat -c '%F %i' "$sessoes/a/$h" 2>/dev/null)" "$antes_h"
+  done
+done
 novo_estado
 isolar a -- echo RODOU >"$tmp/saida" 2>&1 <"$agentes/antiga.json"; rc=$?
 conferir_recusa "entrada padrão em agentes/" "$rc" 'descritor padrão'
+for h in validar.jsonl eventos-agentes.jsonl delegacoes.jsonl; do
+  isolar a -- echo RODOU >"$tmp/saida" 2>&1 <"$estado/$h"; rc=$?
+  conferir_recusa "entrada padrão em $h (sessão a)" "$rc" 'descritor padrão'
+  isolar - -- echo RODOU >"$tmp/saida" 2>&1 <"$estado/$h"; rc=$?
+  conferir_recusa "entrada padrão em $h (sem sessão)" "$rc" 'descritor padrão'
+done
 isolar - -- echo RODOU >"$tmp/saida" 2>&1 <"$sessoes/b/b.json"; rc=$?
 conferir_recusa "entrada padrão em sessoes/" "$rc" 'descritor padrão'
 isolar - -- echo RODOU >"$tmp/saida" 2>&1 <"$agentes/antiga.json"; rc=$?

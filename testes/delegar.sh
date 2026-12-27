@@ -1419,6 +1419,21 @@ conferir "caso 45: erro indica vram nao verificada" grep -q "não pôde ser veri
 SEM_VRAM=1 ISOLADO=1 LOCAL_IGNORAR_VRAM=1 OLLAMA_URL="http://127.0.0.1:$porta_ollama" delegar --destino local leitor "leia" --arquivos "$tmp/projeto/doc1.txt"
 conferir "caso 46: JANGADA_LOCAL_IGNORAR_VRAM=1 libera chamada" [ "$(codigo)" = 0 ]
 
+# 28b. Sessão isolada sem local.lock ou com link recusa antes de chamar o Ollama
+rm -f "$trava_local"
+: >"$ollama_reqs"
+SEM_VRAM=1 ISOLADO=1 LOCAL_IGNORAR_VRAM=1 OLLAMA_URL="http://127.0.0.1:$porta_ollama" delegar --destino local leitor "leia" --arquivos "$tmp/projeto/doc1.txt"
+conferir "caso 46b: sem local.lock no isolamento recusa com código 4" [ "$(codigo)" = 4 ]
+conferir "caso 46b: informa trava ausente ou inválida" grep -q "trava do modelo local ausente ou inválida" "$tmp/erro"
+conferir "caso 46b: não chama o Ollama sem trava" [ ! -s "$ollama_reqs" ]
+conferir "caso 46b: não cria local.lock dentro do isolamento" [ ! -e "$trava_local" ]
+ln -s /dev/null "$trava_local"
+SEM_VRAM=1 ISOLADO=1 LOCAL_IGNORAR_VRAM=1 OLLAMA_URL="http://127.0.0.1:$porta_ollama" delegar --destino local leitor "leia" --arquivos "$tmp/projeto/doc1.txt"
+conferir "caso 46c: link em local.lock recusa com código 4" [ "$(codigo)" = 4 ]
+conferir "caso 46c: não chama o Ollama com link na trava" [ ! -s "$ollama_reqs" ]
+rm -f "$trava_local"
+: >"$trava_local"
+
 # 29. Protocolo de delegação local presente e referenciado
 conferir "caso 47: arquivo protocolo-delegar-local.md existe e legivel" test -r "$repo_jangada/agentes/perfis/protocolo-delegar-local.md"
 conferir "caso 47: protocolo contém instrução de delegação local" grep -q "delegação local" "$repo_jangada/agentes/perfis/protocolo-delegar-local.md"

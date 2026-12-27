@@ -649,11 +649,18 @@ pasta=Path(next(c["pasta"] for c in contas if c["nome"]=="conta2"))
         painel = "--tmpfs\n${TMP}/estado/jangada/painel-chave\n"
         encerradas = "${TMP}/estado/jangada/encerradas"
         trocas.append((painel, "".join(f"--tmpfs\n{p}\n--remount-ro\n{p}\n" for p in (sessoes, encerradas)) + painel))
-        # Sessão sem registro no estado: agentes/ vazia, em memória.
+        # Sessão sem registro no estado: agentes/ vazia em memória, históricos
+        # em arquivos vazios efêmeros e local.lock somente leitura.
         agentes = "${TMP}/estado/jangada/agentes"
+        estado = "${TMP}/estado/jangada"
+        historicos = ("validar.jsonl", "eventos-agentes.jsonl", "delegacoes.jsonl")
         trocas.append((f"--bind\n{agentes}\n{agentes}\n", ""))
+        for nome in (*historicos, "local.lock"):
+            trocas.append((f"--bind\n{estado}/{nome}\n{estado}/{nome}\n", ""))
         marca = "--ro-bind\n/dev/null\n/tmp/.jangada-sem-autoridade\n"
-        trocas.append((marca, f"--tmpfs\n{agentes}\n" + marca))
+        trocas.append((marca, f"--tmpfs\n{agentes}\n"
+                       + "".join(f"--bind\n/tmp/jangada-historicos-efemeros/{nome}\n{estado}/{nome}\n" for nome in historicos)
+                       + f"--ro-bind\n{estado}/local.lock\n{estado}/local.lock\n" + marca))
         # O jangada-isolar só cobre /run/user e os sockets do laço de /run onde
         # eles existem: o esperado depende da máquina que roda o teste.
         trocas.append((trecho_de_run(RUN_DO_CONTRATO), trecho_de_run(run)))
