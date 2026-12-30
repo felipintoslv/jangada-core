@@ -60,7 +60,7 @@ jangada-agente --janela --coordenador VOCE --projeto PASTA --nome NOME --perfil 
 
 ## Acompanhar
 
-- Estado e pareceres da sessão `PROJETO--NOME` ficam em `~/.local/state/jangada/agentes`: `SESSAO.json` e `validacao-SESSAO-rN.md`.
+- Estado gravável da sessão `PROJETO--NOME` em `~/.local/state/jangada/sessoes/SESSAO/SESSAO.json` (`agentes/` guarda sessões antigas e estruturas comuns; dentro do isolamento a pasta da sessão aparece como `agentes/`). Cópia protegida (`revisoes/SESSAO.json`) e pareceres (`revisoes/validacao-SESSAO-rN.md`) ficam em `revisoes/`, ocultos do autor; ao encerrar, evidências vão para `revisoes/arquivo/` e a pasta pública para `encerradas/`.
 - Cobre apoio protegido pelo `jangada-delegar`: leitor e redator com `--destino local --arquivos FONTES`; pesquisador com `--destino agy --permitir-remoto --modelo gemini-4-neon-high --url URL_OFICIAL`, sem `--arquivos`. Demais papéis usam `--destino agy --permitir-remoto --arquivos FONTES`. Fontes e envio remoto exigem autorização da tarefa; falha local não autoriza envio remoto. Leitor/redator podem ir ao agy com escolha explícita, fontes autorizadas e `--modelo gemini-4-neon-high`, sem ferramentas ou MCP. Confira referências nas fontes; registre pedido, resultado e aproveitamento, ou bloqueio. Perfil não prova participação; não use Ollama como alternativa automática ao agy. Não substitua por `invoke_subagent` nativo. Apoio não substitui revisão independente. Para `implementador` agy fixo, exija base, fontes, arquivos e critérios; confira aceite por hash e testes antes da revisão forte explícita.
 - Segundo REVISAR sobre o mesmo assunto: redesenhe o pedido em vez de corrigir ponto a ponto.
   Antes do `jangada-validar`, leia o diff inteiro contra as regras 1 e 9 do `AGENTS.md`.

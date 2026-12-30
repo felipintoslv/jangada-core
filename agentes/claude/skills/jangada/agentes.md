@@ -330,7 +330,7 @@ conferência de processo zumbi e o prazo; outros erros continuam sendo falhas.
 | `jangada-hook-leitor` | PreToolUse do leitor: só comandos de leitura no terminal; no Claude pelo frontmatter do agente, no agy (`--agy`) pelo `PreToolUse` do `run_command` no `~/.gemini/config/hooks.json` |
 | `jangada-filtrar` | condensa saídas longas de comandos no terminal para poupar tokens; atalho `resumir` no jangada shell |
 | `jangada-mapa` | extrai a estrutura de arquivos e assinaturas em Markdown; atalho `mapa` no jangada shell |
-| `jangada-validar` | revisão do diff por outro modelo ou pelo mesmo modelo isolado (claude ou agy), só leitura, chamada pelo agente antes de entregar; executa portão determinístico local antes (conflitos, script com byte nulo, sintaxe, lintr, gitleaks nas linhas acrescentadas; sem gitleaks reprova, inclusive com `JANGADA_VALIDAR_SEM_GITLEAKS=1`; `.gitleaks.toml`, `.gitleaksignore`, `AGENTS.md` e `CLAUDE.md` valem da base, e `.lintr` também quando a base tem um); só a primeira linha não vazia do parecer decide o status; pareceres em `validacao-<sessao>-rN.md`; a primeira linha tem de ser exatamente `STATUS: APROVADO` ou `STATUS: REVISAR`, e aprovação pelo autor, com autoria não comprovada fora do isolamento ou com validação local incompleta vira `REVISAR`; a revisão lê uma foto congelada da entrega, não o worktree vivo; depois de um APROVADO, `validacao-<sessao>.aprovado` (JSON) guarda commit, árvore, base e revisor, e a próxima entrega parte dele com as rodadas zeradas; cada rodada vira uma linha em `~/.local/state/jangada/validar.jsonl`, resumida por `--metricas` |
+| `jangada-validar` | revisão do diff por outro modelo ou pelo mesmo modelo isolado (claude ou agy), só leitura, chamada pelo agente antes de entregar; executa portão determinístico local antes (conflitos, script com byte nulo, sintaxe, lintr, gitleaks nas linhas acrescentadas; sem gitleaks reprova, inclusive com `JANGADA_VALIDAR_SEM_GITLEAKS=1`; `.gitleaks.toml`, `.gitleaksignore`, `AGENTS.md` e `CLAUDE.md` valem da base, e `.lintr` também quando a base tem um); só a primeira linha não vazia do parecer decide o status; pareceres, `.aprovado` (JSON) e linhas de rodada vão sempre para `revisoes/` (`validacao-<sessao>-rN.md`, `validacao-<sessao>.aprovado` e `revisoes/validar.jsonl`, ocultos do autor, também quando o agente pede de dentro pelo atendente); a primeira linha tem de ser exatamente `STATUS: APROVADO` ou `STATUS: REVISAR`, e aprovação pelo autor, com autoria não comprovada fora do isolamento ou com validação local incompleta vira `REVISAR`; a revisão lê uma foto congelada da entrega, não o worktree vivo; depois de um APROVADO, `revisoes/validacao-<sessao>.aprovado` guarda commit, árvore, base e revisor, e a próxima entrega parte dele com as rodadas zeradas; arquivos equivalentes em `sessoes/<sessao>/`, `agentes/` ou na raiz são registros antigos ou graváveis pelo agente e não provam revisão; `--metricas` resume o `validar.jsonl` |
 | `jangada-agentes` | seletor, painel, módulo da barra, `--focar`, `--proximo`, `--anterior`, `--restaurar`; `--ultimo-turno SESSAO [--json]` mostra ao dono, fora do isolamento, a última resposta do autor agy; `--limpar-antigos [--dias N]` só lista os dados de sessões encerradas há mais de N dias; o `--aplicar` é do dono, num terminal fora do isolamento: o agente não o roda; `--aprovadas` só lê `$JANGADA_CONFIG/limpeza-aprovada.txt`, escrito pelo dono fora do isolamento, para nomes exatos sem prova; sessão viva, estado presente, dono em dúvida, modificação recente e impedimentos continuam retendo os dados |
 | `jangada-agente-fim` | encerra e remove a worktree após conferência, mantendo o ramo; `--integrar` avança a base por `merge --ff-only` até o commit com parecer APROVADO independente em `revisoes/`, depois de confirmação humana (resposta `s` ou `--confirmacao` da Central) e de `testes/verificar.sh` sair com 0 fora do isolamento; se a base andou, refaz o ramo na worktree da tarefa e exige parecer do commit novo; recusa com cópia principal alterada e com `--sem-revisao`; não envia ao remoto, não assina, não atualiza a cópia instalada e mantém sessão, ramo e worktree |
 | `jangada-consumo` | consumo do Claude Code no bloco de 5 horas em andamento (`--curto`, `--json`); a barra de `jangada-agentes --waybar` o mostra |
@@ -382,11 +382,14 @@ O agente aberto pelo `jangada-agente` roda no bubblewrap, com
 
 - Grava só na pasta da tarefa (worktree, ou o repositório com `--direto`), em
   `~/.claude`, na pasta do agy (cópia da sessão), em `~/.local/state/jangada/agentes`
-  (que em sessão com pasta própria é `sessoes/SESSAO/`), nos três históricos da
-  própria sessão (`validar.jsonl`, `eventos-agentes.jsonl` e `delegacoes.jsonl`,
+  (montagem interna de `sessoes/SESSAO/`; `agentes/` no host guarda sessões
+  antigas e estruturas comuns), nos três históricos da própria sessão
+  (`validar.jsonl`, `eventos-agentes.jsonl` e `delegacoes.jsonl`,
   montados sobre os nomes da raiz; sem sessão, arquivos vazios efêmeros) e no
-  que estiver em `JANGADA_ISOLAR_ESCRITA`. A trava `local.lock` entra somente
-  leitura por `--ro-bind-fd`. O resto é somente leitura,
+  que estiver em `JANGADA_ISOLAR_ESCRITA`. `.agy-execucao.lock` e
+  `codex-economico.lock` (de `agentes/`) são montadas entre sessões;
+  `local.lock` entra somente leitura por `--ro-bind-fd`; `revisoes/` fica
+  oculta do autor, e `sessoes/` e `encerradas/` vazias lá dentro. O resto é somente leitura,
   inclusive `~/.claude.json`, `~/.local/share/claude`, `~/.gemini/config` e o
   resto de `~/.local/state/jangada`: escrever em `~/.config`, instalar pacote
   do R na biblioteca do usuário ou rodar `pip install --user` falha com
@@ -579,7 +582,8 @@ abre: instale o pacote `bubblewrap`.
 
 ## Contrato de estado
 
-Um JSON por sessão em `~/.local/state/jangada/agentes/<sessao>.json`, com
+Um JSON gravável por sessão em `~/.local/state/jangada/sessoes/<sessao>/<sessao>.json`
+(montado como `agentes/<sessao>.json` no isolamento), com
 `sessao`, `dir`, `raiz`, `worktree`, `ramo`, `base`, `agente`, `revisor`, `estado`,
 `mensagem`, `desde`, `atualizado`, `comando`, `isolar`, `perfil`, `tarefa`, `conversa`
 (id da conversa, gravado pelo hook), `inicio` (HEAD na criação),
@@ -588,6 +592,12 @@ Um JSON por sessão em `~/.local/state/jangada/agentes/<sessao>.json`, com
 o estado é gravável de dentro do isolamento, e nada dele é executado como
 texto.
 Estados: `iniciado`, `trabalhando`, `aguardando`, `concluido`, `interrompido`.
+
+Sessões anteriores a 25/12/2026 seguem em `agentes/<sessao>.json`, que também
+retém estruturas comuns (`projetos/`, `runtime/`, travas e `foco.historico`).
+Cópia protegida (`revisoes/<sessao>.json`) e pareceres (`revisoes/validacao-<sessao>-rN.md`)
+ficam ocultos do autor; ao encerrar, evidências vão para `revisoes/arquivo/` e
+a pasta pública para `encerradas/<sessao>.AAAAMMDD-HHMMSS-PID`.
 
 `interrompido` é a sessão cujo tmux sumiu (reinício, queda do servidor) com
 worktree ainda presente. Ela fica guardada por 168 horas; `--restaurar` (ou o
@@ -600,8 +610,11 @@ que não passa na conferência é recusado. O ambiente de um perfil é relido de
 `~/.config/jangada/agentes/NOME.conf` na restauração, nunca guardado no
 estado.
 
-Cada mudança de estado vira também uma linha em
-`~/.local/state/jangada/eventos-agentes.jsonl`, com `data`, `sessao`,
+Cada mudança de estado vira também uma linha no `eventos-agentes.jsonl` da
+sessão (`sessoes/<sessao>/eventos-agentes.jsonl`, montado sobre a raiz no
+isolamento e movido para `encerradas/` ao fim; o arquivo comum
+`~/.local/state/jangada/eventos-agentes.jsonl` guarda sessões antigas e
+gravações fora do isolamento), com `data`, `sessao`,
 `projeto` (nome da pasta da raiz), `agente` e `estado`. Além dos estados
 acima, o arquivo tem `inicio` e `fim` (SessionStart e SessionEnd do Claude),
 `foco` (cada `--focar` numa sessão viva) e `subagente-inicio` e
@@ -634,8 +647,8 @@ como já pula o `foco`.
 A `mensagem` vem de `.message` (Notification), `.last_assistant_message`
 (Stop) ou `.prompt` (UserPromptSubmit), primeira linha; o `PostToolUse`
 mantém a anterior. Toda alteração do arquivo passa por
-`jangada_alterar_estado` (`bin/jangada-config`), que usa `flock` na própria
-pasta `agentes/`, aberta só para leitura: os hooks rodam em paralelo. Não
+`jangada_alterar_estado` (`bin/jangada-config`), que usa `flock` na pasta do
+arquivo (`sessoes/<sessao>/`, montada como `agentes/`, ou `agentes/` na sessão antiga), aberta só para leitura: os hooks rodam em paralelo. Não
 volte a um arquivo de trava aberto com `>`: o agente troca o arquivo por um
 link, e o `jangada-agentes` ou o `jangada-validar` de fora truncariam o alvo.
 
@@ -650,7 +663,7 @@ do terminal é o nome da sessão (`set-titles-string "#S"`), e é por ele que o
 `--focar` encontra a janela.
 
 Os hooks rodam dentro do isolamento do agente. Arquivo novo que um hook
-precise gravar fora de `agentes/` tem de entrar como gravável no
+precise gravar fora da pasta da sessão (`agentes/` no isolamento) tem de entrar como gravável no
 `jangada-isolar` (e existir antes do bind); sem isso a escrita falha calada,
 porque o hook engole o erro.
 
@@ -769,11 +782,11 @@ porta de entrada. O que se aprendeu com ele vale para o revisor agy:
 - Ao preservar o contexto da revisão, o pedido pode ultrapassar os 128 KiB
   de um argumento do Linux. Passe o texto ao `jq` pela entrada padrão,
   com `-Rs`; `--arg pedido` falha antes de chamar o revisor.
-- Dentro do isolamento, parecer, `.aprovado` e `validar.jsonl` ficam onde o
-  agente grava e não provam revisão. Fora dele (`JANGADA_ISOLADO` vazio), o
-  `jangada-validar` grava em `revisoes/`, oculta pelo `jangada-isolar`, e lê
-  base, tarefa e revisor da cópia `revisoes/SESSAO.json`. Os testes que
-  chamam o `jangada-validar` sem querer esse modo passam `JANGADA_ISOLADO=1`.
+- Com `JANGADA_ISOLADO` vazio, o `jangada-validar` revisa e grava em `revisoes/`,
+  oculta pelo `jangada-isolar`, lendo base, tarefa e revisor de `revisoes/SESSAO.json`.
+  Com a variável definida, só pede ao atendente e, sem atendente, sai com 1 sem
+  gravar. Parecer ou `validar.jsonl` em `sessoes/SESSAO/` (montada como `agentes/`),
+  em `agentes/` ou na raiz é registro antigo ou gravável pelo agente e não prova revisão.
 - Prefira fazer o commit antes de `jangada-validar`, para revisar uma entrega
   limpa. O comando também aceita alterações sem commit; nesse caso, registra
   a aprovação com `limpo` falso. Veja o [ciclo da tarefa](../../../../docs/ciclo-da-tarefa.md).
@@ -948,7 +961,8 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   Isso conserva os efeitos normais do isolador: marcas, estruturas e arquivos
   vazios de estado, recolha de dados antigos sem dono e registro de falhas.
   `validar.jsonl`, `eventos-agentes.jsonl`, `delegacoes.jsonl` e `local.lock`
-  continuam graváveis. A limpeza da conversa não desfaz esses efeitos.
+  ainda podem ser criados na raiz se faltarem; no isolamento sem sessão, os três
+  históricos são vazios efêmeros e `local.lock` é somente leitura. A limpeza da conversa não desfaz esses efeitos.
   Não copie nem leia login.
 - No agy 1.6.4, `stream-json` usa `event`, não o `type` do Claude. O resultado
   fica dentro de `result`, inclusive `response`, `error` e `usage`.
@@ -978,9 +992,10 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   mesmo nome em `~/.config/jangada/agentes`, onde também ficam autorrevisão,
   revisor agy e os destinos `claude` e `local`. O agy só atende em pasta
   marcada como confiável nele; se recusar, a sessão principal faz o trabalho.
-- O estado da sessão guarda o nome do perfil, e o `--restaurar` recusa perfil
-  que não existe mais. Retirar ou renomear um perfil padrão pede migração do
-  campo `perfil` em `~/.local/state/jangada/agentes/*.json`.
+- O estado da sessão e a cópia protegida guardam o nome do perfil, e o
+  `--restaurar` recusa perfil que não existe mais. Retirar ou renomear um perfil
+  padrão pede migração de `perfil` nos `SESSAO.json` em `sessoes/SESSAO/`,
+  `revisoes/` e `agentes/` (sessões antigas), sob `~/.local/state/jangada/`.
 - O protocolo é `agentes/perfis/protocolo.md`. No Claude vai por
   `--append-system-prompt`, no Codex pelo `jangada-codex` e no agy na primeira
   mensagem; na restauração o
@@ -1059,8 +1074,8 @@ commits e atualize a cópia instalada com `git merge --ff-only`.
   restauração de tarefa com autor, delegação ou revisor agy. Para tarefa já aberta:
   `jangada-agentes --confianca SESSAO`, fora do isolamento.
   A sincronização exige que o Git aponte o worktree como registrado na raiz
-  autorizada, lê a raiz da cópia em `revisoes/` (o estado em `agentes/` é
-  gravável pelo agente) e relê o `settings.json` depois de gravar. A raiz
+  autorizada, lê a raiz da cópia em `revisoes/` (o estado em `sessoes/SESSAO/`
+  ou `agentes/` é gravável pelo agente) e relê o `settings.json` depois de gravar. A raiz
   só é gravada pelo jangada quando o usuário a autorizou na pergunta do agy
   aberto pela oferta: fechar o agy sem responder não vale como autorização.
   Dentro do isolamento o `settings.json` do agy é uma cópia nova a cada
@@ -1295,8 +1310,8 @@ e recusa descritores padrão apontando para estado protegido ou sockets.
 Arquivos protegidos com ligações físicas adicionais também são recusados.
 O isolamento é obrigatório também na abertura e retomada de sessões.
 
-A fila em `agentes/projetos` é somente leitura no isolamento, mesmo com
-extras de escrita. O controlador fora do isolamento é quem reserva,
+A fila em `agentes/projetos` fica oculta em sessões com `sessoes/SESSAO/` e
+somente leitura nas antigas em `agentes/`, mesmo com extras de escrita. O controlador fora do isolamento é quem reserva,
 registra e autoriza conclusões. Um rótulo de revisor recebido por comando
 não comprova que um modelo revisou: use supervisão efetivamente executada
 ou decisão manual identificada, respeitando a política da atividade.
@@ -1372,3 +1387,8 @@ Contrato: [implementador](../../../../docs/coordenacao-central/10-executor-agy.m
   Um tratador de sinal que levanta essa exceção pode deixar o Git esperando.
   Use uma exceção própria durante a espera, encerre o grupo e só então
   converta para o erro público de interrupção.
+
+- No fontconfig 2.19.0, sem Noto Sans SemiBold, o peso 600 passou a cair em Bold
+  em vez de Medium (2.18.4), alterando medidas de texto e quebrando teste de
+  geometria exata. A saída foi rejeitar `Noto Sans Medium` só no ambiente do
+  teste, esperar Bold nas duas versões e atualizar as medidas, sem mudar a interface.

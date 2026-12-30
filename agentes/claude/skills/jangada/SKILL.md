@@ -69,6 +69,9 @@ pager e `sshCommand` do repositório.
 
 ## Diagnóstico rápido
 
-- Sessão de agente que não sobe: veja `~/.local/state/jangada/agentes/` e o
-  guia [agentes.md](agentes.md).
+- Sessão de agente ou revisão: fora do isolamento, estado gravável em
+  `~/.local/state/jangada/sessoes/SESSAO/` (`agentes/` guarda sessões antigas e
+  estruturas comuns; no isolamento a pasta aparece como `agentes/`), cópia e
+  pareceres protegidos em `revisoes/` (ao encerrar, evidências em
+  `revisoes/arquivo/` e pasta pública em `encerradas/`); veja [agentes.md](agentes.md).
 - `testes/verificar.sh` confere sintaxe, lint e contratos da cópia.
