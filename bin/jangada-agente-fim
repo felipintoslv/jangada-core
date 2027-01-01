@@ -1011,6 +1011,10 @@ fi
 # dentro da própria sessão, encerrar a sessão mataria este script no meio;
 # nesse caso a limpeza continua num processo separado, com registro em arquivo.
 limpar() {
+  # Lidas antes das travas e do fim da sessão: depois dele não há mais cliente
+  # do tmux que diga quais abas do Orca eram dela.
+  local abas_orca
+  abas_orca="$("$JANGADA_CORE_PATH/bin/jangada-orca" --espelhos "$s" 2>/dev/null)" || abas_orca=""
   (umask 077; mkdir -p "$JANGADA_ESTADO/revisoes/travas/$s")
   local trava_revisoes
   exec {trava_revisoes}<"$JANGADA_ESTADO/revisoes/travas/$s"
@@ -1166,6 +1170,10 @@ limpar() {
   soltar_abertura
   exec {trava_revisoes}<&-
   echo "sessão encerrada: $s"
+  if [[ -n "$abas_orca" ]] && ((!preservar_pasta)) && [[ -z "$worktree" || ( ! -e "$worktree" && ! -L "$worktree" ) ]]; then
+    # shellcheck disable=SC2086 # um identificador por linha, já validado
+    "$JANGADA_CORE_PATH/bin/jangada-orca" --fechar $abas_orca >/dev/null || true
+  fi
   # Só depois do branch -d: assinar reescreve os commits do ramo, e o git
   # deixaria de vê-lo como mesclado.
   if ((assinar)); then

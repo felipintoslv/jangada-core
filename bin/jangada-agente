@@ -1573,6 +1573,11 @@ elif [[ -n "$prompt" ]]; then
 fi
 liberar_trava_abertura
 
+# Aba da tarefa no Orca, a menos que este terminal, que anexa abaixo, seja dele.
+orca_opcoes=()
+[[ ! -t 0 || ! -t 1 || ( -n "${TMUX:-}" && -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ) ]] || orca_opcoes=(--este-terminal)
+"$JANGADA_CORE_PATH/bin/jangada-orca" "${orca_opcoes[@]}" "$sessao" >/dev/null || true
+
 # Dentro de outro tmux, anexar aninhado confunde; abre numa janela nova.
 if [[ -n "${TMUX:-}" && -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]]; then
   jangada_abrir_terminal --exec org.jangada.agente "${JANGADA_TMUX[@]}" attach -t "=$sessao"

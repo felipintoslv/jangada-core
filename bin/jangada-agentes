@@ -1066,6 +1066,12 @@ finally:
   echo "restaurada: $s"
 }
 
+# Aba no Orca para as sessões restauradas, com as travas já soltas. Uma chamada
+# só, para o prazo dela valer para todas. A falha só avisa.
+organizar_orca() { # SESSAO...
+  "$JANGADA_CORE_PATH/bin/jangada-orca" "$@" >/dev/null || true
+}
+
 # Histórico de foco, para o --anterior: uma sessão por linha, a mais recente
 # no fim, sem repetição seguida.
 historico="$estado_dir/foco.historico"
@@ -1112,7 +1118,7 @@ focar() {
   fi
   if [[ -n "$registro" ]] && ! "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null \
      && restauravel "$registro" "$s"; then
-    restaurar "$s" >/dev/null || true
+    if restaurar "$s" >/dev/null; then organizar_orca "$s"; fi
   fi
   if "${JANGADA_TMUX[@]}" has-session -t "=$s" 2>/dev/null; then
     registrar_foco "$s"
@@ -1449,12 +1455,14 @@ case "${1:-}" in
     limpar_orfaos
     if [[ -n "${2:-}" ]]; then
       restaurar "$2"
+      organizar_orca "$2"
     else
-      n=0
+      n=0; restauradas=()
       while IFS=$'\t' read -r est s _resto; do
         [[ "$est" == interrompido ]] || continue
-        restaurar "$s" && n=$((n + 1))
+        restaurar "$s" && n=$((n + 1)) && restauradas+=("$s")
       done < <(listar)
+      ((n == 0)) || organizar_orca "${restauradas[@]}"
       echo "sessões restauradas: $n"
     fi
     ;;

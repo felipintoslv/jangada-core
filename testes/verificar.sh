@@ -11,6 +11,9 @@ falhas=0
 # (testes/isolamento.sh e testes/isolamento.py).
 JANGADA_TESTES_PULADOS="$(mktemp)"
 export JANGADA_TESTES_PULADOS
+# Nenhum teste fala com o Orca da máquina; o testes/orca.sh usa um falso. Quem
+# limpa as variáveis JANGADA_* fica de fora pela configuração própria, sem orca/.
+export JANGADA_ORCA=0
 trap 'rm -f "$JANGADA_TESTES_PULADOS"' EXIT
 passo() { printf '\n== %s\n' "$*"; }
 falha() { printf 'XX %s\n' "$*"; falhas=$((falhas + 1)); }
@@ -144,6 +147,9 @@ testes/eventos.sh || falha "testes/eventos.sh"
 testes/codex.sh || falha "testes/codex.sh"
 testes/coordenador.sh || falha "testes/coordenador.sh"
 testes/barra-tmux.sh || falha "testes/barra-tmux.sh"
+
+passo "abas no Orca"
+testes/orca.sh || falha "testes/orca.sh"
 
 passo "subagentes"
 testes/subagentes.sh || falha "testes/subagentes.sh"

@@ -97,6 +97,11 @@ focar() {
   fi
 }
 
+# Abas do coordenador e das tarefas no Orca. A falha só avisa.
+organizar_orca() { # RAIZ [--este-terminal]
+  "$JANGADA_CORE_PATH/bin/jangada-orca" --projeto "$@" >/dev/null || true
+}
+
 # Uso interno dos hooks. A linha chega pela entrada e vira dado: sem
 # sequências ANSI, caracteres de controle nem invisíveis, até 200 caracteres.
 # JANGADA_COORDENADOR_PROVEDOR é o provedor do hook que chama, definido por
@@ -298,6 +303,7 @@ abrir() {
     jangada_com_trava_dir "$reg_dir" _abrir || rc=$?
   fi
   if ((rc == 10)); then
+    organizar_orca "$raiz"
     focar "$sessao"
     return 0
   elif ((rc == 2)); then
@@ -309,6 +315,12 @@ abrir() {
   fi
   jangada_avisar_interface estado-sessao
   echo "$sessao"
+  # Só quando o fim desta função anexa este mesmo terminal.
+  if ((!janela)) && [[ -t 0 && -t 1 && ( -z "${TMUX:-}" || -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ) ]]; then
+    organizar_orca "$raiz" --este-terminal
+  else
+    organizar_orca "$raiz"
+  fi
   if ((janela)); then
     jangada_abrir_terminal --exec org.jangada.agente "${JANGADA_TMUX[@]}" attach -t "=$sessao"
   elif [[ -t 0 && -t 1 ]]; then

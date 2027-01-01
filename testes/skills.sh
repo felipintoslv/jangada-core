@@ -73,6 +73,10 @@ conferir "coordenador: restringe exceção à exclusão na limpeza autorizada de
   grep -Fq 'Para exclusão, exceção só à limpeza autorizada de tarefa aceita do projeto, conforme Encerrar.' "$origem/coordenador/SKILL.md"
 conferir "coordenador: sem arquivo auxiliar" [ "$(nomes "$origem/coordenador")" = SKILL.md ]
 
+for trecho in 'Ao iniciar ou retomar, rode `jangada-orca --projeto PASTA`' 'Nunca registre no Orca a pasta de uma tarefa'; do
+  conferir "coordenador: Orca orienta $trecho" grep -Fq "$trecho" "$origem/coordenador/SKILL.md"
+done
+
 diario="$(sed -n '/^## Registrar no diário$/,$p' "$origem/coordenador/SKILL.md")"
 for trecho in 'Depois de integrar e encerrar cada tarefa' 'o coordenador registra no diário, fora do isolamento, a pedido do dono' \
   'No Codex, a gravação passa pela aprovação normal da tela' 'Nenhum comando do Core escreve no diário' \
