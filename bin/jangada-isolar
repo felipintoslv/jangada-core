@@ -60,7 +60,10 @@
 # do AUR. Ficam ocultas as chaves, os perfis de navegador e o histórico da
 # área de transferência (JANGADA_ISOLAR_OCULTAR substitui a lista), e sempre
 # o token do antigo painel. JANGADA_ISOLAR_OCULTAR_EXTRA acrescenta caminhos
-# à lista em uso, sem substituir a padrão.
+# à lista em uso, sem substituir a padrão. Nas duas, o item relativo parte da
+# casa e "~/" no começo dele vale a casa. Com um oculto dentro da configuração
+# do jangada, ela vira uma pasta em memória com os outros itens somente leitura;
+# item da raiz dela trocado ou criado depois só aparece na próxima abertura.
 #
 # JANGADA_ISOLAR_PERFIL=verificacao é para código do repositório que não é
 # agente (lintr, .jangada/validar.sh): sem rede, sem D-Bus e sem as
@@ -765,17 +768,247 @@ listar_ocultos() {
     concedido codex || ocultos+=("$HOME/.codex")
   fi
 }
+# Ocultos dentro de JANGADA_CONFIG. Uma montagem por cima do arquivo não serve: o
+# rename que o troca do lado de fora a desfaz, e o que ainda não existe não tem
+# onde montar. Por isso a pasta vira memória, e cada item de fora volta somente
+# leitura, menos o oculto.
+#
+# "separar" diz quais ocultos caem na configuração, pelo texto e pelo caminho
+# real; "montar" devolve as montagens. A saída são seções de itens terminados em
+# NUL, cada seção fechada por um item vazio, e "fim": sem ele, o Python falhou e
+# nada abre. Link em pasta que o agente grava não decide a lista.
+config_py='import os, stat, sys
+def recusar(motivo):
+    sys.exit("jangada-isolar: " + "".join(c if c.isprintable() else "?" for c in motivo))
+def cobre(pasta, p):
+    return p == pasta or p.startswith(pasta.rstrip(b"/") + b"/")
+def juntar(pasta, resto):
+    return os.path.join(pasta, resto) if resto else pasta
+def ler_link(p):
+    try:
+        return os.readlink(p)
+    except OSError:
+        return None
+def caminhar(caminho, ler=ler_link):
+    """Devolve os links atravessados e o caminho final, que pode não existir."""
+    links, atual, resta = [], b"/", caminho.split(b"/")
+    while resta:
+        nome = resta.pop(0)
+        if nome in (b"", b"."):
+            continue
+        if nome == b"..":
+            atual = os.path.dirname(atual)
+            continue
+        p = os.path.join(atual, nome)
+        alvo = ler(p)
+        if alvo is None:
+            atual = p
+            continue
+        links.append(p)
+        if len(links) > 40:
+            return links, None
+        if alvo.startswith(b"/"):
+            atual = b"/"
+        resta = alvo.split(b"/") + resta
+    return links, atual
+def operacoes(args):
+    """Montagens de args: índice, opção, origem e destino."""
+    i, camada = 0, None
+    while i < len(args):
+        op = args[i]
+        if op in (b"--bind", b"--ro-bind", b"--symlink"):
+            yield i, op, args[i + 1], args[i + 2]
+            i += 3
+        elif op == b"--setenv":
+            i += 3
+        elif op in (b"--tmpfs", b"--dev", b"--proc"):
+            yield i, op, None, args[i + 1]
+            i += 2
+        elif op == b"--overlay-src":
+            camada = args[i + 1]
+            i += 2
+        elif op == b"--tmp-overlay":
+            yield i, op, camada, args[i + 1]
+            i += 2
+        elif op in (b"--remount-ro", b"--unsetenv", b"--sync-fd", b"--perms"):
+            i += 2
+        elif op in (b"--unshare-pid", b"--unshare-net", b"--die-with-parent"):
+            i += 1
+        else:
+            recusar("opção do bwrap desconhecida na lista de ocultos: " + os.fsdecode(op))
+
+def separar(config, protegidos, itens, args):
+    links_config, real = caminhar(config)
+    if real is None:
+        recusar(f"{os.fsdecode(config)} tem links em círculo")
+    gravaveis = [destino for _, op, _, destino in operacoes(args) if op == b"--bind"]
+    fora, dentro = [], []
+    for item in itens:
+        achou, alvos = False, []
+        for escrito in (item, os.path.normpath(item)):
+            links, final = caminhar(escrito)
+            na_config = [p for p in links if cobre(real, p) and p != real]
+            if final is not None and cobre(real, final) and final != real:
+                na_config.append(final)
+            elif na_config and final is not None:
+                alvos.append(final)
+            if not na_config:
+                continue
+            if any(cobre(g, p) for g in gravaveis for p in links if not cobre(real, p) and p not in links_config):
+                recusar(f"o oculto {os.fsdecode(item)} chega à configuração por um link em pasta que o agente grava; escreva o caminho real")
+            achou = True
+            dentro += na_config
+        if not achou:
+            fora.append(item)
+        for alvo in alvos:
+            # O link sai da configuração, e o destino some no lugar dele.
+            try:
+                modo = os.stat(alvo).st_mode
+            except OSError:
+                continue
+            if any(cobre(alvo, os.path.realpath(p)) for p in (real, *protegidos)):
+                recusar(f"o oculto {os.fsdecode(item)} é link para {os.fsdecode(alvo)}, que contém uma pasta necessária")
+            if stat.S_ISREG(modo) or stat.S_ISDIR(modo):
+                fora.append(alvo)
+    return fora, sorted(set(dentro))
+
+def montar(config, ocultos, args):
+    real = os.path.realpath(config)
+    montagens = []
+    def fundo(p):
+        return next((m for m in reversed(montagens) if cobre(m[3], p)), None)
+    def link_dentro(p):
+        m = fundo(p)
+        if m is None or m[2] is None:
+            return None
+        if m[1] == b"--symlink":
+            return m[2] if p == m[3] else None
+        return ler_link(juntar(m[2], os.path.relpath(p, m[3]))) if p != m[3] else None
+    def resolver(p):
+        final = caminhar(p, link_dentro)[1]
+        if final is None:
+            recusar(f"{os.fsdecode(p)} tem links em círculo")
+        return final
+    for i, op, origem, destino in operacoes(args):
+        if origem is not None and op != b"--symlink":
+            origem = os.path.realpath(origem)
+        montagens.append((i, op, origem, resolver(destino)))
+    # Lugares em que a configuração, ou parte dela com oculto, aparece: destino
+    # diferente da origem é link seguido pelo bwrap (pasta do PATH, por exemplo).
+    lugares = []
+    for m in montagens:
+        i, op, origem, destino = m
+        if origem is None or op == b"--symlink":
+            continue
+        if cobre(origem, real):
+            lugar = juntar(destino, os.path.relpath(real, origem) if real != origem else b"")
+            fonte = real
+        elif cobre(real, origem) and any(cobre(h, origem) or cobre(origem, h) for h in ocultos):
+            lugar, fonte = destino, origem
+        else:
+            continue
+        if fundo(lugar) is m:
+            lugares.append((lugar, fonte, i))
+    if not os.path.isdir(real):
+        if os.path.lexists(real) or lugares:
+            recusar(f"{os.fsdecode(config)} não é pasta ou não existe, e há oculto dentro dela; crie a pasta antes de abrir")
+        return [], [], []
+    destino = resolver(config)
+    if all(lugar != destino for lugar, _, _ in lugares):
+        lugares.append((destino, real, None))
+    trocar, saida, memoria = [], [], []
+    def em_memoria(lugar, fonte):
+        saida.extend((b"--tmpfs", lugar))
+        memoria.append(lugar)
+        for nome in sorted(os.listdir(fonte)):
+            p, dentro = os.path.join(fonte, nome), os.path.join(lugar, nome)
+            if any(cobre(h, p) for h in ocultos):
+                continue
+            no_caminho = any(cobre(p, h) for h in ocultos)
+            modo = os.lstat(p).st_mode
+            if stat.S_ISLNK(modo):
+                if not no_caminho:
+                    saida.extend((b"--symlink", os.readlink(p), dentro))
+            elif no_caminho and stat.S_ISDIR(modo):
+                em_memoria(dentro, p)
+            else:
+                saida.extend((b"--ro-bind", p, dentro))
+    feitos = []
+    for lugar, fonte, i in sorted(lugares, key=lambda x: x[0].count(b"/")):
+        if any(cobre(f, lugar) for f in feitos):
+            continue
+        feitos.append(lugar)
+        if not any(cobre(h, fonte) for h in ocultos):
+            em_memoria(lugar, fonte)
+        elif os.path.isdir(fonte):
+            saida.extend((b"--tmpfs", lugar))
+            memoria.append(lugar)
+        else:
+            # Por cima do arquivo, o rename de fora desfaria: troca-se a origem.
+            trocar.append(b"%d" % (i + 1))
+    return trocar, saida, memoria
+
+try:
+    acao, config, n, m = sys.argv[1], os.fsencode(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+    resto = [os.fsencode(a) for a in sys.argv[5:]]
+    a, b, args = resto[:n], resto[n:n + m], resto[n + m:]
+    secoes = separar(config, a, b, args) if acao == "separar" else montar(config, b, args)
+except OSError as erro:
+    recusar(f"a lista de ocultos da configuração não pôde ser montada: {erro.strerror}: {os.fsdecode(erro.filename or b"?")}")
+sys.stdout.buffer.write(b"".join(b"".join(x + b"\0" for x in s) + b"\0" for s in secoes) + b"fim\0")
+'
+# Uso: config_secoes ARGUMENTOS DE config_py. Preenche secao_1, secao_2 e secao_3.
+config_secoes() {
+  local lidos=() x n=1
+  secao_1=() secao_2=() secao_3=()
+  mapfile -d '' -t lidos < <(python3 -I -c "$config_py" "$@")
+  if ((!${#lidos[@]})) || [[ "${lidos[-1]}" != fim ]]; then
+    echo "jangada-isolar: não foi possível ocultar o que está dentro de $JANGADA_CONFIG. Nada foi aberto." >&2
+    exit 1
+  fi
+  for x in "${lidos[@]:0:${#lidos[@]}-1}"; do
+    if [[ -z "$x" ]]; then n=$((n + 1)); continue; fi
+    case "$n" in 1) secao_1+=("$x") ;; 2) secao_2+=("$x") ;; *) secao_3+=("$x") ;; esac
+  done
+}
+# antes guarda as montagens do --p3 que vêm antes de args.
+antes=() ocultos_config=() config_memoria=()
 montar_ocultos() {
-  local p
+  local p lista=()
   for p in "${ocultos[@]}"; do
     [[ -n "$p" ]] || continue
+    # shellcheck disable=SC2088  # o til é texto do item, trocado aqui
+    [[ "$p" != "~/"* ]] || p="$HOME/${p:2}"
     [[ "$p" == /* ]] || p="$HOME/$p"
+    lista+=("$p")
+  done
+  ((${#lista[@]})) || return 0
+  config_secoes separar "$JANGADA_CONFIG" 4 "${#lista[@]}" "$HOME" "$pasta" "$JANGADA_CORE_PATH" "$JANGADA_ESTADO" \
+    "${lista[@]}" "${antes[@]}" "${args[@]}"
+  ocultos_config=("${secao_2[@]}")
+  for p in "${secao_1[@]}"; do
     if [[ -d "$p" ]]; then
       args+=(--tmpfs "$p")
     elif [[ -e "$p" ]]; then
       args+=(--ro-bind /dev/null "$p")
     fi
   done
+}
+# A configuração volta somente leitura por cima dos graváveis e dos ocultos. As
+# pastas em config_memoria ficam somente leitura no fim, com config_fechar.
+montar_config() {
+  local i
+  if ((!${#ocultos_config[@]})); then somente_leitura "$JANGADA_CONFIG"; return 0; fi
+  config_secoes montar "$JANGADA_CONFIG" 0 "${#ocultos_config[@]}" "${ocultos_config[@]}" "${antes[@]}" "${args[@]}"
+  for i in "${secao_1[@]}"; do
+    if ((i < ${#antes[@]})); then antes[i]=/dev/null; else args[i - ${#antes[@]}]=/dev/null; fi
+  done
+  args+=("${secao_2[@]}")
+  config_memoria=("${secao_3[@]}")
+}
+config_fechar() {
+  local p
+  for p in "${config_memoria[@]}"; do args+=(--remount-ro "$p"); done
 }
 nome_de_credencial() {
   [[ "${1^^}" =~ (TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|CREDENTIAL|(^|_)AUTH(ORIZATION)?(_|$)|API_?KEY|PRIVATE_KEY|ACCESS_KEY|SENHA|(^|_)PAT$) ]]
@@ -854,9 +1087,10 @@ if ((p3)); then
   listar_ocultos
   montar_ocultos
   somente_leitura "$JANGADA_CORE_PATH"
-  somente_leitura "$JANGADA_CONFIG"
+  montar_config
   args+=(--ro-bind /dev/null /tmp/.jangada-sem-autoridade)
   [[ -z "$agy_memoria" ]] || args+=(--remount-ro "$agy_memoria")
+  config_fechar
   # Por último, para nenhuma montagem devolver parte do estado. Dentro da
   # pasta gravável, um estado ausente seria criado no disco pelo bwrap.
   [[ ! -d "$estado_real" && "$estado_real/" == "$pasta"/* ]] || args+=(--tmpfs "$estado_real")
@@ -1496,7 +1730,7 @@ montar_ocultos
 # A fila, políticas, recibos e objetos são autoridade do controlador. Esta
 # montagem vem depois dos extras, do cwd e dos ocultos: um extra não a reabre.
 somente_leitura "$JANGADA_CORE_PATH"
-somente_leitura "$JANGADA_CONFIG"
+montar_config
 # Com pasta própria, ela cobre agentes/ depois dos extras, que poderiam trazer
 # agentes/ de volta; sem sessão, a pasta vazia faz o mesmo. As travas comuns não
 # entram na vazia: quem as pega é o jangada-delegar, antes de chamar o agy. O
@@ -1812,6 +2046,7 @@ elif [[ "$perfil" == agente ]] && concedido agy && [[ -d "$CONTA_AGY_PASTA" ]]; 
 fi
 # Depois de todos os pontos de montagem criados nela.
 [[ -z "$agy_memoria" ]] || args+=(--remount-ro "$agy_memoria")
+config_fechar
 args+=("${sem_sessao[@]}" "${credenciais[@]}"
        --setenv JANGADA_ISOLAR_CONCEDIDOS "$concedidos_lista"
        --setenv JANGADA_ISOLADO 1 --chdir "$pasta" -- env "--default-signal=INT,QUIT" "$@")

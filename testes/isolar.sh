@@ -1388,6 +1388,159 @@ else
   pular "caso 3: bwrap não cria namespace aqui"
 fi
 
+# Caso 5: oculto dentro da configuração do jangada, com bwrap real, no modo
+# normal e no --p3. Como no testes/rodar.sh, a árvore temporária traz um
+# confianca.py que se diz fora do isolamento, e o resultado é o mesmo dentro de
+# uma sessão.
+core5="$tmp/core5"
+mkdir -p "$core5/orquestracao"
+for p in "$repo_jangada"/*; do [[ "${p##*/}" == orquestracao ]] || ln -s "$p" "$core5/"; done
+for p in "$repo_jangada"/orquestracao/*; do [[ "${p##*/}" == confianca.py ]] || ln -s "$p" "$core5/orquestracao/"; done
+sed 's/^def isolado():$/&\n    return False/' orquestracao/confianca.py >"$core5/orquestracao/confianca.py"
+
+# O que a sessão vê: procura o segredo em toda a casa, seguindo links, na
+# abertura e depois que o lado de fora o troca ou cria.
+cat >"$tmp/dentro5" <<'EOF'
+cfg="$1"; casa="$2"
+procurar() { echo "$1: $(grep -RlsI -D skip 'SEGRED[O]' "$casa" | wc -l)"; }
+procurar abertura
+for f in jangada.conf "com espaço" $'quebra\nde linha' "aspas\"'" atalho waybar/tema modos/m; do
+  [ "$(cat "$cfg/$f" 2>/dev/null)" = visivel ] || echo "ilegível: $f"
+done
+[ "$(readlink "$cfg/atalho")" = jangada.conf ] || echo "atalho deixou de ser link"
+for p in "$cfg" "$cfg/waybar" "$cfg/modos" "$casa/pontos/jangada" "$casa/pontos/jangada/waybar"; do
+  [ ! -d "$p" ] || ! touch "$p/novo" 2>/dev/null || echo "gravável: $p"
+done
+! { echo x >>"$cfg/jangada.conf"; } 2>/dev/null || echo "gravável: jangada.conf"
+echo >aberto
+read -r -t 20 _ <>segue || echo "sem aviso de fora"
+procurar depois
+EOF
+
+# Uso: novo5 [link], antes de cada caso. Cria a casa $c, com a configuração em
+# $cfg; com "link", ela é link para $real.
+n5=0
+novo5() {
+  n5=$((n5 + 1)); ambiente5=()
+  c="$tmp/c5-$n5"; cfg="$c/.config/jangada"; real="$cfg"
+  mkdir -p "$c/.config" "$c/pontos" "$c/wt"
+  [[ "${1:-}" != link ]] || { real="$c/pontos/jangada"; ln -s "$real" "$cfg"; }
+  mkdir -p "$real/waybar/fundo" "$real/modos"
+  printf 'visivel\n' | tee "$real/jangada.conf" "$real/com espaço" "$real/"$'quebra\nde linha' \
+    "$real/aspas\"'" "$real/waybar/tema" "$real/modos/m" >/dev/null
+  ln -s jangada.conf "$real/atalho"
+  mkfifo "$c/wt/aberto" "$c/wt/segue"
+  cp "$tmp/dentro5" "$c/wt/"
+}
+# Uso: abrir5 ARGUMENTOS DO jangada-isolar, no modo de $modo.
+abrir5() {
+  local opcao=()
+  [[ "$modo" != p3 ]] || opcao=(--p3)
+  (cd "$c/wt" && env -u JANGADA_SESSAO -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u XDG_CACHE_HOME -u JANGADA_ISOLADO \
+    -u JANGADA_ISOLAR_ESCRITA -u XDG_RUNTIME_DIR -u DBUS_SESSION_BUS_ADDRESS HOME="$c" XDG_STATE_HOME="$c/.local/state" \
+    XDG_CONFIG_HOME="$c/.config" JANGADA_CORE_PATH="$core5" JANGADA_MARCA_ISOLADO="$marca_teste" "${ambiente5[@]}" \
+    "$core5/bin/jangada-isolar" "${opcao[@]}" "$@" </dev/null)
+}
+# Uso: ver5 DESCRICAO OCULTOS ARQUIVO [criar]. ARQUIVO, relativo à
+# configuração, recebe o segredo antes da abertura ou, com "criar", só depois.
+ver5() {
+  local arq="$real/$3" pid
+  if [[ "${4:-}" != criar ]]; then mkdir -p "${arq%/*}"; echo SEGREDO >"$arq"; fi
+  ambiente5+=(JANGADA_ISOLAR_OCULTAR_EXTRA="$2")
+  abrir5 -- bash ./dentro5 "$cfg" "$c" >"$c/saida" 2>"$c/erro" &
+  pid=$!
+  # Espera a sessão ou o fim dela, o que vier antes.
+  exec {aberto5}<>"$c/wt/aberto" {segue5}<>"$c/wt/segue"
+  while ! read -r -t 0.2 -u "$aberto5" _; do kill -0 "$pid" 2>/dev/null || break; done
+  mkdir -p "${arq%/*}"; echo SEGREDO >"$c/trocado"; mv -fT "$c/trocado" "$arq"
+  echo >&"$segue5"
+  wait "$pid"
+  exec {aberto5}<&- {segue5}<&-
+  conferir "caso 5, $modo: $1" diff "$c/saida" <(printf '%s\n' "abertura: 0" "depois: 0")
+}
+# Uso: recusa5 DESCRICAO MOTIVO.
+recusa5() {
+  local rc
+  abrir5 -- echo rodou >"$c/saida" 2>"$c/erro"; rc=$?
+  conferir "caso 5, $modo: $1" bash -c '[ "$1" != 0 ] && [ ! -s "$2" ] && grep -q "Nada foi aberto" "$3" && grep -q "$4" "$3"' \
+    _ "$rc" "$c/saida" "$c/erro" "$2"
+}
+
+if bwrap --ro-bind / / --dev /dev --proc /proc true 2>/dev/null; then
+  for modo in normal p3; do
+    novo5; ver5 "arquivo na raiz" .config/jangada/calendario.url calendario.url
+    novo5; ver5 "arquivo que ainda não existe" .config/jangada/calendario.url calendario.url criar
+    novo5; ver5 "arquivo em subpasta" "$cfg/waybar/fundo/segredo" waybar/fundo/segredo
+    novo5; ver5 "subpasta ausente" "$cfg/ausente/mais/x" ausente/mais/x criar
+    novo5; ver5 "pasta oculta" "$cfg/guarda/" guarda/x
+    # shellcheck disable=SC2088  # o til vai por extenso, como no jangada.conf
+    novo5; ver5 "til no segundo item" "nada:~/.config/jangada/calendario.url" calendario.url
+    novo5; ver5 "ponto-ponto e barras repetidas" ".config//jangada/waybar/..//calendario.url" calendario.url
+    novo5; ln -s waybar "$cfg/ligada"
+    ver5 "subpasta do caminho que é link" "$cfg/ligada/segredo" waybar/segredo
+    novo5; ln -s .config/jangada "$c/outro"
+    ver5 "oculto escrito por outro link" outro/calendario.url calendario.url
+    novo5 link; ver5 "configuração que é link" "$cfg/calendario.url" calendario.url
+    novo5 link; ambiente5=(JANGADA_ISOLAR_CASA_LER="$c/pontos")
+    ver5 "configuração que é link, com a pasta real visível" "$cfg/waybar/segredo" waybar/segredo
+    novo5 link; ambiente5=(JANGADA_ISOLAR_CASA_LER="$c/pontos")
+    ver5 "oculto pelo caminho real" "$real/calendario.url" calendario.url
+    novo5; ln -s .config/jangada/waybar "$c/programas"; ambiente5=(PATH="$c/programas:$PATH")
+    ver5 "pasta do PATH que é link para dentro dela" "$cfg/waybar/segredo" waybar/segredo
+    novo5; ln -s .config/jangada/gitconfig "$c/.gitconfig"
+    ver5 "arquivo visível que é link para o oculto" "$cfg/gitconfig" gitconfig
+    novo5; ambiente5=(JANGADA_ISOLAR_CASA_LER="$cfg/calendario.url:$c/.config")
+    ver5 "oculto também em JANGADA_ISOLAR_CASA_LER" "$cfg/calendario.url" calendario.url
+    if [[ "$modo" == normal ]]; then
+      novo5; ambiente5=(JANGADA_ISOLAR_ESCRITA="$cfg")
+      ver5 "configuração em JANGADA_ISOLAR_ESCRITA" "$cfg/calendario.url" calendario.url
+      # A casa de teste pode estar no /tmp, que o isolamento troca: a lista de
+      # leitura a traz de volta.
+      novo5; ambiente5=(JANGADA_ISOLAR_CASA=inteira JANGADA_ISOLAR_CASA_LER="$c")
+      ver5 "casa inteira" "$cfg/waybar/segredo:$cfg/calendario.url" calendario.url
+      novo5 link; ambiente5=(JANGADA_ISOLAR_CASA=inteira JANGADA_ISOLAR_CASA_LER="$c")
+      ver5 "casa inteira, configuração que é link" "$cfg/calendario.url" calendario.url
+    fi
+
+    # A própria pasta, ou uma acima, volta somente leitura, como antes.
+    for item in .config/jangada .config; do
+      novo5; echo SEGREDO >"$cfg/calendario.url"; ambiente5=(JANGADA_ISOLAR_OCULTAR_EXTRA="$item")
+      abrir5 -- sh -c 'cat "$1/jangada.conf" "$1/calendario.url"; touch "$1/x" 2>/dev/null || echo fechada' _ "$cfg" >"$c/saida" 2>"$c/erro"
+      conferir "caso 5, $modo: oculto $item deixa a configuração somente leitura" \
+        diff "$c/saida" <(printf '%s\n' visivel SEGREDO fechada)
+    done
+
+    # Sem poder montar a lista, nada abre.
+    novo5; chmod 000 "$cfg/waybar"; ambiente5=(JANGADA_ISOLAR_OCULTAR_EXTRA="$cfg/waybar/x")
+    recusa5 "pasta do caminho ilegível recusa a abertura" "não pôde ser montada"
+    chmod 755 "$cfg/waybar"
+    novo5; ln -s "$c" "$cfg/acima"; ambiente5=(JANGADA_ISOLAR_OCULTAR_EXTRA="$cfg/acima")
+    recusa5 "oculto que é link para pasta necessária recusa a abertura" "contém uma pasta necessária"
+    novo5; ln -s "$cfg" "$c/wt/para-fora"; ambiente5=(JANGADA_ISOLAR_OCULTAR_EXTRA="$c/wt/para-fora/calendario.url")
+    recusa5 "link em pasta que o agente grava recusa a abertura" "que o agente grava"
+    novo5; rm -r "${cfg:?}"; ambiente5=(JANGADA_ISOLAR_OCULTAR_EXTRA="$cfg/x" JANGADA_ISOLAR_CASA_LER="$c/.config")
+    recusa5 "configuração ausente num lugar visível recusa a abertura" "crie a pasta"
+  done
+
+  modo=normal
+  novo5; echo SEGREDO >"$c/pontos/url"; ln -s "$c/pontos/url" "$cfg/calendario.url"
+  ambiente5=(JANGADA_ISOLAR_CASA=inteira JANGADA_ISOLAR_CASA_LER="$c" JANGADA_ISOLAR_OCULTAR_EXTRA="$cfg/calendario.url")
+  abrir5 -- sh -c 'cat "$1/jangada.conf"; grep -Rls -D skip "SEGRED[O]" "$2"; echo fim' _ "$cfg" "$c" >"$c/saida" 2>"$c/erro"
+  conferir "caso 5: oculto que é link para fora some nos dois lugares" diff "$c/saida" <(printf '%s\n' visivel fim)
+  # O Core não pode ficar no /tmp, que é outro lá dentro.
+  if [[ "$repo_jangada/" == /tmp/* ]]; then
+    pular "caso 5: isolamento dentro do isolamento (repositório em /tmp)"
+  else
+    novo5; echo SEGREDO >"$cfg/calendario.url"; ambiente5=(JANGADA_ISOLAR_OCULTAR_EXTRA="$cfg/calendario.url:$cfg/waybar/x")
+    abrir5 -- env JANGADA_CORE_PATH="$repo_jangada" JANGADA_ISOLAR_PERFIL=verificacao "$repo_jangada/bin/jangada-isolar" -- \
+      sh -c 'cat "$1/jangada.conf" "$1/waybar/tema"; grep -Rls -D skip "SEGRED[O]" "$2"; touch "$1/x" 2>/dev/null || echo fechada' _ "$cfg" "$c" \
+      >"$c/saida" 2>"$c/erro"
+    conferir "caso 5: isolamento dentro do isolamento abre sem o oculto" diff "$c/saida" <(printf '%s\n' visivel visivel fechada)
+  fi
+else
+  pular "caso 5: bwrap não cria namespace aqui"
+fi
+
 # Caso 4: a trava do estado não abre para escrita um caminho que o agente
 # controla. Um link .trava para um arquivo de fora não pode truncá-lo.
 estado="$casa/.local/state/jangada/agentes"

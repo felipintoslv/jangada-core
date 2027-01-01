@@ -114,6 +114,20 @@ grupo_p3() {
   conferir "p3: a última montagem é o estado em memória" [ "$(sed -n "${fora},$((fora + 1))p" "$tmp/p3.args" | paste -sd' ')" = "--tmpfs $estado" ]
   conferir "p3: só a pasta entra gravável" [ "$(grep -A1 -xF -- --bind "$tmp/p3.args" | paste -sd' ')" = "--bind $wt" ]
 
+  # Oculto dentro da configuração: a pasta em memória não muda as duas regras acima.
+  echo segredo >"$t/config/jangada/url"; cp "$t/config/jangada/jangada.conf" "$t/jangada.conf"
+  echo "JANGADA_ISOLAR_OCULTAR_EXTRA=nada:$t/config/jangada/url" >>"$t/config/jangada/jangada.conf"
+  p3 --p3 -- sh -c 'cat "$1/url" 2>/dev/null; grep -c . "$1/jangada.conf"; touch "$1/x" 2>/dev/null || echo fechada' _ "$t/config/jangada" >"$tmp/p3.out" 2>"$tmp/p3.err"
+  conferir "p3: oculto dentro da configuração não é lido, e o resto dela é só leitura" \
+    diff "$tmp/p3.out" <(grep -c . "$t/config/jangada/jangada.conf"; echo fechada)
+  p3 --p3 --mostrar -- true >"$tmp/p3.args" 2>/dev/null
+  fora="$(grep -nxF -e --tmpfs -e --bind -e --ro-bind -e --symlink -e --remount-ro -e --overlay-src "$tmp/p3.args" | tail -n1 | cut -d: -f1)"
+  conferir "p3: com oculto na configuração, a última montagem segue o estado em memória" \
+    [ "$(sed -n "${fora},$((fora + 1))p" "$tmp/p3.args" | paste -sd' ')" = "--tmpfs $estado" ]
+  conferir "p3: com oculto na configuração, só a pasta entra gravável" \
+    [ "$(grep -A1 -xF -- --bind "$tmp/p3.args" | paste -sd' ')" = "--bind $wt" ]
+  mv "$t/jangada.conf" "$t/config/jangada/jangada.conf"; rm "$t/config/jangada/url"
+
   # .git forjado: arquivo que aponta para fora, e link para fora.
   mkdir "$t/forjado" "$t/ligado"
   echo "gitdir: $t/fora/.git" >"$t/forjado/.git"
