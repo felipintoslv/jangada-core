@@ -667,6 +667,24 @@ precise gravar fora da pasta da sessão (`agentes/` no isolamento) tem de entrar
 `jangada-isolar` (e existir antes do bind); sem isso a escrita falha calada,
 porque o hook engole o erro.
 
+## Orca (`jangada-orca`)
+
+O uso está em `docs/ciclo-da-tarefa.md`, seção "Abas no Orca". Pegadinhas:
+
+- Nunca registre o clone da tarefa no Orca: ele roda Git ali fora do isolamento
+  e executa filtro do `.git/config` que o agente grava (regra 9).
+- `ORCA_TERMINAL_HANDLE` é herdada. A janela aberta pelo coordenador, e o
+  servidor tmux iniciado numa aba, têm a da aba de origem. Ela só vale se o pai
+  do líder da sessão de terminal não a tem.
+- Sessão que acaba deixa a aba com `connected: false`; é preciso fechá-la.
+- `terminal list` e `worktree list` cortam em silêncio e marcam `truncated`.
+  Lista cortada não prova que a aba falta.
+- Um filho que fica com a saída aberta prende `$(timeout ...)` além do prazo.
+  Leia com `read -t` de uma substituição de processo.
+- Teste que abre sessão usa `XDG_CONFIG_HOME` próprio: sem `orca/` ali, o
+  `jangada-orca` não chama nada. `JANGADA_ORCA=0` não basta, porque vários
+  testes limpam as variáveis `JANGADA_*`.
+
 ## Scripts bash deste repositório
 
 - Trap só em `EXIT`. Um trap em `INT`/`TERM` não encerra o script: o bash roda

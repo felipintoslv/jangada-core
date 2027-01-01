@@ -336,6 +336,42 @@ flowchart TD
   durante um comando longo já aprovado. O título da janela continua sendo o
   nome da sessão.
 
+### Abas no Orca
+
+Com o [Orca](https://github.com/stablyai/orca) aberto, o `jangada-orca` deixa
+cada projeto assim:
+
+```text
+PROJETO · Coordenador   espaço na pasta principal do projeto
+  aba "Coordenador"     anexada a PROJETO--coordenador
+  aba "NOME"            uma por tarefa aberta, anexada à sessão dela
+```
+
+O `jangada-coordenador` o chama para o projeto inteiro ao abrir ou retomar; o
+`jangada-agente` e o `jangada-agentes`, para a sessão que abriram ou
+restauraram. O `jangada-agente-fim` fecha as abas da sessão depois de remover
+a pasta. Se ele recusa, falha ou mantém a pasta, a aba fica. `--fim` e
+`--finalizar` do coordenador não mexem no Orca.
+
+- A aba da sessão é reconhecida pelo ambiente do cliente do tmux
+  (`ORCA_TERMINAL_HANDLE`), sem registro em disco. Aba que já existe não é
+  criada de novo.
+- Janela aberta de dentro de uma aba herda a variável dela. Por isso o valor só
+  conta se o processo que criou o terminal não o tem.
+- Coordenador ou tarefa aberta num terminal do Orca usa esse terminal.
+- No encerramento só fecha a aba que o Orca dá por desconectada: o shell em que
+  o dono digitou o `attach` continua aberto.
+- Espaço que já existe mantém o nome. Abas do dono não são alteradas.
+- Sem o programa ou sem `~/.config/orca`, o Orca conta como ausente, e o
+  comando sai calado.
+- O Orca nunca é aberto pelo comando. Fechado, lento ou com erro, sai uma linha
+  de aviso e a abertura segue. Cada chamada tem 4 s e o comando, 15 s; fechar
+  uma aba que não anexou pode somar outros 4 s.
+
+O Orca recebe só a pasta principal, nunca a da tarefa. O motivo está em
+[isolamento](isolamento.md#o-orca-e-a-pasta-da-tarefa). Conferido com o Orca
+1.4.329; o reinício dele com abas abertas ainda não foi conferido.
+
 ### Autor agy
 
 Desde 14/12/2026 `jangada-agente --agente agy` abre sessão de autor. A recusa
@@ -729,6 +765,7 @@ prazo para sair.
 | `testes/update.sh` | a integração não mexe na cópia instalada, não envia ao remoto, não assina nem roda ganchos; atualização e assinatura continuam ensaiadas com Git sintético |
 | `testes/eventos.sh` | histórico de estados gravado pelos hooks e pela troca de foco |
 | `testes/restaurar.sh` | volta de uma sessão interrompida |
+| `testes/orca.sh` | abas no Orca com um `orca-ide` falso e tmux real: abrir, repetir, restaurar e encerrar, falhas do Orca, abas do dono, pasta da tarefa nunca enviada e saída igual à da base sem o Orca |
 | `testes/confianca-agy-fluxo.sh` | confiança do agy na abertura, no reaproveitamento e na retomada |
 | `testes/agente-agy.sh` | sessão de autor do agy: comando, recusas sem sobras e restauração com estado adulterado |
 | `testes/contratos-consulta.sh` | consultas de `jangada-agentes` sem gravar no estado e limpeza explícita das órfãs |

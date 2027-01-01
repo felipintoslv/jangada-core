@@ -62,6 +62,27 @@ sua própria configuração. Um `git status` executado fora do isolamento
 poderia carregá-la. Por isso os scripts do jangada usam `jangada_git_seguro`
 para consultar pastas de agentes.
 
+## O Orca e a pasta da tarefa
+
+O `jangada-orca` registra no Orca só a pasta principal do projeto. O Orca roda
+Git fora do isolamento nas pastas que conhece. Com o clone da tarefa registrado
+como repositório, o Orca 1.4.329 executou fora do isolamento um filtro posto no
+`.git/config` de um repositório embutido, ao listar os arquivos alterados. O
+agente grava esse arquivo, então registrar o clone daria a ele execução fora
+(regra 9 do `AGENTS.md`). As abas das tarefas nascem na pasta principal e só
+anexam à sessão do tmux. Não registre a pasta de uma tarefa no Orca à mão.
+
+A raiz vem de `coordenadores/` ou da cópia protegida em `revisoes/`, que o
+agente não alcança, e pasta dentro de `JANGADA_WORKTREES` é recusada.
+
+No modo padrão, a casa mínima e o `XDG_RUNTIME_DIR` próprio deixam os soquetes
+do Orca de fora, e o ambiente mínimo tira as variáveis `ORCA_*`. Se o
+`~/.config/orca/linux-orca-cli-shim` está no `PATH` de quem abre, a pasta
+aparece dentro, somente leitura, com os dois scripts que chamam o programa.
+`JANGADA_ISOLAR_CASA=inteira` mostra `~/.config/orca` inteiro, com os
+soquetes, e `JANGADA_ISOLAR_AMBIENTE=herdado` passa as `ORCA_*`: com o Orca
+aberto, não use esses modos.
+
 ## Decisão de isolar
 
 Desde a correção P0 o isolamento é obrigatório para todos os agentes, na

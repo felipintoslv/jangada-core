@@ -19,8 +19,8 @@ Ao fim de cada atividade, diga o que falta: andamento, fila em ordem e ações d
 ## Antes de abrir tarefa
 
 1. Confirme que a pasta é um repositório git sem alteração pendente.
-2. Leia as regras do projeto (`AGENTS.md`, `CLAUDE.md`).
-3. Leia `.jangada/coordenacao.md`, se existir (ver "Estado entre conversas").
+2. Leia as regras do projeto (`AGENTS.md`, `CLAUDE.md`) e `.jangada/coordenacao.md`, se existir (ver "Estado entre conversas").
+3. Ao iniciar ou retomar, rode `jangada-orca --projeto PASTA` e confira uma aba por sessão viva. Sem saída, o Orca está ausente ou desligado; com aviso, relate e siga. Nunca registre no Orca a pasta de uma tarefa.
 
 ## Explorar e propor
 

@@ -42,6 +42,7 @@ caminho de uma máquina específica.
 |---|---|
 | Pastas de projetos (`JANGADA_PROJETOS`, `JANGADA_REPO`) | `~/.config/jangada/jangada.conf` |
 | Pasta do diário (`JANGADA_DIARIO`, vazia por padrão) | `~/.config/jangada/jangada.conf` |
+| Abas no Orca (`JANGADA_ORCA`, `1` por padrão; `0` desliga) | `~/.config/jangada/jangada.conf` |
 | Agente, delegação e revisor padrão | `~/.config/jangada/jangada.conf` |
 | Perfis de agente e ganchos | `~/.config/jangada/agentes/`, `~/.config/jangada/ganchos/` |
 
