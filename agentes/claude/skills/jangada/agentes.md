@@ -493,6 +493,16 @@ O agente aberto pelo `jangada-agente` roda no bubblewrap, com
   a item, menos o que falta; link volta com `--symlink`, porque `--ro-bind`
   de um link monta o alvo. Teste que troca só `HOME` herda `XDG_STATE_HOME`
   e lê o catálogo de contas real: fixe também o estado.
+- Montagem sobre um arquivo do disco (`--ro-bind /dev/null ARQ`) some quando
+  alguém troca o arquivo por `rename` fora do isolamento, como fazem editores: o
+  kernel desfaz a montagem, e a sessão aberta lê o conteúdo novo. Caminho que
+  não existia na abertura também aparece quando é criado. Só a pasta em memória,
+  sem o item, fecha os dois casos; o `jangada-isolar` faz isso para ocultos
+  dentro de `~/.config/jangada` (`config_py`). Com eles em uso, mudança na raiz
+  dessa pasta só aparece na próxima abertura.
+- O `bwrap` 0.13.1 recusa destino que é link (`Can't mount on symlink
+  destination`), mas segue link no meio do caminho. Por isso, com a casa
+  inteira e sem oculto na configuração, `~/.config/jangada` que é link não abre.
 - Se a tarefa precisa gravar fora dessas pastas, pare e peça ao usuário:
   acrescentar a pasta em `JANGADA_ISOLAR_ESCRITA` no `jangada.conf`. Não há
   abertura sem isolamento. Não contorne o isolamento.

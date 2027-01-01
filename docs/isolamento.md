@@ -1052,7 +1052,7 @@ e o processo de `inotifywait` são encerrados junto com o isolamento.
 
 | Arquivo | O que cobre |
 |---|---|
-| `testes/isolar.sh` | argumentos do bwrap (gravável, somente leitura, oculto, `/tmp`, marca), repositório direto, `JANGADA_AGENTE_ISOLAR=0` ignorado com aviso, variável sem marca não dispensa, recusa sem bwrap e um isolamento de verdade: gravação, commit, chave oculta, D-Bus restrito e PID próprio |
+| `testes/isolar.sh` | argumentos do bwrap (gravável, somente leitura, oculto, `/tmp`, marca), repositório direto, `JANGADA_AGENTE_ISOLAR=0` ignorado com aviso, variável sem marca não dispensa, recusa sem bwrap e um isolamento de verdade: gravação, commit, chave oculta, D-Bus restrito e PID próprio; oculto dentro da configuração, no modo normal e no `--p3`, na abertura e depois de trocado ou criado lá fora |
 | `testes/isolar-sessao.sh` | registros da sessão com bwrap real: a sessão com pasta própria não alcança as outras, hooks e delegação gravam na pasta dela, travas valem entre sessões, um caso por recusa, argumentos iguais aos de antes para a sessão antiga, `agentes/` vazia sem sessão, só as pastas da chamada ao agy, o ciclo completo da sessão nova e da antiga num tmux próprio, e o Codex aberto e restaurado com `JANGADA_AGENTE_ISOLAR=0`, com o protocolo legível lá dentro |
 | `testes/git-alternates.sh` | `alternates`, `objects/info` e `objects` trocados de dentro do bwrap não mostram pasta alheia na reabertura; cópia protegida inválida, FIFO e link recusados pelo `jangada-isolar` e pelos comandos de fora; troca antes do `kill-session`; usos legítimos no repositório direto |
 | `testes/git-prazo.py` | sete locais de FIFO, prazo e memória, filhos e interrupção, transferência pelo espelho e rebase interrompido; com `--tmux-real`, encerramento de pergunta, arquivamento e retirada de marcas, inclusive pela limpeza em processo separado |
@@ -1088,6 +1088,47 @@ Veja o [contrato do piloto](coordenacao-central/10-executor-agy.md).
 definida vazia, remove os ocultos opcionais. Para acrescentar caminhos sem
 perder a lista padrão, use `JANGADA_ISOLAR_OCULTAR_EXTRA`.
 As pastas protegidas do controlador continuam ocultas independentemente dessas opções.
+Nas listas de ocultos, item relativo parte da pasta pessoal, e `~/` no começo
+de qualquer item vale a pasta pessoal.
+
+### Oculto dentro da configuração do jangada
+
+Um item estritamente dentro de `~/.config/jangada`, como
+`JANGADA_ISOLAR_OCULTAR_EXTRA=~/.config/jangada/calendario.url`, não aparece em
+nenhum momento da sessão, no modo normal e no `--p3`, exista ou não na abertura.
+No lugar da montagem da pasta:
+
+- A pasta vira memória, e cada item de fora volta somente leitura, menos o
+  oculto. Link volta como link, com o mesmo alvo. No fim a memória fica somente
+  leitura.
+- Com o oculto mais fundo (`waybar/x`), cada pasta do caminho recebe o mesmo
+  tratamento. Pasta do caminho que não existe fica omitida; a que é link fica de
+  fora inteira.
+- O item vale pelo texto e pelo caminho real. Se `~/.config/jangada` é link e a
+  pasta real também aparece, ela recebe o mesmo tratamento, e também o lugar que
+  chega a ela por link, como uma pasta do `PATH`.
+- Se o oculto, ou uma pasta do caminho, é link para fora da configuração, o
+  destino também some, com a montagem comum dos outros ocultos.
+- Um oculto que é a própria pasta, ou uma acima dela, não a esconde: a
+  configuração volta somente leitura.
+
+O custo: item trocado ou criado durante a sessão na raiz de
+`~/.config/jangada`, ou numa subpasta do caminho de um oculto, só aparece na
+próxima abertura. Isso inclui o `jangada.conf` e o `delegacao.json` lidos pelos
+comandos de dentro. As outras subpastas seguem como fora.
+
+O isolamento não abre, com mensagem, quando a lista não pode ser montada: pasta
+do caminho ilegível, configuração ausente num lugar que apareceria depois,
+oculto que é link para uma pasta necessária (a da tarefa, a pessoal, a cópia
+instalada ou o estado) e oculto escrito por um link que está em pasta gravável
+pelo agente.
+
+Dois limites. Com a casa inteira, ou com `~/.config` em
+`JANGADA_ISOLAR_CASA_LER`, trocar lá fora a própria pasta `~/.config/jangada` por
+outra (`mv` e uma pasta nova no lugar) mostra a nova à sessão aberta. E os
+ocultos fora da configuração, inclusive o destino de um link, seguem cobertos
+por uma montagem sobre o arquivo: trocá-lo por `rename` a desfaz, e o que não
+existe na abertura aparece quando é criado.
 
 ## Política de projeto
 
@@ -1157,7 +1198,8 @@ O `--p3` só restringe e vale mais que o ambiente e o `jangada.conf`:
 - Só a pasta da tarefa é gravável. `$JANGADA_ESTADO` inteiro é uma pasta vazia
   em memória, montada por último.
 - A lista padrão de ocultos vale mesmo com `JANGADA_ISOLAR_OCULTAR` definida;
-  `_OCULTAR_EXTRA` soma. `_CASA_LER` e a leitura do `~/.cache` continuam,
+  `_OCULTAR_EXTRA` soma, inclusive para
+  [item dentro da configuração](#oculto-dentro-da-configuração-do-jangada). `_CASA_LER` e a leitura do `~/.cache` continuam,
   porque o autor já as tem; o que se grava no cache some no fim.
 - O `.git` da pasta é somente leitura, e um `.git` que é link é recusado. O
   git que fica fora da pasta não é montado, e nada é criado nele.
