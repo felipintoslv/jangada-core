@@ -30,6 +30,7 @@ jangada-isolar
 jangada-mapa
 jangada-migrar
 jangada-modo
+jangada-orca
 jangada-perguntar
 jangada-projeto
 jangada-provedor

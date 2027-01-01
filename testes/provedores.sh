@@ -45,8 +45,9 @@ JANGADA_ISOLAR_ESCRITA=
 JANGADA_DELEGAR=agy
 JANGADA_ASSINATURA_CHAVE=$tmp/casa/.ssh/id_ed25519
 JANGADA_DIARIO=
+JANGADA_ORCA=1
 CONF
-conferir "diário: saída padrão preserva os valores e só acrescenta a linha do diário" \
+conferir "diário: saída padrão preserva os valores e só acrescenta as linhas do diário e do Orca" \
   cmp "$tmp/config-esperada" "$tmp/config-padrao"
 printf 'JANGADA_DIARIO=~/pasta\n' >"$tmp/config/jangada/jangada.conf"
 config_diario >"$tmp/config-diario"

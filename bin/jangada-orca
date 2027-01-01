@@ -1,0 +1,301 @@
+#!/usr/bin/env bash
+# Organiza o Orca: um espaço por projeto, na pasta principal dele, com a aba
+# "Coordenador" e uma aba por tarefa aberta, cada uma anexada à sua sessão.
+#
+# Uso:
+#   jangada-orca --projeto PASTA     o coordenador e as tarefas vivas do projeto
+#   jangada-orca SESSAO...           só as sessões dadas
+#   jangada-orca --espelhos SESSAO   uso interno; abas anexadas à sessão
+#   jangada-orca --fechar ABA...     uso interno; fecha abas de sessão encerrada
+# Opção:
+#   --este-terminal  quem chama vai anexar este terminal à sessão (com --projeto,
+#                    à do coordenador): se ele é do Orca, não cria outra aba
+#
+# JANGADA_ORCA=0 desliga. Sem o Orca, desligado ou dentro do isolamento, não faz
+# nada. Nunca abre o Orca. Falha dele vira uma linha de aviso.
+#
+# Saída: 0 feito ou nada a fazer; 1 o Orca não respondeu como esperado; 2 uso
+# inválido.
+set -uo pipefail
+# shellcheck source=bin/jangada-config
+source "$(dirname "${BASH_SOURCE[0]}")/jangada-config"
+LC_ALL=C
+
+# Segundos para cada chamada ao Orca, para uma aba nova anexar e para o comando
+# inteiro, com a espera pela trava.
+PRAZO_CHAMADA=4
+PRAZO_ABA=5
+PRAZO_TOTAL=15
+fim=$((SECONDS + PRAZO_TOTAL))
+
+uso() { echo "jangada-orca: $1" >&2; exit 2; }
+parar() { echo "aviso: Orca não organizado: $1" >&2; exit 1; }
+resta() { local r=$((fim - SECONDS)); ((r > 0)) || return 1; echo $((r < $1 ? r : $1)); }
+
+nome_valido() {
+  [[ "$1" =~ ^[A-Za-z0-9_.-]{1,255}$ && "$1" != . && "$1" != .. ]]
+}
+aba_valida() {
+  [[ "$1" =~ ^term_[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$ ]]
+}
+
+modo=""; projeto=""; este=0; alvos=()
+while (($#)); do
+  case "$1" in
+    --projeto) [[ -z "$modo" && -n "${2:-}" ]] || uso "--projeto pede uma pasta"; modo=projeto; projeto="$2"; shift 2 ;;
+    --espelhos | --fechar) [[ -z "$modo" ]] || uso "escolha um modo só"; modo="${1#--}"; shift ;;
+    --este-terminal) este=1; shift ;;
+    -h | --ajuda) sed -n '2,19s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -*) uso "opção desconhecida: $1" ;;
+    *) alvos+=("$1"); shift ;;
+  esac
+done
+for alvo in "${alvos[@]}"; do
+  if [[ "$modo" == fechar ]]; then
+    aba_valida "$alvo" || uso "aba inválida: ${alvo//[[:cntrl:]]/?}"
+  else
+    nome_valido "$alvo" || uso "sessão inválida: ${alvo//[[:cntrl:]]/?}"
+  fi
+done
+if [[ "$modo" == projeto ]]; then
+  ((${#alvos[@]} == 0)) || uso "--projeto não recebe sessões"
+else
+  ((${#alvos[@]})) || uso "informe --projeto PASTA ou a sessão (veja --ajuda)"
+  ((${#alvos[@]} == 1)) || [[ "$modo" == fechar ]] || { ((!este)) && [[ -z "$modo" ]]; } || uso "informe uma sessão só"
+fi
+
+[[ -z "${JANGADA_ISOLADO:-}" && "$JANGADA_ORCA" == 1 ]] || exit 0
+programa="$(command -v orca-ide)" || programa=/opt/stably-orca/resources/bin/orca-ide
+# Sem a pasta que o Orca cria ao abrir, ele nunca foi usado com esta
+# configuração. É também o que deixa os testes, que têm a deles, fora do Orca real.
+[[ -x "$programa" && -d "${XDG_CONFIG_HOME:-$HOME/.config}/orca" ]] || exit 0
+
+# --- espelhos ------------------------------------------------------------------
+
+# O texto de /proc é dado: só sai daqui um valor que passa em aba_valida.
+aba_no_ambiente() { # PID
+  local v
+  while IFS= read -r -d '' v; do
+    [[ "$v" == ORCA_TERMINAL_HANDLE=* ]] || continue
+    v="${v#*=}"
+    aba_valida "$v" && printf '%s\n' "$v"
+    return
+  done 2>/dev/null <"/proc/$1/environ"
+}
+
+# Imprime a aba em que o processo PID roda. Uma janela aberta de dentro de uma
+# aba, ou um tmux iniciado nela, herda a variável e não está na aba. Na aba de
+# verdade, quem criou o líder da sessão de terminal é o Orca, que não a tem.
+aba_do_processo() { # PID
+  local aba texto lider pai
+  local -a campos
+  aba="$(aba_no_ambiente "$1")"
+  [[ -n "$aba" ]] || return 1
+  # O nome do programa, entre parênteses, pode ter espaço e parêntese.
+  texto="$(cat "/proc/$1/stat" 2>/dev/null)" && read -ra campos <<<"${texto##*) }" || return 1
+  lider="${campos[3]:-0}"
+  [[ "$lider" =~ ^[1-9][0-9]*$ ]] || return 1
+  texto="$(cat "/proc/$lider/stat" 2>/dev/null)" && read -ra campos <<<"${texto##*) }" || return 1
+  pai="${campos[1]:-0}"
+  [[ "$pai" =~ ^[0-9]+$ && "$(aba_no_ambiente "$pai")" != "$aba" ]] || return 1
+  printf '%s\n' "$aba"
+}
+
+tmux_jangada() { timeout -k 1 3 "${JANGADA_TMUX[@]}" "$@" 2>/dev/null </dev/null; }
+
+espelhos() { # SESSAO
+  local pid
+  while IFS= read -r pid; do
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] && aba_do_processo "$pid"
+  done < <(tmux_jangada list-clients -t "=$1" -F '#{client_pid}') | sort -u
+}
+
+if [[ "$modo" == espelhos ]]; then
+  espelhos "${alvos[0]}"
+  exit 0
+fi
+
+# --- chamadas ao Orca ----------------------------------------------------------
+
+# Roda o programa e deixa em RESPOSTA o objeto de um acerto. O prazo é do read:
+# um filho que sobrasse com a saída aberta prenderia um $(...) depois do timeout.
+# A trava vai fechada, pelo mesmo motivo.
+RESPOSTA=""; MOTIVO=""
+orca() {
+  local prazo rc=0
+  RESPOSTA=""
+  prazo="$(resta "$PRAZO_CHAMADA")" || { MOTIVO="prazo esgotado"; return 1; }
+  IFS= read -r -d '' -t "$((prazo + 1))" RESPOSTA \
+    < <(exec 7>&-; timeout -k 1 "$prazo" "$programa" "$@" --json 2>/dev/null </dev/null | head -c 4194304) || rc=$?
+  ((rc <= 128)) || { MOTIVO="$1 ${2:-} sem resposta no prazo"; return 1; }
+  jq -es 'length == 1 and (.[0] | type == "object" and .ok == true and (.result | type) == "object")' \
+    >/dev/null 2>&1 <<<"$RESPOSTA" && return 0
+  MOTIVO="$(jq -rs '.[0].error.code | strings | gsub("[^A-Za-z0-9_.-]"; "?") | .[0:60]' 2>/dev/null <<<"$RESPOSTA")"
+  [[ -n "$RESPOSTA" ]] && MOTIVO="$1 ${2:-} falhou${MOTIVO:+ ($MOTIVO)}" || MOTIVO="$1 ${2:-} sem resposta"
+  return 1
+}
+
+conferir_aberto() {
+  orca status || parar "$MOTIVO"
+  jq -e '.result.runtime | .reachable == true and .state == "ready"' >/dev/null 2>&1 <<<"$RESPOSTA" \
+    || parar "ele está fechado ou ainda abrindo"
+}
+
+# Lista cortada não prova ausência: quem confiasse nela criaria repetido.
+listar() { # terminal|worktree
+  orca "$1" list || parar "$MOTIVO"
+  jq -e --arg c "${1}s" '.result | (.[$c] | type) == "array" and .truncated != true
+    and all(.[$c][]; type == "object")' >/dev/null 2>&1 <<<"$RESPOSTA" \
+    || parar "$1 list veio incompleto ou em formato inesperado"
+}
+
+# --- fechar --------------------------------------------------------------------
+
+# Só fecha aba que o Orca dá por desconectada. A que segue viva depois do fim
+# da sessão tem outro processo, como o shell em que o dono digitou o attach.
+if [[ "$modo" == fechar ]]; then
+  conferir_aberto
+  limite=$((SECONDS + PRAZO_ABA)); mortas=()
+  while true; do
+    listar terminal
+    vivas=()
+    for alvo in "${alvos[@]}"; do
+      case "$(jq -r --arg h "$alvo" '[.result.terminals[] | select(.handle == $h) | .connected] | .[0] | tostring' <<<"$RESPOSTA")" in
+        false) mortas+=("$alvo") ;;
+        true) vivas+=("$alvo") ;;
+      esac
+    done
+    for alvo in "${mortas[@]}"; do
+      orca terminal close --terminal "$alvo" || parar "$MOTIVO"
+    done
+    mortas=(); alvos=("${vivas[@]}")
+    ((${#vivas[@]} && SECONDS < limite)) || break
+    sleep 0.3
+  done
+  ((${#vivas[@]} == 0)) || echo "aviso: ${#vivas[@]} aba(s) do Orca com outro processo ficaram abertas" >&2
+  exit 0
+fi
+
+# --- organizar -----------------------------------------------------------------
+
+# Preenche raiz, repo e titulo da sessão viva. A raiz sai só do registro que o
+# agente não alcança (coordenadores/ ou revisoes/), nunca do estado gravável.
+# A pasta da tarefa não entra no Orca: ele roda git nela fora do isolamento, e
+# o agente escolhe o que esse git executa (regra 9).
+descrever() { # SESSAO
+  local arq="$JANGADA_ESTADO/coordenadores/$1.json" dados wts pasta
+  raiz=""; repo="${1%%--*}"; titulo="${1#"$repo--"}"
+  if [[ "$1" == *--coordenador && -f "$arq" && ! -L "$arq" && ! -L "${arq%/*}" ]]; then
+    dados="$(jangada_ler_regular "$arq" 2>/dev/null)" || return 1
+    raiz="$(jq -r --arg s "$1" 'select(.sessao == $s) | .projeto | strings' 2>/dev/null <<<"$dados")"
+    repo="${1%--coordenador}"; titulo=Coordenador
+  else
+    dados="$(_jangada_copia_ler "$1")" || return 1
+    raiz="$(jq -r .raiz <<<"$dados")"
+    pasta="$(jq -r .worktree <<<"$dados")"
+    [[ "$raiz" != "$pasta" ]] || return 1
+    # Projeto e tarefa podem ter "--" no nome; a pasta da tarefa separa os dois.
+    if [[ -n "$pasta" && "$1" == *?"--${pasta##*/}" ]]; then titulo="${pasta##*/}"; repo="${1%"--$titulo"}"; fi
+  fi
+  [[ "$raiz" == /* && "$raiz" != *[[:cntrl:]]* ]] && raiz="$(realpath -e -- "$raiz" 2>/dev/null)" && [[ -d "$raiz" ]] || return 1
+  wts="$(realpath -m -- "$JANGADA_WORKTREES")"
+  [[ "$raiz" != "$wts" && "$raiz" != "$wts"/* ]] || return 1
+  # Com hífen na frente, o Orca leria o título como opção.
+  [[ "$titulo" != -* ]] || titulo="tarefa $titulo"
+}
+
+mapfile -t vivas < <(tmux_jangada list-sessions -F '#S')
+if [[ "$modo" == projeto ]]; then
+  projeto="$(realpath -e -- "$projeto" 2>/dev/null)" && [[ -d "$projeto" ]] || uso "pasta não encontrada"
+fi
+# O coordenador vem antes das tarefas.
+sessoes=(); raizes=(); repos=(); titulos=(); sem_registro=()
+for s in "${vivas[@]}"; do
+  nome_valido "$s" || continue
+  if [[ "$modo" != projeto ]]; then
+    for alvo in "${alvos[@]}"; do [[ "$alvo" != "$s" ]] || break; done
+    [[ "$alvo" == "$s" ]] || continue
+  fi
+  if ! descrever "$s"; then
+    [[ "$modo" == projeto ]] || sem_registro+=("$s")
+    continue
+  fi
+  [[ "$modo" != projeto || "$raiz" == "$projeto" ]] || continue
+  if [[ "$titulo" == Coordenador ]]; then
+    sessoes=("$s" "${sessoes[@]}"); raizes=("$raiz" "${raizes[@]}"); repos=("$repo" "${repos[@]}"); titulos=("$titulo" "${titulos[@]}")
+  else
+    sessoes+=("$s"); raizes+=("$raiz"); repos+=("$repo"); titulos+=("$titulo")
+  fi
+done
+if ((${#sessoes[@]} == 0)); then
+  ((${#sem_registro[@]} == 0)) || parar "sem pasta principal confiável para ${sem_registro[*]}"
+  echo "nenhuma sessão viva para organizar"
+  exit 0
+fi
+
+# Uma trava só: duas chamadas juntas não registram o mesmo projeto nem criam a
+# mesma aba. Fica em revisoes/, oculta do agente.
+trava="$JANGADA_ESTADO/revisoes/.orca.lock"
+command -v flock >/dev/null 2>&1 || parar "flock ausente"
+[[ -d "${trava%/*}" ]] || (umask 077; mkdir -p -- "${trava%/*}") 2>/dev/null
+[[ -d "${trava%/*}" && ! -L "${trava%/*}" && ! -L "$trava" ]] && { [[ ! -e "$trava" ]] || [[ -f "$trava" ]]; } \
+  && (umask 077; : >>"$trava") 2>/dev/null && exec 7>>"$trava" || parar "trava inválida em $trava"
+flock -w "$(resta "$PRAZO_TOTAL" || echo 0)" 7 || parar "outra chamada ainda o organiza"
+
+conferir_aberto
+listar worktree
+espacos="$RESPOSTA"
+listar terminal
+terminais="$RESPOSTA"
+
+abertas() { jq -e --arg h "$1" 'any(.result.terminals[]; .handle == $h)' >/dev/null 2>&1 <<<"$terminais"; }
+tem_espelho() { # SESSAO
+  local aba
+  while IFS= read -r aba; do abertas "$aba" && return 0; done < <(espelhos "$1")
+  return 1
+}
+
+falta_nome=""
+garantir_espaco() { # RAIZ REPO
+  ! jq -e --arg p "$1" 'any(.result.worktrees[]; .path == $p)' >/dev/null 2>&1 <<<"$espacos" || return 0
+  orca repo add --path "$1" || parar "$MOTIVO"
+  espacos="$(jq -c --arg p "$1" '.result.worktrees += [{path: $p}]' <<<"$espacos")"
+  # Espaço sem o nome ainda serve: as abas seguem, e o aviso sai no fim.
+  orca worktree set --worktree "path:$1" --display-name "$2 · Coordenador" || falta_nome="$MOTIVO"
+}
+
+criar_aba() { # SESSAO RAIZ TITULO
+  local aba limite
+  orca terminal create --worktree "path:$2" --title "$3" \
+    --command "exec tmux -L jangada attach-session -t '=$1'" || parar "$MOTIVO"
+  aba="$(jq -r '.result.terminal.handle | strings' 2>/dev/null <<<"$RESPOSTA")"
+  aba_valida "$aba" || parar "terminal create respondeu em formato inesperado"
+  limite=$((SECONDS + PRAZO_ABA)); ((limite <= fim)) || limite=$fim
+  while ! grep -qxF -- "$aba" < <(espelhos "$1"); do
+    if ((SECONDS >= limite)); then
+      # Sem anexar, a próxima chamada não a reconheceria e criaria outra. Esta
+      # limpeza tem prazo próprio, porque o do comando pode ter acabado.
+      fim=$((SECONDS + PRAZO_CHAMADA))
+      orca terminal close --terminal "$aba" || true
+      parar "a aba de $1 não se anexou à sessão no prazo"
+    fi
+    sleep 0.2
+  done
+}
+
+meu=""
+((!este)) || meu="$(aba_do_processo "$$")"
+for i in "${!sessoes[@]}"; do
+  s="${sessoes[i]}"
+  garantir_espaco "${raizes[i]}" "${repos[i]}"
+  if tem_espelho "$s"; then
+    echo "${titulos[i]}: aba já aberta ($s)"
+  elif [[ -n "$meu" && ( "$modo" != projeto || "${titulos[i]}" == Coordenador ) ]] && abertas "$meu"; then
+    echo "${titulos[i]}: este terminal ($s)"
+  else
+    criar_aba "$s" "${raizes[i]}" "${titulos[i]}"
+    echo "${titulos[i]}: aba criada ($s)"
+  fi
+done
+[[ -z "$falta_nome" ]] || parar "espaço criado sem o nome: $falta_nome"
+((${#sem_registro[@]} == 0)) || parar "sem pasta principal confiável para ${sem_registro[*]}"

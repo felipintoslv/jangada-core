@@ -27,6 +27,7 @@ cat >"$tmp/leituras" <<'FIM'
 /etc/locale.gen
 /etc/os-release
 /etc/systemd/system/display-manager.service
+/opt/stably-orca/resources/bin/orca-ide
 /usr/share/xsessions
 /usr/share/icons
 /usr/lib/modules
@@ -45,6 +46,7 @@ cat >"$tmp/leituras" <<'FIM'
 ~/.config/hypr
 ~/.config/niri
 ~/.config/noctalia
+~/.config/orca
 ~/.gemini/GEMINI.md
 ~/.gemini/settings.json
 ~/.gemini/antigravity-cli/conversations

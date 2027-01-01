@@ -35,6 +35,8 @@ JANGADA_PROJETOS="$HOME/Projetos"
 JANGADA_WORKTREES="$HOME/.local/share/jangada-worktrees"
 # Pasta do diário; só o coordenador grava, fora do isolamento.
 JANGADA_DIARIO=
+# Abas do Orca pelo jangada-orca: 1 liga, qualquer outro valor desliga.
+JANGADA_ORCA="${JANGADA_ORCA:-1}"
 # Cópia de trabalho do jangada-core (onde se edita e faz commit). Vazio =
 # $JANGADA_PROJETOS/jangada, se existir, ou o origin da cópia instalada, se for
 # uma pasta local.
@@ -2162,7 +2164,7 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   for _v in JANGADA_CORE_PATH JANGADA_CONFIG JANGADA_ESTADO \
     JANGADA_AGENTE JANGADA_AGENTE_ARGS JANGADA_VALIDAR_REVISOR JANGADA_PROJETOS JANGADA_WORKTREES \
     JANGADA_REPO JANGADA_CANAL JANGADA_AGENTE_ISOLAR JANGADA_ISOLAR_ESCRITA JANGADA_DELEGAR \
-    JANGADA_ASSINATURA_CHAVE JANGADA_DIARIO; do
+    JANGADA_ASSINATURA_CHAVE JANGADA_DIARIO JANGADA_ORCA; do
     printf '%s=%s\n' "$_v" "${!_v}"
   done
 fi
