@@ -152,15 +152,33 @@ if modo == 'formato':
     print('{"ok":true,"result":{"terminals":"x","worktrees":7}}'); sys.exit(0)
 abas, espacos = ler('terminais.json', []), ler('espacos.json', [])
 if comando == 'repo add':
+    if modo == 'erro-add:' + opcoes['path']:
+        erro('repo_add_failed')
     espacos.append({'id': 'R%d::%s' % (len(espacos), opcoes['path']), 'path': opcoes['path'],
-                    'displayName': os.path.basename(opcoes['path'])})
+                    'displayName': os.path.basename(opcoes['path']),
+                    'parentWorktreeId': None, 'childWorktreeIds': []})
     gravar('espacos.json', espacos)
     acerto({'repo': {'path': opcoes['path']}})
 elif comando == 'worktree list':
     acerto({'worktrees': espacos, 'totalCount': len(espacos), 'truncated': modo == 'cortado'})
 elif comando == 'worktree set':
     alvo = [e for e in espacos if 'path:' + e['path'] == opcoes['worktree']] or erro('not_found')
-    alvo[0]['displayName'] = opcoes['display-name']
+    if 'display-name' in opcoes and 'parent-worktree' in opcoes:
+        erro('invalid_options')
+    if 'display-name' in opcoes:
+        if not opcoes['display-name'] or opcoes['display-name'].startswith('-'):
+            erro('invalid_display_name')
+        alvo[0]['displayName'] = opcoes['display-name']
+    elif 'parent-worktree' in opcoes:
+        if modo == 'erro-aninhar':
+            erro('set_parent_failed')
+        pai = [e for e in espacos if 'path:' + e['path'] == opcoes['parent-worktree']] or erro('parent_not_found')
+        alvo[0]['parentWorktreeId'] = pai[0]['id']
+        pai[0].setdefault('childWorktreeIds', [])
+        if alvo[0]['id'] not in pai[0]['childWorktreeIds']:
+            pai[0]['childWorktreeIds'].append(alvo[0]['id'])
+    else:
+        erro('missing_option')
     gravar('espacos.json', espacos)
     acerto({'worktree': alvo[0]})
 elif comando == 'terminal list':
@@ -225,10 +243,37 @@ clientes() { tm list-clients -t "=$1" 2>/dev/null | wc -l; }
 um_aviso() { [ "$(grep -c 'aviso: Orca não organizado' "$tmp/erro")" = 1 ]; }
 abrir() { com_orca jangada-agente --projeto "$proj" --agente claude --revisor codex --nome "$1"; }
 # Sessão já aberta, com a cópia protegida que o jangada-agente grava.
-sessao_pronta() { # SESSAO RAIZ WORKTREE
+sessao_pronta() { # SESSAO RAIZ WORKTREE [COORD]
   tm new-session -d -s "$1" 'sleep 600'
   mkdir -p "$estado/revisoes"
-  jq -n --arg s "$1" --arg r "$2" --arg w "$3" '{sessao: $s, raiz: $r, worktree: $w}' >"$estado/revisoes/$1.json"
+  if (($# >= 4)); then
+    if [[ "$4" == __num__ ]]; then
+      jq -n --arg s "$1" --arg r "$2" --arg w "$3" '{sessao: $s, raiz: $r, worktree: $w, coordenador_sessao: 123}' >"$estado/revisoes/$1.json"
+    else
+      jq -n --arg s "$1" --arg r "$2" --arg w "$3" --arg c "$4" '{sessao: $s, raiz: $r, worktree: $w, coordenador_sessao: $c}' >"$estado/revisoes/$1.json"
+    fi
+  else
+    jq -n --arg s "$1" --arg r "$2" --arg w "$3" '{sessao: $s, raiz: $r, worktree: $w}' >"$estado/revisoes/$1.json"
+  fi
+}
+coord_pronto() { # SESSAO RAIZ
+  tm new-session -d -s "$1" 'sleep 600'
+  mkdir -p "$estado/coordenadores"
+  jq -n --arg s "$1" --arg p "$2" '{sessao: $s, projeto: $p}' >"$estado/coordenadores/$1.json"
+}
+espaco_de() { # RAIZ CAMPO
+  jq -r --arg p "$1" --arg c "$2" '([.[] | select(.path == $p) | .[$c]] | .[0]) // ""' "$tmp/orca/espacos.json" 2>/dev/null
+}
+espaco_existe_falso() { # RAIZ
+  jq -e --arg p "$1" 'any(.[]; .path == $p)' "$tmp/orca/espacos.json" >/dev/null 2>&1
+}
+remover_espaco_falso() { # RAIZ
+  jq --arg p "$1" 'map(select(.path != $p))' "$tmp/orca/espacos.json" >"$tmp/e.json" && mv "$tmp/e.json" "$tmp/orca/espacos.json"
+}
+inserir_espaco_falso() { # ID RAIZ NOME PAI_ID_OU_NULL
+  jq --arg id "$1" --arg p "$2" --arg n "$3" --arg pai "$4" \
+    '. + [{id: $id, path: $p, displayName: $n, parentWorktreeId: (if $pai == "null" then null else $pai end), childWorktreeIds: []}]' \
+    "$tmp/orca/espacos.json" >"$tmp/e.json" && mv "$tmp/e.json" "$tmp/orca/espacos.json"
 }
 # Roda COMANDO num terminal, como filho de um processo com ou sem a variável da
 # aba ABA: "aba" é um terminal do Orca; "janela" a herdou de quem a abriu.
@@ -398,6 +443,254 @@ conferir "--fim não chama o Orca ($rc)" bash -c '[ "$1" = 0 ] && [ "$2" = "$3" 
 wait "$terminal"
 com_orca jangada-coordenador --finalizar outro--coordenador
 conferir "--finalizar também não" igual "$antes" "$(todas_chamadas)"
+
+echo "== aninhamento de repositórios"
+aninhar_sessoes=()
+reg_s() { aninhar_sessoes+=("$1"); }
+for d in repo_a repo_a2 repo_b repo_c repo_d repo_dono repo_e repo_f repo_g repo_h \
+         repo_cyc1 repo_cyc2 repo_meio repo_circ repo_desc repo_pA repo_pB repo_pC \
+         repo_hif1 repo_hif2 repo_f1 repo_f2 repo_f3 repo_fcoord; do
+  mkdir -p "$tmp/projetos/$d"
+done
+repo_a="$tmp/projetos/repo_a"; repo_a2="$tmp/projetos/repo_a2"
+repo_b="$tmp/projetos/repo_b"; repo_c="$tmp/projetos/repo_c"
+repo_d="$tmp/projetos/repo_d"; repo_dono="$tmp/projetos/repo_dono"
+repo_e="$tmp/projetos/repo_e"; repo_f="$tmp/projetos/repo_f"
+repo_g="$tmp/projetos/repo_g"; repo_h="$tmp/projetos/repo_h"
+repo_cyc1="$tmp/projetos/repo_cyc1"; repo_cyc2="$tmp/projetos/repo_cyc2"
+repo_meio="$tmp/projetos/repo_meio"; repo_circ="$tmp/projetos/repo_circ"
+repo_desc="$tmp/projetos/repo_desc"
+repo_pA="$tmp/projetos/repo_pA"; repo_pB="$tmp/projetos/repo_pB"; repo_pC="$tmp/projetos/repo_pC"
+repo_hif1="$tmp/projetos/repo_hif1"; repo_hif2="$tmp/projetos/repo_hif2"
+repo_f1="$tmp/projetos/repo_f1"; repo_f2="$tmp/projetos/repo_f2"
+repo_f3="$tmp/projetos/repo_f3"; repo_fcoord="$tmp/projetos/repo_fcoord"
+
+# Coordenador vivo em repo_a, com espaço já criado no Orca.
+coord_pronto ca--coordenador "$repo_a"; reg_s ca--coordenador
+com_orca jangada-orca ca--coordenador
+id_a="$(espaco_de "$repo_a" id)"
+
+# 1. Repositório novo nasce como "PROJETO · Tarefas" e aninha no coordenador.
+sessao_pronta cb--an-novo "$repo_b" "$wts/cb/an-novo" ca--coordenador; reg_s cb--an-novo
+com_orca jangada-orca cb--an-novo; rc=$?
+conferir "repositório novo aninha com nome Tarefas ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "cb · Tarefas" ] && [ "$3" = "$4" ] && [ "$5" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_b" displayName)" "$(espaco_de "$repo_b" parentWorktreeId)" "$id_a" "$(abas an-novo)"
+
+# 2. Repetir não gera chamada worktree set nem nova aba.
+sets_antes="$(chamadas "worktree set")"
+com_orca jangada-orca cb--an-novo; rc=$?
+conferir "repetir não chama worktree set ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ "$4" = 1 ]' _ "$rc" "$(chamadas "worktree set")" "$sets_antes" "$(abas an-novo)"
+
+# 3. Espaço que já existia sem pai é aninhado mantendo o nome.
+inserir_espaco_falso "R50::$repo_c" "$repo_c" "Nome manual C" "null"
+sessao_pronta cc--an-exist "$repo_c" "$wts/cc/an-exist" ca--coordenador; reg_s cc--an-exist
+com_orca jangada-orca cc--an-exist; rc=$?
+conferir "espaço existente sem pai aninha mantendo o nome ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "Nome manual C" ] && [ "$3" = "$4" ] && [ "$5" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_c" displayName)" "$(espaco_de "$repo_c" parentWorktreeId)" "$id_a" "$(abas an-exist)"
+
+# 4. Pai do dono é mantido; espaço do coordenador ausente não é criado.
+coord_pronto ca2--coordenador "$repo_a2"; reg_s ca2--coordenador
+inserir_espaco_falso "R90::$repo_dono" "$repo_dono" "Dono" "null"
+inserir_espaco_falso "R91::$repo_d" "$repo_d" "Do dono" "R90::$repo_dono"
+sessao_pronta cd--an-dono "$repo_d" "$wts/cd/an-dono" ca2--coordenador; reg_s cd--an-dono
+sets_antes="$(chamadas "worktree set")"
+com_orca jangada-orca cd--an-dono; rc=$?
+conferir "pai do dono mantido, sem worktree set e sem criar espaço do coordenador ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "R90::$3" ] && [ "$4" = "Do dono" ] && [ "$5" = "$6" ] && [ "$7" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_d" parentWorktreeId)" "$repo_dono" "$(espaco_de "$repo_d" displayName)" "$(chamadas "worktree set")" "$sets_antes" "$(abas an-dono)"
+conferir "espaço de ca2 não foi criado sem aninhamento" nao espaco_existe_falso "$repo_a2"
+
+# 5. Segundo coordenador não troca o pai (em chamada separada e na mesma chamada).
+sessao_pronta cb--an-seg "$repo_b" "$wts/cb/an-seg" ca2--coordenador; reg_s cb--an-seg
+sets_antes="$(chamadas "worktree set")"
+com_orca jangada-orca cb--an-seg; rc=$?
+conferir "segundo coordenador não troca pai existente ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ "$4" = "$5" ] && [ "$6" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_b" parentWorktreeId)" "$id_a" "$(chamadas "worktree set")" "$sets_antes" "$(abas an-seg)"
+conferir "espaço do segundo coordenador segue ausente" nao espaco_existe_falso "$repo_a2"
+
+sessao_pronta ce--an-m1 "$repo_e" "$wts/ce/an-m1" ca--coordenador; reg_s ce--an-m1
+sessao_pronta ce--an-m2 "$repo_e" "$wts/ce/an-m2" ca2--coordenador; reg_s ce--an-m2
+com_orca jangada-orca ce--an-m1 ce--an-m2; rc=$?
+conferir "dois coordenadores na mesma chamada: vale o primeiro ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ "$4" = "ce · Tarefas" ] && [ "$5" = 1 ] && [ "$6" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_e" parentWorktreeId)" "$id_a" "$(espaco_de "$repo_e" displayName)" "$(abas an-m1)" "$(abas an-m2)"
+conferir "na mesma chamada, espaço do segundo coordenador não foi criado" nao espaco_existe_falso "$repo_a2"
+
+# 6. Espaço do coordenador ausente é criado como Coordenador ao aninhar.
+sessao_pronta cf--an-aus "$repo_f" "$wts/cf/an-aus" ca2--coordenador; reg_s cf--an-aus
+com_orca jangada-orca cf--an-aus; rc=$?
+id_a2="$(espaco_de "$repo_a2" id)"
+conferir "espaço do coordenador ausente é criado e recebe o filho ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "ca2 · Coordenador" ] && [ "$3" = "cf · Tarefas" ] && [ "$4" = "$5" ] && [ "$6" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_a2" displayName)" "$(espaco_de "$repo_f" displayName)" "$(espaco_de "$repo_f" parentWorktreeId)" "$id_a2" "$(abas an-aus)"
+
+# 7. Coordenador próprio vivo no repositório da tarefa: não aninha.
+coord_pronto cg--coordenador "$repo_g"; reg_s cg--coordenador
+sessao_pronta cg--an-prop "$repo_g" "$wts/cg/an-prop" ca--coordenador; reg_s cg--an-prop
+com_orca jangada-orca cg--an-prop; rc=$?
+conferir "coordenador próprio vivo impede aninhamento ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "cg · Coordenador" ] && [ -z "$3" ] && [ "$4" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_g" displayName)" "$(espaco_de "$repo_g" parentWorktreeId)" "$(abas an-prop)"
+
+# 8. Campo ausente (mesmo no estado gravável), não texto, inválido, sem registro, morto e mesma raiz.
+sessao_pronta ch--an-ausente "$repo_h" "$wts/ch/an-ausente"; reg_s ch--an-ausente
+mkdir -p "$estado/sessoes/ch--an-ausente"
+jq -n --arg r "$repo_h" '{sessao: "ch--an-ausente", raiz: $r, coordenador_sessao: "ca--coordenador"}' \
+  >"$estado/sessoes/ch--an-ausente/ch--an-ausente.json"
+com_orca jangada-orca ch--an-ausente; rc=$?
+conferir "campo ausente na cópia (ignora estado gravável) não aninha ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "ch · Coordenador" ] && [ -z "$3" ] && [ "$4" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_h" displayName)" "$(espaco_de "$repo_h" parentWorktreeId)" "$(abas an-ausente)"
+
+remover_espaco_falso "$repo_h"
+sessao_pronta ch--an-num "$repo_h" "$wts/ch/an-num" __num__; reg_s ch--an-num
+com_orca jangada-orca ch--an-num; rc=$?
+conferir "campo não texto não aninha ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "ch · Coordenador" ] && [ -z "$3" ] && [ "$4" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_h" displayName)" "$(espaco_de "$repo_h" parentWorktreeId)" "$(abas an-num)"
+
+remover_espaco_falso "$repo_h"
+sessao_pronta ch--an-inv "$repo_h" "$wts/ch/an-inv" "../ca--coordenador"; reg_s ch--an-inv
+com_orca jangada-orca ch--an-inv; rc=$?
+conferir "campo inválido não aninha ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "ch · Coordenador" ] && [ -z "$3" ] && [ "$4" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_h" displayName)" "$(espaco_de "$repo_h" parentWorktreeId)" "$(abas an-inv)"
+
+remover_espaco_falso "$repo_h"
+# Sessão viva terminada em --coordenador só com cópia em revisoes/, sem coordenadores/.
+sessao_pronta semreg--coordenador "$repo_a" "$wts/semreg/coordenador"; reg_s semreg--coordenador
+sessao_pronta ch--an-semreg "$repo_h" "$wts/ch/an-semreg" semreg--coordenador; reg_s ch--an-semreg
+com_orca jangada-orca ch--an-semreg; rc=$?
+conferir "coordenador sem registro em coordenadores/ não aninha ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "ch · Coordenador" ] && [ -z "$3" ] && [ "$4" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_h" displayName)" "$(espaco_de "$repo_h" parentWorktreeId)" "$(abas an-semreg)"
+
+remover_espaco_falso "$repo_h"
+mkdir -p "$estado/coordenadores"
+jq -n --arg p "$repo_a" '{sessao: "morto--coordenador", projeto: $p}' >"$estado/coordenadores/morto--coordenador.json"
+sessao_pronta ch--an-morto "$repo_h" "$wts/ch/an-morto" morto--coordenador; reg_s ch--an-morto
+com_orca jangada-orca ch--an-morto; rc=$?
+conferir "coordenador morto não aninha ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "ch · Coordenador" ] && [ -z "$3" ] && [ "$4" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_h" displayName)" "$(espaco_de "$repo_h" parentWorktreeId)" "$(abas an-morto)"
+
+sessao_pronta ca--an-mesma "$repo_a" "$wts/ca/an-mesma" ca--coordenador; reg_s ca--an-mesma
+sets_antes="$(chamadas "worktree set")"
+com_orca jangada-orca ca--an-mesma; rc=$?
+conferir "mesma raiz não aninha ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ -z "$2" ] && [ "$3" = "$4" ] && [ "$5" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_a" parentWorktreeId)" "$(chamadas "worktree set")" "$sets_antes" "$(abas an-mesma)"
+
+# 9. Ciclo direto, ciclo indireto, círculo na lista e pai desconhecido.
+inserir_espaco_falso "R60::$repo_cyc1" "$repo_cyc1" "Cyc1" "null"
+jq --arg p "$repo_a" --arg pai "R60::$repo_cyc1" \
+  'map(if .path == $p then .parentWorktreeId = $pai else . end)' "$tmp/orca/espacos.json" >"$tmp/e.json" && mv "$tmp/e.json" "$tmp/orca/espacos.json"
+sessao_pronta cyc1--an-c1 "$repo_cyc1" "$wts/cyc1/an-c1" ca--coordenador; reg_s cyc1--an-c1
+sets_antes="$(chamadas "worktree set")"
+com_orca jangada-orca cyc1--an-c1; rc=$?
+conferir "ciclo direto não aninha ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ -z "$2" ] && [ "$3" = "$4" ] && [ "$5" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_cyc1" parentWorktreeId)" "$(chamadas "worktree set")" "$sets_antes" "$(abas an-c1)"
+
+inserir_espaco_falso "R61::$repo_cyc2" "$repo_cyc2" "Cyc2" "null"
+inserir_espaco_falso "R62::$repo_meio" "$repo_meio" "Meio" "R61::$repo_cyc2"
+jq --arg p "$repo_a" --arg pai "R62::$repo_meio" \
+  'map(if .path == $p then .parentWorktreeId = $pai else . end)' "$tmp/orca/espacos.json" >"$tmp/e.json" && mv "$tmp/e.json" "$tmp/orca/espacos.json"
+sessao_pronta cyc2--an-c2 "$repo_cyc2" "$wts/cyc2/an-c2" ca--coordenador; reg_s cyc2--an-c2
+sets_antes="$(chamadas "worktree set")"
+com_orca jangada-orca cyc2--an-c2; rc=$?
+conferir "ciclo indireto não aninha ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ -z "$2" ] && [ "$3" = "$4" ] && [ "$5" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_cyc2" parentWorktreeId)" "$(chamadas "worktree set")" "$sets_antes" "$(abas an-c2)"
+
+inserir_espaco_falso "R70::/circ1" "/circ1" "Circ1" "R71::/circ2"
+inserir_espaco_falso "R71::/circ2" "/circ2" "Circ2" "R70::/circ1"
+jq --arg p "$repo_a" 'map(if .path == $p then .parentWorktreeId = "R70::/circ1" else . end)' \
+  "$tmp/orca/espacos.json" >"$tmp/e.json" && mv "$tmp/e.json" "$tmp/orca/espacos.json"
+sessao_pronta circ--an-circ "$repo_circ" "$wts/circ/an-circ" ca--coordenador; reg_s circ--an-circ
+com_orca jangada-orca circ--an-circ; rc=$?
+conferir "círculo na lista do Orca não prende e aninha ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ "$4" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_circ" parentWorktreeId)" "$id_a" "$(abas an-circ)"
+
+jq --arg p "$repo_a" 'map(if .path == $p then .parentWorktreeId = "R999::/desconhecido" else . end)' \
+  "$tmp/orca/espacos.json" >"$tmp/e.json" && mv "$tmp/e.json" "$tmp/orca/espacos.json"
+sessao_pronta desc--an-desc "$repo_desc" "$wts/desc/an-desc" ca--coordenador; reg_s desc--an-desc
+com_orca jangada-orca desc--an-desc; rc=$?
+conferir "pai desconhecido na lista não prende e aninha ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ "$4" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_desc" parentWorktreeId)" "$id_a" "$(abas an-desc)"
+
+# Restaura parentWorktreeId de repo_a para null.
+jq --arg p "$repo_a" 'map(if .path == $p then .parentWorktreeId = null else . end)' \
+  "$tmp/orca/espacos.json" >"$tmp/e.json" && mv "$tmp/e.json" "$tmp/orca/espacos.json"
+
+# 10. --projeto PASTA recompõe tarefas de outros repositórios, na ordem certa.
+coord_pronto pA--coordenador "$repo_pA"; reg_s pA--coordenador
+sessao_pronta pA--an-local "$repo_pA" "$wts/pA/an-local" pA--coordenador; reg_s pA--an-local
+sessao_pronta pB--an-outro "$repo_pB" "$wts/pB/an-outro" pA--coordenador; reg_s pB--an-outro
+coord_pronto pC--coordenador "$repo_pC"; reg_s pC--coordenador
+sessao_pronta pC--an-outro-c "$repo_pC" "$wts/pC/an-outro-c" pA--coordenador; reg_s pC--an-outro-c
+com_orca jangada-orca --projeto "$repo_pA"; rc=$?
+id_pA="$(espaco_de "$repo_pA" id)"
+ordem_pA="$(awk -F: '{print $1}' "$tmp/saida" | paste -sd, -)"
+conferir "--projeto recompõe coordenador, tarefas locais e de outros na ordem ($rc)" \
+  bash -c '[ "$1" = 0 ] && [[ "$2" == "Coordenador,an-local,an-outro,an-outro-c" || "$2" == "Coordenador,an-local,an-outro-c,an-outro" ]]' \
+  _ "$rc" "$ordem_pA"
+conferir "--projeto aninha outro repositório sem coordenador próprio como Tarefas" \
+  bash -c '[ "$1" = "pB · Tarefas" ] && [ "$2" = "$3" ] && [ "$4" = 1 ]' \
+  _ "$(espaco_de "$repo_pB" displayName)" "$(espaco_de "$repo_pB" parentWorktreeId)" "$id_pA" "$(abas an-outro)"
+conferir "--projeto inclui outro com coordenador próprio vivo, sem aninhar" \
+  bash -c '[ "$1" = "pC · Coordenador" ] && [ -z "$2" ] && [ "$3" = 1 ]' \
+  _ "$(espaco_de "$repo_pC" displayName)" "$(espaco_de "$repo_pC" parentWorktreeId)" "$(abas an-outro-c)"
+
+# Com o coordenador morto, --projeto não traz tarefas de outros repositórios.
+tm kill-session -t =pA--coordenador
+remover_espaco_falso "$repo_pB"
+sessao_pronta pB--an-morto-p "$repo_pB" "$wts/pB/an-morto-p" pA--coordenador; reg_s pB--an-morto-p
+com_orca jangada-orca --projeto "$repo_pA"; rc=$?
+conferir "--projeto com coordenador morto ignora tarefas de outros repositórios ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = 0 ]' _ "$rc" "$(abas an-morto-p)"
+conferir "--projeto com coordenador morto não recria espaço do outro repositório" nao espaco_existe_falso "$repo_pB"
+
+# 11. Nome de projeto começado por hífen ou vazio não vai como opção ao --display-name.
+coord_pronto -hif--coordenador "$repo_hif1"; reg_s -hif--coordenador
+sessao_pronta --an-vazio "$repo_hif2" "$wts/vazio/an-vazio" -hif--coordenador; reg_s --an-vazio
+com_orca jangada-orca --projeto "$repo_hif1"; rc=$?
+id_hif1="$(espaco_de "$repo_hif1" id)"
+conferir "nome começado por hífen e nome vazio são protegidos no display-name ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "projeto -hif · Coordenador" ] && [ "$3" = "projeto · Tarefas" ] && [ "$4" = "$5" ] && [ "$6" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_hif1" displayName)" "$(espaco_de "$repo_hif2" displayName)" "$(espaco_de "$repo_hif2" parentWorktreeId)" "$id_hif1" "$(abas an-vazio)"
+
+# 12. Falha só no aninhamento: abas seguem, com um aviso no fim.
+modo erro-aninhar
+sessao_pronta cf1--an-falha1 "$repo_f1" "$wts/cf1/an-falha1" ca--coordenador; reg_s cf1--an-falha1
+com_orca jangada-orca cf1--an-falha1; rc=$?
+conferir "falha no worktree set de pai cria aba e dá um aviso ($rc)" \
+  bash -c '[ "$1" = 1 ] && [ "$2" = 1 ] && [ -z "$3" ] && [ "$(wc -l <"$4")" = 1 ] && grep -q "espaço não aninhado" "$4"' \
+  _ "$rc" "$(abas an-falha1)" "$(espaco_de "$repo_f1" parentWorktreeId)" "$tmp/erro"
+
+coord_pronto fcoord--coordenador "$repo_fcoord"; reg_s fcoord--coordenador
+modo "erro-add:$repo_fcoord"
+sessao_pronta cf2--an-falha2 "$repo_f2" "$wts/cf2/an-falha2" fcoord--coordenador; reg_s cf2--an-falha2
+com_orca jangada-orca cf2--an-falha2; rc=$?
+conferir "falha no repo add do coordenador cria aba e dá um aviso ($rc)" \
+  bash -c '[ "$1" = 1 ] && [ "$2" = 1 ] && [ "$3" = "cf2 · Coordenador" ] && [ -z "$4" ] && [ "$(wc -l <"$5")" = 1 ] && grep -q "espaço não aninhado" "$5"' \
+  _ "$rc" "$(abas an-falha2)" "$(espaco_de "$repo_f2" displayName)" "$(espaco_de "$repo_f2" parentWorktreeId)" "$tmp/erro"
+
+modo "erro-add:$repo_f3"
+sessao_pronta cf3--an-falha3 "$repo_f3" "$wts/cf3/an-falha3" ca--coordenador; reg_s cf3--an-falha3
+com_orca jangada-orca cf3--an-falha3; rc=$?
+conferir "falha no repo add do repositório da tarefa aborta sem aba ($rc)" \
+  bash -c '[ "$1" = 1 ] && [ "$2" = 0 ] && [ "$(wc -l <"$3")" = 1 ]' \
+  _ "$rc" "$(abas an-falha3)" "$tmp/erro"
+modo ""
+
+for s in "${aninhar_sessoes[@]}"; do tm kill-session -t "=$s" 2>/dev/null || true; done
 
 echo "== o clone nunca chega ao Orca"
 conferir "houve chamadas a conferir" test "$(todas_chamadas)" -gt 20

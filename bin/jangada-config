@@ -1571,7 +1571,10 @@ try:
     raiz, worktree = dados.get("raiz"), dados.get("worktree") or ""
     if not isinstance(raiz, str) or not raiz.startswith("/") or not isinstance(worktree, str):
         sys.exit(1)
-    print(json.dumps({"raiz": raiz, "worktree": worktree}))
+    coord = dados.get("coordenador_sessao")
+    if not isinstance(coord, str):
+        coord = ""
+    print(json.dumps({"raiz": raiz, "worktree": worktree, "coordenador_sessao": coord}))
 except FALHAS:
     sys.exit(1)' "$JANGADA_CORE_PY/nucleo" "$JANGADA_ESTADO" "$1" 2>/dev/null
 }

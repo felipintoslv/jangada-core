@@ -345,6 +345,8 @@ cada projeto assim:
 PROJETO · Coordenador   espaço na pasta principal do projeto
   aba "Coordenador"     anexada a PROJETO--coordenador
   aba "NOME"            uma por tarefa aberta, anexada à sessão dela
+  OUTRO · Tarefas       espaço de outro repositório coordenado por ele
+    aba "NOME"          uma por tarefa aberta lá
 ```
 
 O `jangada-coordenador` o chama para o projeto inteiro ao abrir ou retomar; o
@@ -361,7 +363,14 @@ a pasta. Se ele recusa, falha ou mantém a pasta, a aba fica. `--fim` e
 - Coordenador ou tarefa aberta num terminal do Orca usa esse terminal.
 - No encerramento só fecha a aba que o Orca dá por desconectada: o shell em que
   o dono digitou o `attach` continua aberto.
-- Espaço que já existe mantém o nome. Abas do dono não são alteradas.
+- Quando uma tarefa é aberta por um coordenador vivo de outro repositório
+  (`coordenador_sessao` na cópia protegida em `revisoes/`), e o repositório da
+  tarefa não tem coordenador próprio vivo, o espaço dela nasce como
+  `PROJETO · Tarefas` e fica aninhado no do coordenador (criado como
+  `PROJETO · Coordenador` se faltar). Espaço que já existe mantém nome e pai
+  anteriores; ciclos não são criados e falha no aninhamento gera aviso sem
+  impedir as abas. O `--projeto PASTA` também recompõe as tarefas vivas em
+  outros repositórios daquele coordenador. Abas do dono não são alteradas.
 - Sem o programa ou sem `~/.config/orca`, o Orca conta como ausente, e o
   comando sai calado.
 - O Orca nunca é aberto pelo comando. Fechado, lento ou com erro, sai uma linha

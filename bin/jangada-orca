@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # Organiza o Orca: um espaço por projeto, na pasta principal dele, com a aba
 # "Coordenador" e uma aba por tarefa aberta, cada uma anexada à sua sessão.
+# Tarefas de outro repositório abertas por um coordenador vivo ficam aninhadas
+# no espaço dele, como "PROJETO · Tarefas".
 #
 # Uso:
-#   jangada-orca --projeto PASTA     o coordenador e as tarefas vivas do projeto
+#   jangada-orca --projeto PASTA     o coordenador, as tarefas do projeto e as
+#                                    tarefas dele em outros repositórios
 #   jangada-orca SESSAO...           só as sessões dadas
 #   jangada-orca --espelhos SESSAO   uso interno; abas anexadas à sessão
 #   jangada-orca --fechar ABA...     uso interno; fecha abas de sessão encerrada
@@ -45,7 +48,7 @@ while (($#)); do
     --projeto) [[ -z "$modo" && -n "${2:-}" ]] || uso "--projeto pede uma pasta"; modo=projeto; projeto="$2"; shift 2 ;;
     --espelhos | --fechar) [[ -z "$modo" ]] || uso "escolha um modo só"; modo="${1#--}"; shift ;;
     --este-terminal) este=1; shift ;;
-    -h | --ajuda) sed -n '2,19s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h | --ajuda) sed -n '2,22s/^# \{0,1\}//p' "$0"; exit 0 ;;
     -*) uso "opção desconhecida: $1" ;;
     *) alvos+=("$1"); shift ;;
   esac
@@ -178,13 +181,13 @@ fi
 
 # --- organizar -----------------------------------------------------------------
 
-# Preenche raiz, repo e titulo da sessão viva. A raiz sai só do registro que o
-# agente não alcança (coordenadores/ ou revisoes/), nunca do estado gravável.
-# A pasta da tarefa não entra no Orca: ele roda git nela fora do isolamento, e
-# o agente escolhe o que esse git executa (regra 9).
+# Preenche raiz, repo, titulo e coord da sessão viva. A raiz e o coordenador
+# saem só do registro que o agente não alcança (coordenadores/ ou revisoes/),
+# nunca do estado gravável. A pasta da tarefa não entra no Orca: ele roda git
+# nela fora do isolamento, e o agente escolhe o que esse git executa (regra 9).
 descrever() { # SESSAO
   local arq="$JANGADA_ESTADO/coordenadores/$1.json" dados wts pasta
-  raiz=""; repo="${1%%--*}"; titulo="${1#"$repo--"}"
+  raiz=""; repo="${1%%--*}"; titulo="${1#"$repo--"}"; coord=""
   if [[ "$1" == *--coordenador && -f "$arq" && ! -L "$arq" && ! -L "${arq%/*}" ]]; then
     dados="$(jangada_ler_regular "$arq" 2>/dev/null)" || return 1
     raiz="$(jq -r --arg s "$1" 'select(.sessao == $s) | .projeto | strings' 2>/dev/null <<<"$dados")"
@@ -193,6 +196,7 @@ descrever() { # SESSAO
     dados="$(_jangada_copia_ler "$1")" || return 1
     raiz="$(jq -r .raiz <<<"$dados")"
     pasta="$(jq -r .worktree <<<"$dados")"
+    coord="$(jq -r .coordenador_sessao <<<"$dados")"
     [[ "$raiz" != "$pasta" ]] || return 1
     # Projeto e tarefa podem ter "--" no nome; a pasta da tarefa separa os dois.
     if [[ -n "$pasta" && "$1" == *?"--${pasta##*/}" ]]; then titulo="${pasta##*/}"; repo="${1%"--$titulo"}"; fi
@@ -200,16 +204,32 @@ descrever() { # SESSAO
   [[ "$raiz" == /* && "$raiz" != *[[:cntrl:]]* ]] && raiz="$(realpath -e -- "$raiz" 2>/dev/null)" && [[ -d "$raiz" ]] || return 1
   wts="$(realpath -m -- "$JANGADA_WORKTREES")"
   [[ "$raiz" != "$wts" && "$raiz" != "$wts"/* ]] || return 1
-  # Com hífen na frente, o Orca leria o título como opção.
-  [[ "$titulo" != -* ]] || titulo="tarefa $titulo"
+  # Com hífen na frente, o Orca leria o nome ou o título como opção.
+  [[ -n "$repo" && "$repo" != -* ]] || repo="projeto${repo:+ $repo}"
+  [[ -n "$titulo" && "$titulo" != -* ]] || titulo="tarefa${titulo:+ $titulo}"
 }
 
 mapfile -t vivas < <(tmux_jangada list-sessions -F '#S')
 if [[ "$modo" == projeto ]]; then
   projeto="$(realpath -e -- "$projeto" 2>/dev/null)" && [[ -d "$projeto" ]] || uso "pasta não encontrada"
 fi
-# O coordenador vem antes das tarefas.
-sessoes=(); raizes=(); repos=(); titulos=(); sem_registro=()
+declare -A coord_raiz_de=() coord_repo_de=()
+for s in "${vivas[@]}"; do
+  [[ "$s" == *--coordenador ]] && nome_valido "$s" && [[ -f "$JANGADA_ESTADO/coordenadores/$s.json" ]] || continue
+  if descrever "$s" && [[ "$titulo" == Coordenador ]]; then
+    coord_raiz_de["$s"]="$raiz"
+    coord_repo_de["$s"]="$repo"
+  fi
+done
+raiz_tem_coordenador() {
+  local r
+  for r in "${coord_raiz_de[@]}"; do [[ "$r" != "$1" ]] || return 0; done
+  return 1
+}
+
+# Ordem: coordenador, tarefas do projeto, tarefas de outros repositórios.
+sessoes=(); raizes=(); repos=(); titulos=(); pais=(); sem_registro=()
+o_sessoes=(); o_raizes=(); o_repos=(); o_titulos=(); o_pais=()
 for s in "${vivas[@]}"; do
   nome_valido "$s" || continue
   if [[ "$modo" != projeto ]]; then
@@ -220,13 +240,27 @@ for s in "${vivas[@]}"; do
     [[ "$modo" == projeto ]] || sem_registro+=("$s")
     continue
   fi
-  [[ "$modo" != projeto || "$raiz" == "$projeto" ]] || continue
+  pai=""; coord_raiz=""
+  if [[ "$titulo" != Coordenador && "$coord" == *--coordenador ]] && nome_valido "$coord"; then
+    coord_raiz="${coord_raiz_de[$coord]:-}"
+    if [[ -n "$coord_raiz" && "$coord_raiz" != "$raiz" ]] && ! raiz_tem_coordenador "$raiz"; then
+      pai="$coord"
+    fi
+  fi
+  if [[ "$modo" == projeto && "$raiz" != "$projeto" ]]; then
+    [[ -n "$coord_raiz" && "$coord_raiz" == "$projeto" ]] || continue
+    o_sessoes+=("$s"); o_raizes+=("$raiz"); o_repos+=("$repo"); o_titulos+=("$titulo"); o_pais+=("$pai")
+    continue
+  fi
   if [[ "$titulo" == Coordenador ]]; then
-    sessoes=("$s" "${sessoes[@]}"); raizes=("$raiz" "${raizes[@]}"); repos=("$repo" "${repos[@]}"); titulos=("$titulo" "${titulos[@]}")
+    sessoes=("$s" "${sessoes[@]}"); raizes=("$raiz" "${raizes[@]}")
+    repos=("$repo" "${repos[@]}"); titulos=("$titulo" "${titulos[@]}"); pais=("" "${pais[@]}")
   else
-    sessoes+=("$s"); raizes+=("$raiz"); repos+=("$repo"); titulos+=("$titulo")
+    sessoes+=("$s"); raizes+=("$raiz"); repos+=("$repo"); titulos+=("$titulo"); pais+=("$pai")
   fi
 done
+sessoes+=("${o_sessoes[@]}"); raizes+=("${o_raizes[@]}")
+repos+=("${o_repos[@]}"); titulos+=("${o_titulos[@]}"); pais+=("${o_pais[@]}")
 if ((${#sessoes[@]} == 0)); then
   ((${#sem_registro[@]} == 0)) || parar "sem pasta principal confiável para ${sem_registro[*]}"
   echo "nenhuma sessão viva para organizar"
@@ -255,13 +289,65 @@ tem_espelho() { # SESSAO
   return 1
 }
 
-falta_nome=""
-garantir_espaco() { # RAIZ REPO
-  ! jq -e --arg p "$1" 'any(.result.worktrees[]; .path == $p)' >/dev/null 2>&1 <<<"$espacos" || return 0
-  orca repo add --path "$1" || parar "$MOTIVO"
-  espacos="$(jq -c --arg p "$1" '.result.worktrees += [{path: $p}]' <<<"$espacos")"
+espaco_existe() { # RAIZ
+  jq -e --arg p "$1" 'any(.result.worktrees[]; .path == $p)' >/dev/null 2>&1 <<<"$espacos"
+}
+espaco_tem_pai() { # RAIZ
+  jq -e --arg p "$1" 'any(.result.worktrees[]; .path == $p and .parentWorktreeId != null and .parentWorktreeId != "")' >/dev/null 2>&1 <<<"$espacos"
+}
+causaria_ciclo() { # FILHO PAI
+  jq -e --arg filho "$1" --arg pai "$2" '
+    (.result.worktrees) as $ws |
+    ([$ws[] | select(.path == $filho) | .id | strings | select(. != "")] | .[0] // "") as $bid |
+    ([$ws[] | select(.path == $pai) | .id | strings | select(. != "")] | .[0] // "") as $aid |
+    if $bid == "" or $aid == "" then false
+    else
+      (reduce $ws[] as $w ({};
+        if ($w.id | type) == "string" and $w.id != "" then
+          .[$w.id] = (if ($w.parentWorktreeId | type) == "string" and $w.parentWorktreeId != "" then $w.parentWorktreeId else null end)
+        else . end
+      )) as $pais |
+      def sobe($id; $vistos):
+        if $id == null or $id == "" then false
+        elif $id == $bid then true
+        elif $vistos[$id] then false
+        else sobe($pais[$id]; $vistos + {($id): true})
+        end;
+      sobe($aid; {})
+    end
+  ' >/dev/null 2>&1 <<<"$espacos"
+}
+atualizar_pai() { # FILHO PAI
+  local fid pid
+  fid="$(jq -r '.result.worktree.id | strings' 2>/dev/null <<<"$RESPOSTA")"
+  pid="$(jq -r '.result.worktree.parentWorktreeId | strings' 2>/dev/null <<<"$RESPOSTA")"
+  espacos="$(jq -c --arg f "$1" --arg p "$2" --arg fid "$fid" --arg pid "$pid" '
+    (.result.worktrees) as $ws |
+    ([$ws[] | select(.path == $p) | .id | strings | select(. != "")] | .[0] // ("novo:" + $p)) as $pai_atual |
+    (if $pid != "" then $pid else $pai_atual end) as $pai_id |
+    .result.worktrees |= map(
+      if .path == $p and $pid != "" and (.id // "") == ("novo:" + $p) then .id = $pid
+      elif .path == $f then
+        .parentWorktreeId = $pai_id
+        | if $fid != "" then .id = $fid else . end
+      else . end
+    )' <<<"$espacos")"
+}
+
+falta_nome=""; falta_aninhar=""
+garantir_espaco() { # RAIZ REPO [SUFIXO]
+  local sufixo="${3:-Coordenador}" id=""
+  ! espaco_existe "$1" || return 0
+  orca repo add --path "$1" || return 1
+  espacos="$(jq -c --arg p "$1" '.result.worktrees += [{path: $p, id: ("novo:" + $p), parentWorktreeId: null}]' <<<"$espacos")"
   # Espaço sem o nome ainda serve: as abas seguem, e o aviso sai no fim.
-  orca worktree set --worktree "path:$1" --display-name "$2 · Coordenador" || falta_nome="$MOTIVO"
+  if orca worktree set --worktree "path:$1" --display-name "$2 · $sufixo"; then
+    id="$(jq -r '.result.worktree.id | strings' 2>/dev/null <<<"$RESPOSTA")"
+    [[ -z "$id" ]] || espacos="$(jq -c --arg p "$1" --arg id "$id" \
+      '.result.worktrees |= map(if .path == $p then .id = $id else . end)' <<<"$espacos")"
+  else
+    falta_nome="$MOTIVO"
+  fi
 }
 
 criar_aba() { # SESSAO RAIZ TITULO
@@ -287,7 +373,28 @@ meu=""
 ((!este)) || meu="$(aba_do_processo "$$")"
 for i in "${!sessoes[@]}"; do
   s="${sessoes[i]}"
-  garantir_espaco "${raizes[i]}" "${repos[i]}"
+  aninhar=0; pai_raiz=""; pai_repo=""
+  if [[ -n "${pais[i]}" ]]; then
+    pai_raiz="${coord_raiz_de[${pais[i]}]}"
+    pai_repo="${coord_repo_de[${pais[i]}]}"
+    if ! espaco_tem_pai "${raizes[i]}" && ! causaria_ciclo "${raizes[i]}" "$pai_raiz"; then
+      if garantir_espaco "$pai_raiz" "$pai_repo" Coordenador; then
+        aninhar=1
+      else
+        falta_aninhar="$MOTIVO"
+      fi
+    fi
+  fi
+  if ((aninhar)); then
+    garantir_espaco "${raizes[i]}" "${repos[i]}" Tarefas || parar "$MOTIVO"
+    if orca worktree set --worktree "path:${raizes[i]}" --parent-worktree "path:$pai_raiz"; then
+      atualizar_pai "${raizes[i]}" "$pai_raiz"
+    else
+      falta_aninhar="$MOTIVO"
+    fi
+  else
+    garantir_espaco "${raizes[i]}" "${repos[i]}" Coordenador || parar "$MOTIVO"
+  fi
   if tem_espelho "$s"; then
     echo "${titulos[i]}: aba já aberta ($s)"
   elif [[ -n "$meu" && ( "$modo" != projeto || "${titulos[i]}" == Coordenador ) ]] && abertas "$meu"; then
@@ -298,4 +405,5 @@ for i in "${!sessoes[@]}"; do
   fi
 done
 [[ -z "$falta_nome" ]] || parar "espaço criado sem o nome: $falta_nome"
+[[ -z "$falta_aninhar" ]] || parar "espaço não aninhado: $falta_aninhar"
 ((${#sem_registro[@]} == 0)) || parar "sem pasta principal confiável para ${sem_registro[*]}"
