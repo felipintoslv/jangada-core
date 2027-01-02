@@ -152,6 +152,10 @@ if modo == 'formato':
     print('{"ok":true,"result":{"terminals":"x","worktrees":7}}'); sys.exit(0)
 abas, espacos = ler('terminais.json', []), ler('espacos.json', [])
 if comando == 'repo add':
+    if modo == 'lento-add:' + opcoes['path']:
+        trava.close()
+        time.sleep(10)
+        sys.exit(0)
     if modo == 'erro-add:' + opcoes['path']:
         erro('repo_add_failed')
     espacos.append({'id': 'R%d::%s' % (len(espacos), opcoes['path']), 'path': opcoes['path'],
@@ -163,6 +167,8 @@ elif comando == 'worktree list':
     acerto({'worktrees': espacos, 'totalCount': len(espacos), 'truncated': modo == 'cortado'})
 elif comando == 'worktree set':
     alvo = [e for e in espacos if 'path:' + e['path'] == opcoes['worktree']] or erro('not_found')
+    if modo == 'erro-set':
+        erro('set_failed')
     if 'display-name' in opcoes and 'parent-worktree' in opcoes:
         erro('invalid_options')
     if 'display-name' in opcoes:
@@ -170,6 +176,10 @@ elif comando == 'worktree set':
             erro('invalid_display_name')
         alvo[0]['displayName'] = opcoes['display-name']
     elif 'parent-worktree' in opcoes:
+        if modo == 'lento-aninhar':
+            trava.close()
+            time.sleep(10)
+            sys.exit(0)
         if modo == 'erro-aninhar':
             erro('set_parent_failed')
         pai = [e for e in espacos if 'path:' + e['path'] == opcoes['parent-worktree']] or erro('parent_not_found')
@@ -449,7 +459,8 @@ aninhar_sessoes=()
 reg_s() { aninhar_sessoes+=("$1"); }
 for d in repo_a repo_a2 repo_b repo_c repo_d repo_dono repo_e repo_f repo_g repo_h \
          repo_cyc1 repo_cyc2 repo_meio repo_circ repo_desc repo_pA repo_pB repo_pC \
-         repo_hif1 repo_hif2 repo_f1 repo_f2 repo_f3 repo_fcoord; do
+         repo_hif1 repo_hif2 repo_f1 repo_f2 repo_f3 repo_f4 repo_fcoord \
+         repo_la1 repo_la2 repo_la3 repo_la4 repo_lb1 repo_lb2 repo_lb3 repo_lb4 repo_lb_coord; do
   mkdir -p "$tmp/projetos/$d"
 done
 repo_a="$tmp/projetos/repo_a"; repo_a2="$tmp/projetos/repo_a2"
@@ -463,7 +474,12 @@ repo_desc="$tmp/projetos/repo_desc"
 repo_pA="$tmp/projetos/repo_pA"; repo_pB="$tmp/projetos/repo_pB"; repo_pC="$tmp/projetos/repo_pC"
 repo_hif1="$tmp/projetos/repo_hif1"; repo_hif2="$tmp/projetos/repo_hif2"
 repo_f1="$tmp/projetos/repo_f1"; repo_f2="$tmp/projetos/repo_f2"
-repo_f3="$tmp/projetos/repo_f3"; repo_fcoord="$tmp/projetos/repo_fcoord"
+repo_f3="$tmp/projetos/repo_f3"; repo_f4="$tmp/projetos/repo_f4"; repo_fcoord="$tmp/projetos/repo_fcoord"
+repo_la1="$tmp/projetos/repo_la1"; repo_la2="$tmp/projetos/repo_la2"
+repo_la3="$tmp/projetos/repo_la3"; repo_la4="$tmp/projetos/repo_la4"
+repo_lb1="$tmp/projetos/repo_lb1"; repo_lb2="$tmp/projetos/repo_lb2"
+repo_lb3="$tmp/projetos/repo_lb3"; repo_lb4="$tmp/projetos/repo_lb4"
+repo_lb_coord="$tmp/projetos/repo_lb_coord"
 
 # Coordenador vivo em repo_a, com espaço já criado no Orca.
 coord_pronto ca--coordenador "$repo_a"; reg_s ca--coordenador
@@ -514,10 +530,12 @@ conferir "espaço do segundo coordenador segue ausente" nao espaco_existe_falso 
 
 sessao_pronta ce--an-m1 "$repo_e" "$wts/ce/an-m1" ca--coordenador; reg_s ce--an-m1
 sessao_pronta ce--an-m2 "$repo_e" "$wts/ce/an-m2" ca2--coordenador; reg_s ce--an-m2
+pais_antes="$(jq -r 'select(.[0] == "worktree" and .[1] == "set" and index("--parent-worktree")) | 1' "$tmp/orca/chamadas.jsonl" | wc -l)"
 com_orca jangada-orca ce--an-m1 ce--an-m2; rc=$?
-conferir "dois coordenadores na mesma chamada: vale o primeiro ($rc)" \
-  bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ "$4" = "ce · Tarefas" ] && [ "$5" = 1 ] && [ "$6" = 1 ]' \
-  _ "$rc" "$(espaco_de "$repo_e" parentWorktreeId)" "$id_a" "$(espaco_de "$repo_e" displayName)" "$(abas an-m1)" "$(abas an-m2)"
+pais_depois="$(jq -r 'select(.[0] == "worktree" and .[1] == "set" and index("--parent-worktree")) | 1' "$tmp/orca/chamadas.jsonl" | wc -l)"
+conferir "dois coordenadores na mesma chamada: vale o primeiro, uma chamada só ($rc)" \
+  bash -c '[ "$1" = 0 ] && [ "$2" = "$3" ] && [ "$4" = "ce · Tarefas" ] && [ "$5" = 1 ] && [ "$6" = 1 ] && [ "$7" = 1 ]' \
+  _ "$rc" "$(espaco_de "$repo_e" parentWorktreeId)" "$id_a" "$(espaco_de "$repo_e" displayName)" "$(abas an-m1)" "$(abas an-m2)" "$((pais_depois - pais_antes))"
 conferir "na mesma chamada, espaço do segundo coordenador não foi criado" nao espaco_existe_falso "$repo_a2"
 
 # 6. Espaço do coordenador ausente é criado como Coordenador ao aninhar.
@@ -688,6 +706,43 @@ com_orca jangada-orca cf3--an-falha3; rc=$?
 conferir "falha no repo add do repositório da tarefa aborta sem aba ($rc)" \
   bash -c '[ "$1" = 1 ] && [ "$2" = 0 ] && [ "$(wc -l <"$3")" = 1 ]' \
   _ "$rc" "$(abas an-falha3)" "$tmp/erro"
+
+# (a) --parent-worktree demorando além do prazo da chamada, com quatro tarefas
+# em quatro repositórios: todas as abas criadas, sem insistir após a 1ª demora.
+modo lento-aninhar
+sessao_pronta la1--an-la1 "$repo_la1" "$wts/la1/an-la1" ca--coordenador; reg_s la1--an-la1
+sessao_pronta la2--an-la2 "$repo_la2" "$wts/la2/an-la2" ca--coordenador; reg_s la2--an-la2
+sessao_pronta la3--an-la3 "$repo_la3" "$wts/la3/an-la3" ca--coordenador; reg_s la3--an-la3
+sessao_pronta la4--an-la4 "$repo_la4" "$wts/la4/an-la4" ca--coordenador; reg_s la4--an-la4
+pais_antes="$(jq -r 'select(.[0] == "worktree" and .[1] == "set" and index("--parent-worktree")) | 1' "$tmp/orca/chamadas.jsonl" | wc -l)"
+com_orca jangada-orca la1--an-la1 la2--an-la2 la3--an-la3 la4--an-la4; rc=$?
+pais_depois="$(jq -r 'select(.[0] == "worktree" and .[1] == "set" and index("--parent-worktree")) | 1' "$tmp/orca/chamadas.jsonl" | wc -l)"
+conferir "(a) --parent-worktree lento cria todas as 4 abas, não insiste e dá um aviso ($rc)" \
+  bash -c '[ "$1" = 1 ] && [ "$2 $3 $4 $5" = "1 1 1 1" ] && [ "$6" = 1 ] && [ "$(wc -l <"$7")" = 1 ] && grep -q "espaço não aninhado" "$7"' \
+  _ "$rc" "$(abas an-la1)" "$(abas an-la2)" "$(abas an-la3)" "$(abas an-la4)" "$((pais_depois - pais_antes))" "$tmp/erro"
+
+# (b) repo add do coordenador demorando, com quatro tarefas em quatro repositórios:
+# todas as abas criadas, tenta o repo add do coordenador só uma vez, um aviso.
+coord_pronto lbc--coordenador "$repo_lb_coord"; reg_s lbc--coordenador
+modo "lento-add:$repo_lb_coord"
+sessao_pronta lb1--an-lb1 "$repo_lb1" "$wts/lb1/an-lb1" lbc--coordenador; reg_s lb1--an-lb1
+sessao_pronta lb2--an-lb2 "$repo_lb2" "$wts/lb2/an-lb2" lbc--coordenador; reg_s lb2--an-lb2
+sessao_pronta lb3--an-lb3 "$repo_lb3" "$wts/lb3/an-lb3" lbc--coordenador; reg_s lb3--an-lb3
+sessao_pronta lb4--an-lb4 "$repo_lb4" "$wts/lb4/an-lb4" lbc--coordenador; reg_s lb4--an-lb4
+adds_antes="$(jq -r --arg p "$repo_lb_coord" 'select(.[0] == "repo" and .[1] == "add" and index($p)) | 1' "$tmp/orca/chamadas.jsonl" | wc -l)"
+com_orca jangada-orca lb1--an-lb1 lb2--an-lb2 lb3--an-lb3 lb4--an-lb4; rc=$?
+adds_depois="$(jq -r --arg p "$repo_lb_coord" 'select(.[0] == "repo" and .[1] == "add" and index($p)) | 1' "$tmp/orca/chamadas.jsonl" | wc -l)"
+conferir "(b) repo add do coordenador lento cria todas as 4 abas, tenta uma vez e dá um aviso ($rc)" \
+  bash -c '[ "$1" = 1 ] && [ "$2 $3 $4 $5" = "1 1 1 1" ] && [ "$6" = 1 ] && [ "$(wc -l <"$7")" = 1 ] && grep -q "espaço não aninhado" "$7"' \
+  _ "$rc" "$(abas an-lb1)" "$(abas an-lb2)" "$(abas an-lb3)" "$(abas an-lb4)" "$((adds_depois - adds_antes))" "$tmp/erro"
+
+# (c) todo worktree set falha: aviso único numa linha com nome e aninhamento.
+modo erro-set
+sessao_pronta cf4--an-falha4 "$repo_f4" "$wts/cf4/an-falha4" ca--coordenador; reg_s cf4--an-falha4
+com_orca jangada-orca cf4--an-falha4; rc=$?
+conferir "(c) falha em nome e aninhamento sai em aviso único com os dois motivos ($rc)" \
+  bash -c '[ "$1" = 1 ] && [ "$2" = 1 ] && [ "$(wc -l <"$3")" = 1 ] && grep -q "espaço criado sem o nome: .*; espaço não aninhado: " "$3"' \
+  _ "$rc" "$(abas an-falha4)" "$tmp/erro"
 modo ""
 
 for s in "${aninhar_sessoes[@]}"; do tm kill-session -t "=$s" 2>/dev/null || true; done

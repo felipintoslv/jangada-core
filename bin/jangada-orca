@@ -123,14 +123,21 @@ fi
 # Roda o programa e deixa em RESPOSTA o objeto de um acerto. O prazo é do read:
 # um filho que sobrasse com a saída aberta prenderia um $(...) depois do timeout.
 # A trava vai fechada, pelo mesmo motivo.
-RESPOSTA=""; MOTIVO=""
+RESPOSTA=""; MOTIVO=""; ORCA_DEMORA=0
 orca() {
-  local prazo rc=0
-  RESPOSTA=""
-  prazo="$(resta "$PRAZO_CHAMADA")" || { MOTIVO="prazo esgotado"; return 1; }
-  IFS= read -r -d '' -t "$((prazo + 1))" RESPOSTA \
-    < <(exec 7>&-; timeout -k 1 "$prazo" "$programa" "$@" --json 2>/dev/null </dev/null | head -c 4194304) || rc=$?
-  ((rc <= 128)) || { MOTIVO="$1 ${2:-} sem resposta no prazo"; return 1; }
+  local prazo rc=0 fd pid_sub sub_rc=0
+  RESPOSTA=""; ORCA_DEMORA=0
+  prazo="$(resta "$PRAZO_CHAMADA")" || { MOTIVO="prazo esgotado"; ORCA_DEMORA=1; return 1; }
+  exec {fd}< <(exec 7>&-; timeout -k 1 "$prazo" "$programa" "$@" --json 2>/dev/null </dev/null | head -c 4194304; exit "${PIPESTATUS[0]}")
+  pid_sub=$!
+  IFS= read -r -d '' -t "$((prazo + 1))" RESPOSTA <&"$fd" || rc=$?
+  exec {fd}<&-
+  ((rc > 128)) || wait "$pid_sub" || sub_rc=$?
+  if ((rc > 128 || sub_rc == 124 || sub_rc == 137)); then
+    MOTIVO="$1 ${2:-} sem resposta no prazo"
+    ORCA_DEMORA=1
+    return 1
+  fi
   jq -es 'length == 1 and (.[0] | type == "object" and .ok == true and (.result | type) == "object")' \
     >/dev/null 2>&1 <<<"$RESPOSTA" && return 0
   MOTIVO="$(jq -rs '.[0].error.code | strings | gsub("[^A-Za-z0-9_.-]"; "?") | .[0:60]' 2>/dev/null <<<"$RESPOSTA")"
@@ -221,11 +228,12 @@ for s in "${vivas[@]}"; do
     coord_repo_de["$s"]="$repo"
   fi
 done
-raiz_tem_coordenador() {
-  local r
-  for r in "${coord_raiz_de[@]}"; do [[ "$r" != "$1" ]] || return 0; done
+raiz_na_lista() { # RAIZ [ITEM...]
+  local alvo="$1" x; shift
+  for x in "$@"; do [[ "$x" != "$alvo" ]] || return 0; done
   return 1
 }
+raiz_tem_coordenador() { raiz_na_lista "$1" "${coord_raiz_de[@]}"; }
 
 # Ordem: coordenador, tarefas do projeto, tarefas de outros repositórios.
 sessoes=(); raizes=(); repos=(); titulos=(); pais=(); sem_registro=()
@@ -334,7 +342,8 @@ atualizar_pai() { # FILHO PAI
     )' <<<"$espacos")"
 }
 
-falta_nome=""; falta_aninhar=""
+falta_nome=""; falta_aninhar=""; aninhar_demorou=0
+coord_add_falhou=(); pend_filho=(); pend_pai=()
 garantir_espaco() { # RAIZ REPO [SUFIXO]
   local sufixo="${3:-Coordenador}" id=""
   ! espaco_existe "$1" || return 0
@@ -373,25 +382,27 @@ meu=""
 ((!este)) || meu="$(aba_do_processo "$$")"
 for i in "${!sessoes[@]}"; do
   s="${sessoes[i]}"
-  aninhar=0; pai_raiz=""; pai_repo=""
-  if [[ -n "${pais[i]}" ]]; then
+  aninhar=0
+  if [[ -n "${pais[i]}" ]] && ((!aninhar_demorou)); then
     pai_raiz="${coord_raiz_de[${pais[i]}]}"
     pai_repo="${coord_repo_de[${pais[i]}]}"
-    if ! espaco_tem_pai "${raizes[i]}" && ! causaria_ciclo "${raizes[i]}" "$pai_raiz"; then
+    if ! espaco_tem_pai "${raizes[i]}" \
+       && ! raiz_na_lista "${raizes[i]}" "${pend_filho[@]}" \
+       && ! causaria_ciclo "${raizes[i]}" "$pai_raiz" \
+       && ! raiz_na_lista "$pai_raiz" "${coord_add_falhou[@]}"; then
       if garantir_espaco "$pai_raiz" "$pai_repo" Coordenador; then
         aninhar=1
+        pend_filho+=("${raizes[i]}")
+        pend_pai+=("$pai_raiz")
       else
+        coord_add_falhou+=("$pai_raiz")
         falta_aninhar="$MOTIVO"
+        ((!ORCA_DEMORA)) || aninhar_demorou=1
       fi
     fi
   fi
   if ((aninhar)); then
     garantir_espaco "${raizes[i]}" "${repos[i]}" Tarefas || parar "$MOTIVO"
-    if orca worktree set --worktree "path:${raizes[i]}" --parent-worktree "path:$pai_raiz"; then
-      atualizar_pai "${raizes[i]}" "$pai_raiz"
-    else
-      falta_aninhar="$MOTIVO"
-    fi
   else
     garantir_espaco "${raizes[i]}" "${repos[i]}" Coordenador || parar "$MOTIVO"
   fi
@@ -404,6 +415,28 @@ for i in "${!sessoes[@]}"; do
     echo "${titulos[i]}: aba criada ($s)"
   fi
 done
-[[ -z "$falta_nome" ]] || parar "espaço criado sem o nome: $falta_nome"
-[[ -z "$falta_aninhar" ]] || parar "espaço não aninhado: $falta_aninhar"
+if ((!aninhar_demorou)); then
+  for i in "${!pend_filho[@]}"; do
+    f="${pend_filho[i]}"; p="${pend_pai[i]}"
+    if ! espaco_tem_pai "$f" && ! causaria_ciclo "$f" "$p"; then
+      if orca worktree set --worktree "path:$f" --parent-worktree "path:$p"; then
+        atualizar_pai "$f" "$p"
+      else
+        falta_aninhar="$MOTIVO"
+        if ((ORCA_DEMORA)); then
+          aninhar_demorou=1
+          break
+        fi
+      fi
+    fi
+  done
+fi
+avisos=()
+[[ -z "$falta_nome" ]] || avisos+=("espaço criado sem o nome: $falta_nome")
+[[ -z "$falta_aninhar" ]] || avisos+=("espaço não aninhado: $falta_aninhar")
+if ((${#avisos[@]})); then
+  motivo="${avisos[0]}"
+  ((${#avisos[@]} < 2)) || motivo+="; ${avisos[1]}"
+  parar "$motivo"
+fi
 ((${#sem_registro[@]} == 0)) || parar "sem pasta principal confiável para ${sem_registro[*]}"
