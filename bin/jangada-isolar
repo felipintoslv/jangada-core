@@ -841,7 +841,7 @@ def separar(config, protegidos, itens, args):
     links_config, real = caminhar(config)
     if real is None:
         recusar(f"{os.fsdecode(config)} tem links em círculo")
-    gravaveis = [destino for _, op, _, destino in operacoes(args) if op == b"--bind"]
+    gravaveis = None
     fora, dentro = [], []
     for item in itens:
         achou, alvos = False, []
@@ -854,6 +854,9 @@ def separar(config, protegidos, itens, args):
                 alvos.append(final)
             if not na_config:
                 continue
+            # Só aqui: sem oculto na configuração, os argumentos não são lidos.
+            if gravaveis is None:
+                gravaveis = [destino for _, op, _, destino in operacoes(args) if op == b"--bind"]
             if any(cobre(g, p) for g in gravaveis for p in links if not cobre(real, p) and p not in links_config):
                 recusar(f"o oculto {os.fsdecode(item)} chega à configuração por um link em pasta que o agente grava; escreva o caminho real")
             achou = True
@@ -954,7 +957,8 @@ try:
     a, b, args = resto[:n], resto[n:n + m], resto[n + m:]
     secoes = separar(config, a, b, args) if acao == "separar" else montar(config, b, args)
 except OSError as erro:
-    recusar(f"a lista de ocultos da configuração não pôde ser montada: {erro.strerror}: {os.fsdecode(erro.filename or b"?")}")
+    caminho = os.fsdecode(erro.filename or "?")
+    recusar(f"a lista de ocultos da configuração não pôde ser montada: {erro.strerror}: {caminho}")
 sys.stdout.buffer.write(b"".join(b"".join(x + b"\0" for x in s) + b"\0" for s in secoes) + b"fim\0")
 '
 # Uso: config_secoes ARGUMENTOS DE config_py. Preenche secao_1, secao_2 e secao_3.

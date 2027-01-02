@@ -1466,6 +1466,16 @@ recusa5() {
     _ "$rc" "$c/saida" "$c/erro" "$2"
 }
 
+# O leitor dos argumentos recusa opção do bwrap que não conhece. Sem oculto na
+# configuração ele não roda: uma opção nova não pode impedir a abertura.
+novo5
+eval "$(sed -n "/^config_py='/,/^'\$/p" bin/jangada-isolar)"
+separar5() { python3 -I -c "${config_py:?}" separar "$cfg" 0 1 "$1" --opcao-nova x 2>"$c/erro" | tr '\0' '|'; }
+conferir "caso 5: sem oculto na configuração, opção desconhecida não impede a abertura" \
+  [ "$(separar5 "$c/.ssh")" = "$c/.ssh|||fim|" ]
+conferir "caso 5: com oculto na configuração, opção desconhecida recusa" \
+  bash -c '[ -z "$1" ] && grep -q "opção do bwrap desconhecida" "$2"' _ "$(separar5 "$cfg/x")" "$c/erro"
+
 if bwrap --ro-bind / / --dev /dev --proc /proc true 2>/dev/null; then
   for modo in normal p3; do
     novo5; ver5 "arquivo na raiz" .config/jangada/calendario.url calendario.url
